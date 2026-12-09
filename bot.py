@@ -28,7 +28,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v9 (universal tool parser + persistent workbench)"
+BOT_VERSION = "v10 (fix post-success loop + rate-limit handling)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 

@@ -340,7 +340,9 @@ class DazAgent:
                     last_result.get("ok") is False or bool(last_result.get("error"))
                 )
                 claims_success = any(w in final_text.lower() for w in ("success", "done", "updated", "has been set", "new name"))
-                if nudge_count < 2 and (
+                last_succeeded = bool(self.last_trace) and not last_failed
+                is_rate_limited = isinstance(last_result, dict) and last_result.get("error_code") == 429
+                if not last_succeeded and not is_rate_limited and nudge_count < 2 and (
                     self._looks_like_fake_tool_claim(final_text) or (last_failed and claims_success)
                 ):
                     nudge_count += 1
