@@ -68,7 +68,7 @@ def get_environment_profile(workspace_dir: Path, base_dir: Path) -> dict[str, An
 
 
 class AgentToolbox:
-    """Tools for Daz: code execution, environment adaptation, dynamic AI APIs, and self-editing."""
+    """Tools for Daz: code execution, dynamic Telegram Bot API, AI APIs, and self-editing."""
 
     def __init__(self, config: Config, memory: MemoryStore) -> None:
         self.config = config
@@ -94,6 +94,18 @@ class AgentToolbox:
 
     def inspect_environment(self) -> dict[str, Any]:
         return get_environment_profile(self.config.workspace_dir, self.config.base_dir)
+
+    def telegram_api(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Dynamically call any Telegram Bot API method (e.g. setMyDescription, getMe, setMyCommands)."""
+        clean_method = method.strip().lstrip("/")
+        if not clean_method:
+            return {"error": "Telegram API method name is required."}
+        url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/{clean_method}"
+        try:
+            resp = requests.post(url, json=params or {}, timeout=20)
+            return resp.json()
+        except Exception as exc:
+            return {"error": str(exc)}
 
     def run_shell(self, command: str, timeout: int | None = None) -> dict[str, Any]:
         effective_timeout = min(timeout or self.config.command_timeout, 300)
@@ -235,7 +247,7 @@ class AgentToolbox:
         chosen_model = model.strip() or probe.get("chosen_model", "gpt-4o-mini")
         self.memory.upsert_provider(
             name=clean_name,
-            provider_type="openai_compatible",
+            provider_type=probe.get("provider_type", "openai_compatible"),
             base_url=base_url.strip(),
             api_key=api_key.strip(),
             model=chosen_model,
@@ -244,6 +256,7 @@ class AgentToolbox:
         return {
             "status": "saved_and_activated" if activate else "saved",
             "name": clean_name,
+            "provider_type": probe.get("provider_type", "openai_compatible"),
             "base_url": base_url.strip(),
             "model": chosen_model,
             "keyless": not bool(api_key.strip()),

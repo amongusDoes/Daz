@@ -194,18 +194,21 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
 
 
 def _parse_prompt_tool_call(text: str) -> ToolCallRequest | None:
-    match = re.search(r'\{\s*"tool_call"\s*:\s*\{.*\}\s*\}', text, re.DOTALL)
-    if not match:
-        return None
-    try:
-        parsed = json.loads(match.group(0))["tool_call"]
-        return ToolCallRequest(
-            id=uuid.uuid4().hex[:10],
-            name=parsed["name"],
-            arguments=parsed.get("arguments", {}),
-        )
-    except Exception:
-        return None
+    """Extract a {"tool_call": {"name": ..., "arguments": ...}} JSON object reliably."""
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r'\{\s*"tool_call"\s*:', text):
+        try:
+            obj, _ = decoder.raw_decode(text[match.start():])
+            tc = obj.get("tool_call")
+            if isinstance(tc, dict) and tc.get("name"):
+                return ToolCallRequest(
+                    id=uuid.uuid4().hex[:10],
+                    name=str(tc["name"]),
+                    arguments=dict(tc.get("arguments") or {}),
+                )
+        except Exception:
+            continue
+    return None
 
 
 class UnifiedLLMClient:
@@ -238,6 +241,11 @@ class UnifiedLLMClient:
             f"{t['name']}({','.join(t['parameters'].get('properties', {}).keys())})"
             for t in tool_schemas
         )
+        saved_providers_line = ""
+        m_prov = re.search(r"All Saved AI Providers:\n(\[.*?\])\n\n", system_prompt, re.DOTALL)
+        if m_prov:
+            saved_providers_line = f"Saved AI Providers: {m_prov.group(1)}\n"
+
         recent = messages[-6:]
         convo_lines = []
         for m in recent:
@@ -250,9 +258,11 @@ class UnifiedLLMClient:
 
         compact_prompt = (
             "You are Daz, an autonomous AI agent on Telegram serving your owner.\n"
-            "For normal conversation, reply naturally in plain text.\n"
-            "ONLY when a task requires running code, files, shell, memory, or changing APIs, reply ONLY with JSON:\n"
-            '{"tool_call":{"name":"<tool>","arguments":{...}}}\n'
+            f"{saved_providers_line}"
+            "Rules:\n"
+            "- Never fake tool execution or claim you did something without calling a tool.\n"
+            "- For Telegram actions (e.g. setMyDescription, getMe), call `telegram_api(method,params)`.\n"
+            "- To call a tool, output ONLY JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
         )

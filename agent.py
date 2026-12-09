@@ -24,6 +24,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "parameters": {"type": "object", "properties": {}},
     },
     {
+        "name": "telegram_api",
+        "description": "Dynamically call ANY Telegram Bot API method (e.g. setMyDescription, setMyShortDescription, setMyName, setMyCommands, getMe, pinChatMessage). Use web_fetch on https://core.telegram.org/bots/api if you need to discover a method or its parameters.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "method": {"type": "string", "description": "Telegram Bot API method name (e.g. 'setMyDescription')"},
+                "params": {"type": "object", "description": "JSON parameters for the method"},
+            },
+            "required": ["method"],
+        },
+    },
+    {
         "name": "run_shell",
         "description": "Execute a shell command in the workspace directory and return exit code, stdout, and stderr.",
         "parameters": {
@@ -78,7 +90,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "web_fetch",
-        "description": "Fetch a URL and extract readable text.",
+        "description": "Fetch a URL and extract readable text (useful for discovering APIs or Telegram Bot API docs).",
         "parameters": {
             "type": "object",
             "properties": {"url": {"type": "string", "description": "HTTP/HTTPS URL"}},
@@ -119,7 +131,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "add_ai_provider",
-        "description": "Test, save, and optionally activate a custom AI API endpoint (supports both keyless and key-based OpenAI-compatible APIs).",
+        "description": "Test, save, and optionally activate a custom AI API endpoint (supports both keyless and key-based APIs).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -211,6 +223,7 @@ class DazAgent:
 
         self._tool_map = {
             "inspect_environment": self.toolbox.inspect_environment,
+            "telegram_api": self.toolbox.telegram_api,
             "run_shell": self.toolbox.run_shell,
             "run_python": self.toolbox.run_python,
             "read_file": self.toolbox.read_file,
@@ -258,27 +271,31 @@ class DazAgent:
         if active:
             return active
         raise RuntimeError(
-            "No AI API configured yet. Set AI_BASE_URL (keyless or keyed) or GEMINI_API_KEY in .env, or add one with /addapi."
+            "No AI API configured yet. Paste an API URL in chat or use /addapi."
         )
 
     def _build_system_prompt(self, chat_type: str, active_provider: dict[str, Any]) -> str:
         env = get_environment_profile(self.config.workspace_dir, self.config.base_dir)
         facts = self.memory.recall()
+        providers = self.memory.list_providers()
         facts_block = json.dumps(facts, ensure_ascii=False, indent=2) if facts else "{}"
+        providers_block = json.dumps(providers, ensure_ascii=False, indent=2) if providers else "[]"
         return (
             "You are Daz, an intelligent, autonomous personal AI agent running on Telegram.\n"
             "You obey your authorized owner faithfully, adapt to your host environment, execute full natural-language workflows, "
-            "manage custom AI APIs (both keyless and key-based), and can safely inspect, edit, and fix your own source code.\n\n"
+            "manage custom AI APIs (both keyless and key-based), dynamically call any Telegram Bot API method via `telegram_api`, "
+            "and can safely inspect, edit, and fix your own source code.\n\n"
             f"Current Chat Type: {chat_type}\n"
             f"Active AI Provider: {active_provider.get('name')} ({active_provider.get('provider_type')}, model={active_provider.get('model')})\n"
+            f"All Saved AI Providers:\n{providers_block}\n\n"
             f"Host Environment:\n{json.dumps(env, indent=2)}\n\n"
             f"Remembered Facts:\n{facts_block}\n\n"
             "Operating Rules:\n"
-            "1. Plan and execute multi-step workflows in plain English using your tools. If a command or script fails, inspect the error, fix it, and retry.\n"
-            "2. If the owner sends an AI API URL (with or without a key/model) and asks to add or switch to it, call `add_ai_provider` immediately.\n"
-            "3. When asked to add features to yourself or fix a bug in your own code, use `list_own_code` -> `read_own_code` -> `edit_own_code` -> `restart_self`.\n"
-            "4. Never guess file contents or command output—always verify with tools.\n"
-            "5. Keep Telegram responses clear, concise, and action-oriented."
+            "1. Plan and execute multi-step workflows in plain English using your tools. Never fake or pretend you ran a tool—only report success after a real tool call returns success.\n"
+            "2. For any Telegram bot action (setting description, bio, name, commands, pinning, etc.), call `telegram_api(method=..., params=...)`. If unsure of a method name, use `web_fetch` on https://core.telegram.org/bots/api.\n"
+            "3. If the owner sends an AI API URL (with or without a key/model) and asks to add or switch to it, call `add_ai_provider` immediately.\n"
+            "4. When asked to add features to yourself or fix a bug in your own code, use `list_own_code` -> `read_own_code` -> `edit_own_code` -> `restart_self`.\n"
+            "5. Keep Telegram responses clear, concise, and grounded in actual tool outputs."
         )
 
     def run_turn(self, chat_id: int, user_message: str, chat_type: str = "private") -> AgentResponse:
