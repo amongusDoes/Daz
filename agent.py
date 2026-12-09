@@ -358,7 +358,7 @@ class DazAgent:
     ) -> AgentResponse:
         provider = self._get_active_provider()
         system_prompt = self._build_system_prompt(chat_type, provider)
-        nudged_fake_claim = False
+        nudge_count = 0
 
         for _ in range(self.config.max_agent_steps):
             llm_resp = self.llm.generate(
@@ -371,14 +371,36 @@ class DazAgent:
             if not llm_resp.tool_calls:
                 final_text = llm_resp.text or "Done."
                 is_qget = provider.get("provider_type") == "query_get" or is_query_get_url(provider.get("base_url", ""))
-                if is_qget and not nudged_fake_claim and not self.last_trace and self._looks_like_fake_tool_claim(final_text):
-                    nudged_fake_claim = True
+                last_result = self.last_trace[-1].get("result") if self.last_trace else None
+                last_failed = isinstance(last_result, dict) and (
+                    last_result.get("ok") is False or bool(last_result.get("error"))
+                )
+                claims_success = any(w in final_text.lower() for w in ("success", "done", "updated", "has been set", "new name"))
+                if is_qget and nudge_count < 2 and (
+                    self._looks_like_fake_tool_claim(final_text) or (last_failed and claims_success)
+                ):
+                    nudge_count += 1
                     messages.append({"role": "assistant", "content": final_text})
-                    messages.append({
-                        "role": "user",
-                        "content": 'STOP. You talked about a tool in plain text instead of calling it. Output ONLY raw JSON like {"tool_call":{"name":"telegram_api","arguments":{"method":"setMyName","params":{"name":"DazAi"}}}} and nothing else.',
-                    })
+                    if last_failed:
+                        err_msg = json.dumps(last_result, ensure_ascii=False)
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                f"STOP. Your previous tool call FAILED with: {err_msg}. "
+                                "Do NOT say Success! Output ONLY raw JSON to retry with corrected parameters "
+                                '(e.g. {"tool_call":{"name":"telegram_api","arguments":{"method":"setMyName","params":{"name":"Daz ai"}}}}) '
+                                "or call web_fetch on https://core.telegram.org/bots/api if unsure."
+                            ),
+                        })
+                    else:
+                        messages.append({
+                            "role": "user",
+                            "content": 'STOP. You talked about a tool in plain text instead of calling it. Output ONLY raw JSON like {"tool_call":{"name":"telegram_api","arguments":{"method":"setMyName","params":{"name":"DazAi"}}}} and nothing else.',
+                        })
                     continue
+
+                if last_failed and claims_success:
+                    final_text = f"⚠️ Tool call failed: {json.dumps(last_result, ensure_ascii=False)}\n\n(The AI model tried to report success without retrying a valid tool call.)"
 
                 self.last_trace.append({"final_text": final_text[:500]})
                 self.memory.add_message(chat_id, "assistant", final_text)

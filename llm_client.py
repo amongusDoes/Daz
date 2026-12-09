@@ -299,7 +299,7 @@ class UnifiedLLMClient:
             f"{saved_providers_line}"
             "Rules:\n"
             "- NEVER invent or write fake 'The output is:' text. To run a tool, output ONLY the JSON object and STOP.\n"
-            "- For Telegram actions (e.g. setMyDescription, getMe), call `telegram_api(method,params)`.\n"
+            "- For Telegram actions (e.g. setMyDescription, setMyName, getMe), call `telegram_api(method,params)`. If a call returns an error, fix the params (or use `web_fetch` on https://core.telegram.org/bots/api) and call `telegram_api` again—NEVER claim Success after an error.\n"
             '- Tool JSON format: {"tool_call":{"name":"<tool>","arguments":{...}}}\n'
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
