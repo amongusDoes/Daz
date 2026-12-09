@@ -1,0 +1,404 @@
+import json
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from config import Config
+from llm_client import UnifiedLLMClient
+from memory import MemoryStore
+from tools import AgentToolbox, get_environment_profile, is_dangerous_command
+
+
+@dataclass
+class AgentResponse:
+    text: str
+    attachments: list[dict[str, str]]
+    pending_confirmation: dict[str, Any] | None = None
+    restart_requested: bool = False
+
+
+TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "name": "inspect_environment",
+        "description": "Inspect the host OS, Python version, disk space, code directory, workspace path, and available CLI tools.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "run_shell",
+        "description": "Execute a shell command in the workspace directory and return exit code, stdout, and stderr.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "Shell command to execute"},
+                "timeout": {"type": "integer", "description": "Timeout in seconds (max 300)"},
+            },
+            "required": ["command"],
+        },
+    },
+    {
+        "name": "run_python",
+        "description": "Execute Python 3 code in a subprocess inside the workspace and return stdout/stderr.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "Python 3 source code to run"},
+                "timeout": {"type": "integer", "description": "Timeout in seconds (max 300)"},
+            },
+            "required": ["code"],
+        },
+    },
+    {
+        "name": "read_file",
+        "description": "Read a UTF-8 text file from the workspace or filesystem.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "File path"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "write_file",
+        "description": "Write text content to a file in the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Destination file path"},
+                "content": {"type": "string", "description": "File content"},
+            },
+            "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "list_directory",
+        "description": "List files and folders in a directory.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Directory path (default '.')"}},
+        },
+    },
+    {
+        "name": "web_fetch",
+        "description": "Fetch a URL and extract readable text.",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string", "description": "HTTP/HTTPS URL"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "send_file_to_chat",
+        "description": "Send a file from the workspace to the user in Telegram.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File path"},
+                "caption": {"type": "string", "description": "Optional caption"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "remember_fact",
+        "description": "Save a persistent fact, preference, or workflow instruction across sessions.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Short key"},
+                "value": {"type": "string", "description": "Fact or instruction"},
+            },
+            "required": ["key", "value"],
+        },
+    },
+    {
+        "name": "recall_facts",
+        "description": "Retrieve a remembered fact by key or all remembered facts.",
+        "parameters": {
+            "type": "object",
+            "properties": {"key": {"type": "string", "description": "Optional key"}},
+        },
+    },
+    {
+        "name": "add_ai_provider",
+        "description": "Test, save, and optionally activate a custom AI API endpoint (supports both keyless and key-based OpenAI-compatible APIs).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "base_url": {"type": "string", "description": "Base or chat/completions URL of the AI API"},
+                "name": {"type": "string", "description": "Optional friendly name"},
+                "api_key": {"type": "string", "description": "API key (leave empty string for keyless APIs)"},
+                "model": {"type": "string", "description": "Model ID (auto-discovered if omitted)"},
+                "activate": {"type": "boolean", "description": "Whether to switch to this API immediately (default true)"},
+            },
+            "required": ["base_url"],
+        },
+    },
+    {
+        "name": "list_ai_providers",
+        "description": "List all saved custom AI APIs and show which one is currently active.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "switch_ai_provider",
+        "description": "Switch Daz's active AI API to a previously saved provider by name.",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "Saved provider name"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "remove_ai_provider",
+        "description": "Delete a saved AI API provider by name.",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "Provider name"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "list_own_code",
+        "description": "List Daz's own source code files.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "read_own_code",
+        "description": "Read one of Daz's own source code files before editing.",
+        "parameters": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Filename (e.g. 'bot.py', 'tools.py')"}},
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "edit_own_code",
+        "description": "Safely edit one of Daz's own source files with automatic .bak backup and syntax verification.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Filename to update"},
+                "new_content": {"type": "string", "description": "Complete updated file content"},
+            },
+            "required": ["filename", "new_content"],
+        },
+    },
+    {
+        "name": "rollback_own_code",
+        "description": "Restore Daz's source file from its .bak backup.",
+        "parameters": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Filename to restore"}},
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "restart_self",
+        "description": "Restart Daz cleanly after editing his own code so changes take effect immediately.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+]
+
+
+class DazAgent:
+    """Autonomous Telegram AI Agent named Daz."""
+
+    def __init__(self, config: Config, memory: MemoryStore) -> None:
+        self.config = config
+        self.memory = memory
+        self.llm = UnifiedLLMClient()
+        self.toolbox = AgentToolbox(config, memory)
+        self.pending_approvals: dict[str, dict[str, Any]] = {}
+        self._seed_default_provider()
+
+        self._tool_map = {
+            "inspect_environment": self.toolbox.inspect_environment,
+            "run_shell": self.toolbox.run_shell,
+            "run_python": self.toolbox.run_python,
+            "read_file": self.toolbox.read_file,
+            "write_file": self.toolbox.write_file,
+            "list_directory": self.toolbox.list_directory,
+            "web_fetch": self.toolbox.web_fetch,
+            "send_file_to_chat": self.toolbox.send_file_to_chat,
+            "remember_fact": self.toolbox.remember_fact,
+            "recall_facts": self.toolbox.recall_facts,
+            "add_ai_provider": self.toolbox.add_ai_provider,
+            "list_ai_providers": self.toolbox.list_ai_providers,
+            "switch_ai_provider": self.toolbox.switch_ai_provider,
+            "remove_ai_provider": self.toolbox.remove_ai_provider,
+            "list_own_code": self.toolbox.list_own_code,
+            "read_own_code": self.toolbox.read_own_code,
+            "edit_own_code": self.toolbox.edit_own_code,
+            "rollback_own_code": self.toolbox.rollback_own_code,
+            "restart_self": self.toolbox.restart_self,
+        }
+
+    def _seed_default_provider(self) -> None:
+        if self.memory.get_active_provider() is not None:
+            return
+        if self.config.ai_base_url:
+            self.memory.upsert_provider(
+                name="default-custom",
+                provider_type=self.config.ai_provider_type or "openai_compatible",
+                base_url=self.config.ai_base_url,
+                api_key=self.config.ai_api_key,
+                model=self.config.ai_model or "gpt-4o-mini",
+                activate=True,
+            )
+        elif self.config.gemini_api_key:
+            self.memory.upsert_provider(
+                name="default-gemini",
+                provider_type="gemini",
+                base_url="",
+                api_key=self.config.gemini_api_key,
+                model=self.config.gemini_model,
+                activate=True,
+            )
+
+    def _get_active_provider(self) -> dict[str, Any]:
+        active = self.memory.get_active_provider()
+        if active:
+            return active
+        raise RuntimeError(
+            "No AI API configured yet. Set AI_BASE_URL (keyless or keyed) or GEMINI_API_KEY in .env, or add one with /addapi."
+        )
+
+    def _build_system_prompt(self, chat_type: str, active_provider: dict[str, Any]) -> str:
+        env = get_environment_profile(self.config.workspace_dir, self.config.base_dir)
+        facts = self.memory.recall()
+        facts_block = json.dumps(facts, ensure_ascii=False, indent=2) if facts else "{}"
+        return (
+            "You are Daz, an intelligent, autonomous personal AI agent running on Telegram.\n"
+            "You obey your authorized owner faithfully, adapt to your host environment, execute full natural-language workflows, "
+            "manage custom AI APIs (both keyless and key-based), and can safely inspect, edit, and fix your own source code.\n\n"
+            f"Current Chat Type: {chat_type}\n"
+            f"Active AI Provider: {active_provider.get('name')} ({active_provider.get('provider_type')}, model={active_provider.get('model')})\n"
+            f"Host Environment:\n{json.dumps(env, indent=2)}\n\n"
+            f"Remembered Facts:\n{facts_block}\n\n"
+            "Operating Rules:\n"
+            "1. Plan and execute multi-step workflows in plain English using your tools. If a command or script fails, inspect the error, fix it, and retry.\n"
+            "2. If the owner sends an AI API URL (with or without a key/model) and asks to add or switch to it, call `add_ai_provider` immediately.\n"
+            "3. When asked to add features to yourself or fix a bug in your own code, use `list_own_code` -> `read_own_code` -> `edit_own_code` -> `restart_self`.\n"
+            "4. Never guess file contents or command output—always verify with tools.\n"
+            "5. Keep Telegram responses clear, concise, and action-oriented."
+        )
+
+    def run_turn(self, chat_id: int, user_message: str, chat_type: str = "private") -> AgentResponse:
+        self.toolbox.reset_turn_state()
+        history = self.memory.get_history(chat_id, limit=self.config.max_history_turns)
+        self.memory.add_message(chat_id, "user", user_message)
+
+        messages: list[dict[str, Any]] = [
+            {"role": "assistant" if m["role"] == "model" else m["role"], "content": m["content"]}
+            for m in history
+        ]
+        messages.append({"role": "user", "content": user_message})
+
+        return self._execute_loop(chat_id=chat_id, messages=messages, chat_type=chat_type)
+
+    def resume_approved_command(self, token: str, approved: bool) -> AgentResponse:
+        pending = self.pending_approvals.pop(token, None)
+        if not pending:
+            return AgentResponse(text="Approval request expired or not found.", attachments=[])
+
+        self.toolbox.reset_turn_state()
+        result = self._tool_map[pending["fn_name"]](**pending["fn_args"]) if approved else {
+            "error": "Owner denied execution of this command."
+        }
+        messages = pending["messages"]
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": pending["call_id"],
+                "name": pending["fn_name"],
+                "content": result,
+            }
+        )
+        return self._execute_loop(
+            chat_id=pending["chat_id"],
+            messages=messages,
+            chat_type=pending["chat_type"],
+        )
+
+    def _execute_loop(
+        self,
+        chat_id: int,
+        messages: list[dict[str, Any]],
+        chat_type: str,
+    ) -> AgentResponse:
+        provider = self._get_active_provider()
+        system_prompt = self._build_system_prompt(chat_type, provider)
+
+        for _ in range(self.config.max_agent_steps):
+            llm_resp = self.llm.generate(
+                provider=provider,
+                system_prompt=system_prompt,
+                messages=messages,
+                tool_schemas=TOOL_SCHEMAS,
+            )
+
+            if not llm_resp.tool_calls:
+                final_text = llm_resp.text or "Done."
+                self.memory.add_message(chat_id, "assistant", final_text)
+                return AgentResponse(
+                    text=final_text,
+                    attachments=list(self.toolbox.pending_files),
+                    restart_requested=self.toolbox.restart_requested,
+                )
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": llm_resp.text,
+                    "tool_calls": llm_resp.tool_calls,
+                    "raw_gemini_content": llm_resp.raw_assistant_message,
+                }
+            )
+
+            for call in llm_resp.tool_calls:
+                if (
+                    call.name == "run_shell"
+                    and self.config.confirm_dangerous
+                    and is_dangerous_command(call.arguments.get("command", ""))
+                ):
+                    token = uuid.uuid4().hex[:12]
+                    self.pending_approvals[token] = {
+                        "chat_id": chat_id,
+                        "chat_type": chat_type,
+                        "messages": messages,
+                        "fn_name": call.name,
+                        "fn_args": call.arguments,
+                        "call_id": call.id,
+                    }
+                    return AgentResponse(
+                        text=f"⚠️ Confirmation required before running:\n`{call.arguments.get('command', '')}`",
+                        attachments=list(self.toolbox.pending_files),
+                        pending_confirmation={"token": token, "command": call.arguments.get("command", "")},
+                    )
+
+                fn = self._tool_map.get(call.name)
+                if not fn:
+                    result: Any = {"error": f"Unknown tool: {call.name}"}
+                else:
+                    try:
+                        result = fn(**call.arguments)
+                    except Exception as exc:
+                        result = {"error": str(exc)}
+
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "name": call.name,
+                        "content": result,
+                    }
+                )
+                if call.name in {"add_ai_provider", "switch_ai_provider"}:
+                    provider = self._get_active_provider()
+                    system_prompt = self._build_system_prompt(chat_type, provider)
+
+        fallback = "Reached max workflow steps. Tell me to continue if you want me to keep going."
+        self.memory.add_message(chat_id, "assistant", fallback)
+        return AgentResponse(
+            text=fallback,
+            attachments=list(self.toolbox.pending_files),
+            restart_requested=self.toolbox.restart_requested,
+        )
