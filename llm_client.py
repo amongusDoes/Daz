@@ -56,6 +56,23 @@ def build_query_get_request(url: str, prompt_text: str) -> tuple[str, dict[str, 
     return clean_url, params
 
 
+def _send_custom_prompt_request(
+    base_url: str,
+    prompt_text: str,
+    headers: dict[str, str],
+    timeout: int = 60,
+) -> requests.Response:
+    """Send prompt via POST JSON first (avoids GET URL truncation), falling back to POST form or GET."""
+    clean_url, payload = build_query_get_request(base_url, prompt_text)
+    resp = requests.post(clean_url, json=payload, headers=headers, timeout=timeout)
+    if resp.status_code in (400, 404, 405, 415, 422):
+        resp_form = requests.post(clean_url, data=payload, headers=headers, timeout=timeout)
+        if resp_form.ok:
+            return resp_form
+        return requests.get(clean_url, params=payload, headers=headers, timeout=timeout)
+    return resp
+
+
 def _unwrap_text_value(val: Any) -> str | None:
     if isinstance(val, str) and val.strip():
         return val.strip()
@@ -128,9 +145,9 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
         headers["Authorization"] = f"Bearer {api_key.strip()}"
 
     if is_query_get_url(base_url):
-        clean_url, params = build_query_get_request(base_url, "Reply with OK")
+        clean_url, _ = build_query_get_request(base_url, "Reply with OK")
         try:
-            resp = requests.get(clean_url, params=params, headers=headers, timeout=20)
+            resp = _send_custom_prompt_request(base_url, "Reply with OK", headers=headers, timeout=20)
             resp.raise_for_status()
             extracted = extract_text_from_response(resp)
             if not extracted:
@@ -383,13 +400,12 @@ class UnifiedLLMClient:
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
         )
-        clean_url, params = build_query_get_request(provider["base_url"], compact_prompt)
         headers = {"User-Agent": "DazAIAgent/1.0"}
         api_key = provider.get("api_key", "").strip()
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        resp = requests.get(clean_url, params=params, headers=headers, timeout=60)
+        resp = _send_custom_prompt_request(provider["base_url"], compact_prompt, headers=headers, timeout=60)
         resp.raise_for_status()
         text = extract_text_from_response(resp)
         tc = _parse_prompt_tool_call(text, tool_schemas)
