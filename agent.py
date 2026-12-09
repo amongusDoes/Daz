@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from config import Config
-from llm_client import UnifiedLLMClient
+from llm_client import UnifiedLLMClient, is_query_get_url
 from memory import MemoryStore
 from tools import AgentToolbox, get_environment_profile, is_dangerous_command
 
@@ -337,6 +337,19 @@ class DazAgent:
             chat_type=pending["chat_type"],
         )
 
+    def _looks_like_fake_tool_claim(self, text: str) -> bool:
+        markers = (
+            "telegram_api",
+            "setMyDescription",
+            "setMyName",
+            "edit_own_code",
+            "read_own_code",
+            "list_own_code",
+            "run_python",
+            "run_shell",
+        )
+        return any(m in text for m in markers)
+
     def _execute_loop(
         self,
         chat_id: int,
@@ -345,6 +358,7 @@ class DazAgent:
     ) -> AgentResponse:
         provider = self._get_active_provider()
         system_prompt = self._build_system_prompt(chat_type, provider)
+        nudged_fake_claim = False
 
         for _ in range(self.config.max_agent_steps):
             llm_resp = self.llm.generate(
@@ -356,6 +370,16 @@ class DazAgent:
 
             if not llm_resp.tool_calls:
                 final_text = llm_resp.text or "Done."
+                is_qget = provider.get("provider_type") == "query_get" or is_query_get_url(provider.get("base_url", ""))
+                if is_qget and not nudged_fake_claim and not self.last_trace and self._looks_like_fake_tool_claim(final_text):
+                    nudged_fake_claim = True
+                    messages.append({"role": "assistant", "content": final_text})
+                    messages.append({
+                        "role": "user",
+                        "content": 'STOP. You talked about a tool in plain text instead of calling it. Output ONLY raw JSON like {"tool_call":{"name":"telegram_api","arguments":{"method":"setMyName","params":{"name":"DazAi"}}}} and nothing else.',
+                    })
+                    continue
+
                 self.last_trace.append({"final_text": final_text[:500]})
                 self.memory.add_message(chat_id, "assistant", final_text)
                 return AgentResponse(
