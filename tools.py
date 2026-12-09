@@ -1,3 +1,4 @@
+import difflib
 import os
 import platform
 import re
@@ -75,6 +76,8 @@ class AgentToolbox:
         self.memory = memory
         self.pending_files: list[dict[str, str]] = []
         self.restart_requested: bool = False
+        self._tg_api_html_cache: str | None = None
+        self._tg_api_methods_cache: list[str] | None = None
 
     def reset_turn_state(self) -> None:
         self.pending_files.clear()
@@ -95,6 +98,57 @@ class AgentToolbox:
     def inspect_environment(self) -> dict[str, Any]:
         return get_environment_profile(self.config.workspace_dir, self.config.base_dir)
 
+    def _fetch_tg_api_docs(self) -> tuple[str, list[str]]:
+        if self._tg_api_html_cache is not None and self._tg_api_methods_cache is not None:
+            return self._tg_api_html_cache, self._tg_api_methods_cache
+        resp = requests.get("https://core.telegram.org/bots/api", timeout=15, headers={"User-Agent": "DazAIAgent/1.0"})
+        resp.raise_for_status()
+        html = resp.text
+        soup = BeautifulSoup(html, "html.parser")
+        methods: list[str] = []
+        for h4 in soup.find_all("h4"):
+            txt = h4.get_text(strip=True)
+            if re.fullmatch(r"[a-z][A-Za-z0-9]+", txt):
+                methods.append(txt)
+        self._tg_api_html_cache = html
+        self._tg_api_methods_cache = methods
+        return html, methods
+
+    def _suggest_tg_api_help(self, attempted_method: str, error_code: int | None) -> dict[str, Any]:
+        try:
+            html, methods = self._fetch_tg_api_docs()
+        except Exception:
+            return {}
+        if error_code == 404:
+            norm = re.sub(r"[\s_-]+", "", attempted_method).lower()
+            tokens = [t for t in re.split(r"[\s_-]+|(?=[A-Z])", attempted_method) if len(t) >= 2]
+            scored: list[str] = []
+            for m in methods:
+                ml = m.lower()
+                if all(t.lower() in ml for t in tokens):
+                    scored.append(m)
+            close = difflib.get_close_matches(norm, [m.lower() for m in methods], n=8, cutoff=0.45)
+            for c in close:
+                for m in methods:
+                    if m.lower() == c and m not in scored:
+                        scored.append(m)
+            return {"suggested_methods": scored[:10], "docs_url": "https://core.telegram.org/bots/api"}
+        if error_code == 400:
+            soup = BeautifulSoup(html, "html.parser")
+            for h4 in soup.find_all("h4"):
+                if h4.get_text(strip=True).lower() == attempted_method.lower():
+                    table = h4.find_next_sibling("table")
+                    if table:
+                        rows = []
+                        for tr in table.find_all("tr")[1:12]:
+                            cols = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
+                            if cols:
+                                rows.append(" | ".join(cols[:3]))
+                        if rows:
+                            return {"expected_params": rows}
+                    break
+        return {}
+
     def telegram_api(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Dynamically call any Telegram Bot API method (e.g. setMyDescription, getMe, setMyCommands)."""
         clean_method = method.strip().lstrip("/")
@@ -103,7 +157,12 @@ class AgentToolbox:
         url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/{clean_method}"
         try:
             resp = requests.post(url, json=params or {}, timeout=20)
-            return resp.json()
+            data = resp.json()
+            if isinstance(data, dict) and data.get("ok") is False:
+                extra = self._suggest_tg_api_help(clean_method, data.get("error_code"))
+                if extra:
+                    data.update(extra)
+            return data
         except Exception as exc:
             return {"error": str(exc)}
 

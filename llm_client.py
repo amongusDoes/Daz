@@ -221,10 +221,37 @@ def _extract_balanced_braces(text: str, start: int) -> str | None:
     return None
 
 
-def _parse_prompt_tool_call(text: str) -> ToolCallRequest | None:
-    """Extract a tool_call dict whether double-quoted JSON or single-quoted Python dict."""
+def _extract_balanced_parens(text: str, open_idx: int) -> str | None:
+    depth = 0
+    in_str: str | None = None
+    escaped = False
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_str is not None:
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_str is None:
+                in_str = ch
+            elif in_str == ch:
+                in_str = None
+        elif in_str is None:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return text[open_idx : idx + 1]
+    return None
+
+
+def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None = None) -> ToolCallRequest | None:
+    """Extract a tool call from JSON, single-quoted dict, or Python-style call like telegram_api(...)."""
     decoder = json.JSONDecoder()
-    for match in re.finditer(r"""\{\s*['"]tool_call['"]\s*:""", text):
+    for match in re.finditer(r"""\{\s*['"](?:tool_call|name)['"]\s*:""", text):
         snippet = text[match.start():]
         obj: Any = None
         try:
@@ -238,14 +265,75 @@ def _parse_prompt_tool_call(text: str) -> ToolCallRequest | None:
                     obj = None
 
         if isinstance(obj, dict):
-            tc = obj.get("tool_call")
+            if isinstance(obj.get("tool_call"), dict):
+                tc = obj["tool_call"]
+            elif "name" in obj and ("arguments" in obj or "params" in obj):
+                tc = obj
+            else:
+                tc = None
             if isinstance(tc, dict) and tc.get("name"):
-                args = tc.get("arguments")
+                args = tc.get("arguments") if "arguments" in tc else tc.get("params")
                 return ToolCallRequest(
                     id=uuid.uuid4().hex[:10],
                     name=str(tc["name"]),
                     arguments=dict(args) if isinstance(args, dict) else {},
                 )
+
+    schema_map: dict[str, list[str]] = {}
+    if tool_schemas:
+        for t in tool_schemas:
+            schema_map[t["name"]] = list(t.get("parameters", {}).get("properties", {}).keys())
+
+    known_names = set(schema_map.keys()) | {
+        "inspect_environment", "telegram_api", "run_shell", "run_python",
+        "read_file", "write_file", "list_directory", "web_fetch", "send_file_to_chat",
+        "remember_fact", "recall_facts", "add_ai_provider", "list_ai_providers",
+        "switch_ai_provider", "remove_ai_provider", "list_own_code", "read_own_code",
+        "edit_own_code", "rollback_own_code", "restart_self",
+    }
+    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", text):
+        fn_name = match.group(1)
+        if fn_name not in known_names and not fn_name.startswith(("setMy", "getMy", "getChat", "pin", "unpin", "send")):
+            continue
+        paren_start = text.find("(", match.start())
+        paren_str = _extract_balanced_parens(text, paren_start)
+        if not paren_str:
+            continue
+        call_src = f"{fn_name}{paren_str}"
+        try:
+            tree = ast.parse(call_src, mode="eval")
+        except SyntaxError:
+            continue
+        if not isinstance(tree.body, ast.Call):
+            continue
+        parsed_args: dict[str, Any] = {}
+        param_names = schema_map.get(fn_name, [])
+        ok = True
+        for idx, arg_node in enumerate(tree.body.args):
+            try:
+                val = ast.literal_eval(arg_node)
+            except Exception:
+                ok = False
+                break
+            key = param_names[idx] if idx < len(param_names) else f"arg{idx}"
+            parsed_args[key] = val
+        if not ok:
+            continue
+        for kw in tree.body.keywords:
+            if kw.arg is None:
+                continue
+            try:
+                parsed_args[kw.arg] = ast.literal_eval(kw.value)
+            except Exception:
+                ok = False
+                break
+        if ok:
+            return ToolCallRequest(
+                id=uuid.uuid4().hex[:10],
+                name=fn_name,
+                arguments=parsed_args,
+            )
+
     return None
 
 
@@ -313,7 +401,7 @@ class UnifiedLLMClient:
         resp = requests.get(clean_url, params=params, headers=headers, timeout=60)
         resp.raise_for_status()
         text = extract_text_from_response(resp)
-        tc = _parse_prompt_tool_call(text)
+        tc = _parse_prompt_tool_call(text, tool_schemas)
         if tc:
             return LLMResponse(text="", tool_calls=[tc])
         return LLMResponse(text=text, tool_calls=[])
@@ -527,7 +615,7 @@ class UnifiedLLMClient:
         )
         resp.raise_for_status()
         text = extract_text_from_response(resp)
-        tc = _parse_prompt_tool_call(text)
+        tc = _parse_prompt_tool_call(text, tool_schemas)
         if tc:
             return LLMResponse(text="", tool_calls=[tc])
         return LLMResponse(text=text, tool_calls=[])

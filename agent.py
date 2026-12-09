@@ -419,6 +419,7 @@ class DazAgent:
                 }
             )
 
+            nudge_count = 0
             for call in llm_resp.tool_calls:
                 if (
                     call.name == "run_shell"

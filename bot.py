@@ -28,7 +28,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v5 (retry-on-failed-tool + anti-lie guard)"
+BOT_VERSION = "v6 (python-call parser + live Telegram API doc discovery)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 
