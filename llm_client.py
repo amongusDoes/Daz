@@ -3,10 +3,9 @@ import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 import requests
-from google import genai
-from google.genai import types
 
 
 @dataclass
@@ -23,8 +22,76 @@ class LLMResponse:
     raw_assistant_message: Any = None
 
 
+def is_query_get_url(url: str) -> bool:
+    """Return True if the URL uses a query parameter (e.g. ?prompt= or ?q=) instead of OpenAI REST."""
+    parsed = urlparse(url.strip())
+    return bool(parsed.query) or url.strip().endswith("?")
+
+
+def build_query_get_request(url: str, prompt_text: str) -> tuple[str, dict[str, str]]:
+    """Build (clean_url, params) for a GET ?prompt=... style API."""
+    parsed = urlparse(url.strip())
+    qs = parse_qs(parsed.query, keep_blank_values=True)
+    params: dict[str, str] = {}
+    target_key = None
+
+    for k, vals in qs.items():
+        val = vals[0] if vals else ""
+        if val == "" and target_key is None:
+            target_key = k
+        else:
+            params[k] = val
+
+    if target_key is None:
+        for candidate in ("prompt", "q", "query", "message", "text", "ask", "input"):
+            if candidate in qs:
+                target_key = candidate
+                break
+        if target_key is None:
+            target_key = "prompt"
+
+    params[target_key] = prompt_text
+    clean_url = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+    return clean_url, params
+
+
+def extract_text_from_response(resp: requests.Response) -> str:
+    """Extract reply text from OpenAI-style or arbitrary custom JSON/text API responses."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return resp.text.strip()
+
+    if isinstance(data, str):
+        return data.strip()
+
+    if isinstance(data, dict):
+        if isinstance(data.get("choices"), list) and data["choices"]:
+            first = data["choices"][0]
+            if isinstance(first, dict):
+                msg = first.get("message")
+                if isinstance(msg, dict) and msg.get("content"):
+                    return str(msg["content"]).strip()
+                if first.get("text"):
+                    return str(first["text"]).strip()
+
+        for key in ("result", "response", "answer", "reply", "message", "text", "content", "output", "data"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+            if isinstance(val, dict):
+                for subkey in ("result", "response", "answer", "reply", "message", "text", "content", "output"):
+                    subval = val.get(subkey)
+                    if isinstance(subval, str) and subval.strip():
+                        return subval.strip()
+
+        if data.get("error"):
+            raise RuntimeError(f"API returned error: {data['error']}")
+
+    return json.dumps(data, ensure_ascii=False)
+
+
 def normalize_chat_completions_url(base_url: str) -> str:
-    """Normalize a base URL or full endpoint URL to a chat/completions endpoint."""
     url = base_url.strip().rstrip("/")
     if url.endswith("/chat/completions"):
         return url
@@ -43,11 +110,31 @@ def normalize_models_url(base_url: str) -> str:
 
 
 def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[str, Any]:
-    """Test an OpenAI-compatible or custom AI endpoint (keyless or key-based) and auto-discover models."""
-    headers = {"Content-Type": "application/json"}
+    """Test either a GET ?prompt= API or an OpenAI-compatible endpoint (keyless or key-based)."""
+    headers = {"User-Agent": "DazAIAgent/1.0"}
     if api_key.strip():
         headers["Authorization"] = f"Bearer {api_key.strip()}"
 
+    if is_query_get_url(base_url):
+        clean_url, params = build_query_get_request(base_url, "Reply with OK")
+        try:
+            resp = requests.get(clean_url, params=params, headers=headers, timeout=20)
+            resp.raise_for_status()
+            extracted = extract_text_from_response(resp)
+            if not extracted:
+                return {"ok": False, "error": "Endpoint returned an empty response.", "chat_url": clean_url}
+            return {
+                "ok": True,
+                "provider_type": "query_get",
+                "chat_url": base_url.strip(),
+                "chosen_model": model.strip() or "custom-get",
+                "discovered_models": [],
+                "sample_reply": extracted[:120],
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "chat_url": clean_url}
+
+    headers["Content-Type"] = "application/json"
     discovered_models: list[str] = []
     models_url = normalize_models_url(base_url)
     try:
@@ -70,19 +157,20 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
     }
     try:
         resp = requests.post(chat_url, headers=headers, json=payload, timeout=20)
-        if resp.ok:
+        resp.raise_for_status()
+        extracted = extract_text_from_response(resp)
+        if not extracted:
             return {
-                "ok": True,
-                "provider_type": "openai_compatible",
+                "ok": False,
+                "error": "Endpoint returned HTTP 200 but no readable reply text.",
                 "chat_url": chat_url,
-                "chosen_model": chosen_model,
                 "discovered_models": discovered_models,
             }
         return {
-            "ok": False,
-            "status_code": resp.status_code,
-            "error": resp.text[:500],
+            "ok": True,
+            "provider_type": "openai_compatible",
             "chat_url": chat_url,
+            "chosen_model": chosen_model,
             "discovered_models": discovered_models,
         }
     except Exception as exc:
@@ -94,8 +182,23 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
         }
 
 
+def _parse_prompt_tool_call(text: str) -> ToolCallRequest | None:
+    match = re.search(r'\{\s*"tool_call"\s*:\s*\{.*\}\s*\}', text, re.DOTALL)
+    if not match:
+        return None
+    try:
+        parsed = json.loads(match.group(0))["tool_call"]
+        return ToolCallRequest(
+            id=uuid.uuid4().hex[:10],
+            name=parsed["name"],
+            arguments=parsed.get("arguments", {}),
+        )
+    except Exception:
+        return None
+
+
 class UnifiedLLMClient:
-    """Supports Gemini, keyed OpenAI-compatible APIs, and keyless custom endpoints."""
+    """Supports Gemini, keyed/keyless OpenAI-compatible APIs, and GET ?prompt= APIs."""
 
     def generate(
         self,
@@ -105,9 +208,56 @@ class UnifiedLLMClient:
         tool_schemas: list[dict[str, Any]],
     ) -> LLMResponse:
         ptype = provider.get("provider_type", "openai_compatible")
+        base_url = provider.get("base_url", "")
+
         if ptype == "gemini":
             return self._call_gemini(provider, system_prompt, messages, tool_schemas)
+        if ptype == "query_get" or is_query_get_url(base_url):
+            return self._call_query_get(provider, system_prompt, messages, tool_schemas)
         return self._call_openai_compatible(provider, system_prompt, messages, tool_schemas)
+
+    def _call_query_get(
+        self,
+        provider: dict[str, Any],
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tool_schemas: list[dict[str, Any]],
+    ) -> LLMResponse:
+        tool_list = ", ".join(t["name"] for t in tool_schemas)
+        tool_guide = json.dumps(
+            [{"name": t["name"], "params": list(t["parameters"].get("properties", {}).keys())} for t in tool_schemas],
+            separators=(",", ":"),
+        )
+        recent = messages[-6:]
+        convo_lines = []
+        for m in recent:
+            if m["role"] == "tool":
+                convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1200]}")
+            elif m["role"] == "assistant" and m.get("tool_calls"):
+                convo_lines.append(f"Assistant called: {m['tool_calls'][0].name}")
+            else:
+                convo_lines.append(f"{m['role'].title()}: {m.get('content', '')}")
+
+        compact_prompt = (
+            f"{system_prompt[:1200]}\n\n"
+            f"If you need a tool ({tool_list}), reply ONLY with JSON:\n"
+            f'{{"tool_call":{{"name":"<name>","arguments":{{...}}}}}}\n'
+            f"Tools: {tool_guide}\n\n"
+            + "\n".join(convo_lines)
+        )
+        clean_url, params = build_query_get_request(provider["base_url"], compact_prompt)
+        headers = {"User-Agent": "DazAIAgent/1.0"}
+        api_key = provider.get("api_key", "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        resp = requests.get(clean_url, params=params, headers=headers, timeout=60)
+        resp.raise_for_status()
+        text = extract_text_from_response(resp)
+        tc = _parse_prompt_tool_call(text)
+        if tc:
+            return LLMResponse(text="", tool_calls=[tc])
+        return LLMResponse(text=text, tool_calls=[])
 
     def _call_gemini(
         self,
@@ -116,6 +266,9 @@ class UnifiedLLMClient:
         messages: list[dict[str, Any]],
         tool_schemas: list[dict[str, Any]],
     ) -> LLMResponse:
+        from google import genai
+        from google.genai import types
+
         client = genai.Client(api_key=provider["api_key"])
         model = provider.get("model") or "gemini-2.5-flash"
 
@@ -254,25 +407,29 @@ class UnifiedLLMClient:
             return self._call_prompt_tool_fallback(chat_url, headers, payload["model"], oai_messages, tool_schemas)
 
         resp.raise_for_status()
-        data = resp.json()
-        choice = data["choices"][0]["message"]
-        raw_calls = choice.get("tool_calls") or []
-        parsed_calls: list[ToolCallRequest] = []
-        for rc in raw_calls:
-            fn = rc.get("function", {})
-            raw_args = fn.get("arguments", "{}")
-            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
-            parsed_calls.append(
-                ToolCallRequest(
-                    id=rc.get("id") or uuid.uuid4().hex[:10],
-                    name=fn.get("name", ""),
-                    arguments=args,
+        try:
+            data = resp.json()
+        except ValueError:
+            return LLMResponse(text=resp.text.strip(), tool_calls=[])
+
+        if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:
+            choice = data["choices"][0].get("message", {})
+            raw_calls = choice.get("tool_calls") or []
+            parsed_calls: list[ToolCallRequest] = []
+            for rc in raw_calls:
+                fn = rc.get("function", {})
+                raw_args = fn.get("arguments", "{}")
+                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
+                parsed_calls.append(
+                    ToolCallRequest(
+                        id=rc.get("id") or uuid.uuid4().hex[:10],
+                        name=fn.get("name", ""),
+                        arguments=args,
+                    )
                 )
-            )
-        return LLMResponse(
-            text=choice.get("content") or "",
-            tool_calls=parsed_calls,
-        )
+            return LLMResponse(text=choice.get("content") or "", tool_calls=parsed_calls)
+
+        return LLMResponse(text=extract_text_from_response(resp), tool_calls=[])
 
     def _call_prompt_tool_fallback(
         self,
@@ -310,21 +467,8 @@ class UnifiedLLMClient:
             timeout=60,
         )
         resp.raise_for_status()
-        text = resp.json()["choices"][0]["message"].get("content", "")
-        match = re.search(r'\{\s*"tool_call"\s*:\s*\{.*\}\s*\}', text, re.DOTALL)
-        if match:
-            try:
-                parsed = json.loads(match.group(0))["tool_call"]
-                return LLMResponse(
-                    text="",
-                    tool_calls=[
-                        ToolCallRequest(
-                            id=uuid.uuid4().hex[:10],
-                            name=parsed["name"],
-                            arguments=parsed.get("arguments", {}),
-                        )
-                    ],
-                )
-            except Exception:
-                pass
+        text = extract_text_from_response(resp)
+        tc = _parse_prompt_tool_call(text)
+        if tc:
+            return LLMResponse(text="", tool_calls=[tc])
         return LLMResponse(text=text, tool_calls=[])
