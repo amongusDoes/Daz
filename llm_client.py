@@ -305,7 +305,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
         "inspect_environment", "telegram_api", "run_shell", "run_python",
         "read_file", "write_file", "list_directory", "web_fetch", "send_file_to_chat",
         "remember_fact", "recall_facts", "add_ai_provider", "list_ai_providers",
-        "switch_ai_provider", "remove_ai_provider",
+        "switch_ai_provider", "remove_ai_provider", "workbench_exec",
     }
     for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", text):
         fn_name = match.group(1)
@@ -581,9 +581,18 @@ class UnifiedLLMClient:
                         arguments=args,
                     )
                 )
-            return LLMResponse(text=choice.get("content") or "", tool_calls=parsed_calls)
+            content = choice.get("content") or ""
+            if not parsed_calls and content:
+                tc = _parse_prompt_tool_call(content, tool_schemas)
+                if tc:
+                    return LLMResponse(text="", tool_calls=[tc])
+            return LLMResponse(text=content, tool_calls=parsed_calls)
 
-        return LLMResponse(text=extract_text_from_response(resp), tool_calls=[])
+        extracted = extract_text_from_response(resp)
+        tc = _parse_prompt_tool_call(extracted, tool_schemas)
+        if tc:
+            return LLMResponse(text="", tool_calls=[tc])
+        return LLMResponse(text=extracted, tool_calls=[])
 
     def _call_prompt_tool_fallback(
         self,

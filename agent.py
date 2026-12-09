@@ -48,6 +48,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "workbench_exec",
+        "description": "Execute Python code in a persistent stateful remote workbench (/workspace/workbench) where variables, imports, functions, and files persist across calls.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "Python 3 code to run in the persistent workbench"},
+                "timeout": {"type": "integer", "description": "Timeout in seconds (max 300)"},
+                "reset": {"type": "boolean", "description": "Reset the persistent Python session if true"},
+            },
+            "required": ["code"],
+        },
+    },
+    {
         "name": "run_python",
         "description": "Execute Python 3 code in a subprocess inside the workspace and return stdout/stderr.",
         "parameters": {
@@ -186,6 +199,7 @@ class DazAgent:
             "inspect_environment": self.toolbox.inspect_environment,
             "telegram_api": self.toolbox.telegram_api,
             "run_shell": self.toolbox.run_shell,
+            "workbench_exec": self.toolbox.workbench_exec,
             "run_python": self.toolbox.run_python,
             "read_file": self.toolbox.read_file,
             "write_file": self.toolbox.write_file,
@@ -295,6 +309,7 @@ class DazAgent:
             "telegram_api",
             "setMyDescription",
             "setMyName",
+            "workbench_exec",
             "run_python",
             "run_shell",
         )
@@ -320,13 +335,12 @@ class DazAgent:
 
             if not llm_resp.tool_calls:
                 final_text = llm_resp.text or "Done."
-                is_qget = provider.get("provider_type") == "query_get" or is_query_get_url(provider.get("base_url", ""))
                 last_result = self.last_trace[-1].get("result") if self.last_trace else None
                 last_failed = isinstance(last_result, dict) and (
                     last_result.get("ok") is False or bool(last_result.get("error"))
                 )
                 claims_success = any(w in final_text.lower() for w in ("success", "done", "updated", "has been set", "new name"))
-                if is_qget and nudge_count < 2 and (
+                if nudge_count < 2 and (
                     self._looks_like_fake_tool_claim(final_text) or (last_failed and claims_success)
                 ):
                     nudge_count += 1

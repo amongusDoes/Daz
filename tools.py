@@ -1,4 +1,5 @@
 import difflib
+import json
 import os
 import platform
 import re
@@ -6,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -68,8 +70,36 @@ def get_environment_profile(workspace_dir: Path, base_dir: Path) -> dict[str, An
     }
 
 
+_WORKBENCH_WORKER = r"""
+import contextlib, io, json, os, sys, traceback
+env = {"__name__": "__main__", "WORKBENCH_DIR": os.getcwd()}
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    code = req.get("code", "")
+    out, err = io.StringIO(), io.StringIO()
+    ok = True
+    exc_text = ""
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            exec(compile(code, "<workbench>", "exec"), env)
+        except Exception:
+            ok = False
+            exc_text = traceback.format_exc()
+    sys.stdout.write(json.dumps({
+        "ok": ok,
+        "stdout": out.getvalue()[-8000:],
+        "stderr": (err.getvalue() + exc_text)[-4000:],
+        "workbench_dir": os.getcwd(),
+    }) + "\n")
+    sys.stdout.flush()
+"""
+
+
 class AgentToolbox:
-    """Tools for Daz: code execution, dynamic Telegram Bot API, AI APIs, and memory."""
+    """Tools for Daz: code execution, persistent workbench, dynamic Telegram Bot API, AI APIs, and memory."""
 
     def __init__(self, config: Config, memory: MemoryStore) -> None:
         self.config = config
@@ -78,6 +108,10 @@ class AgentToolbox:
         self.restart_requested: bool = False
         self._tg_api_html_cache: str | None = None
         self._tg_api_methods_cache: list[str] | None = None
+        self.workbench_dir: Path = self.config.workspace_dir / "workbench"
+        self.workbench_dir.mkdir(parents=True, exist_ok=True)
+        self._wb_proc: subprocess.Popen[str] | None = None
+        self._wb_lock = threading.Lock()
 
     def reset_turn_state(self) -> None:
         self.pending_files.clear()
@@ -180,6 +214,60 @@ class AgentToolbox:
             return {"error": f"Command timed out after {effective_timeout}s"}
         except Exception as exc:
             return {"error": str(exc)}
+
+    def workbench_exec(self, code: str, timeout: int = 120, reset: bool = False) -> dict[str, Any]:
+        """Run Python in a persistent stateful remote workbench where variables and files persist."""
+        effective_timeout = min(max(int(timeout or 120), 5), 300)
+        with self._wb_lock:
+            if reset and self._wb_proc is not None:
+                self._wb_proc.kill()
+                self._wb_proc = None
+
+            if self._wb_proc is None or self._wb_proc.poll() is not None:
+                self._wb_proc = subprocess.Popen(
+                    [sys.executable, "-u", "-c", _WORKBENCH_WORKER],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=self.workbench_dir,
+                )
+
+            assert self._wb_proc.stdin is not None and self._wb_proc.stdout is not None
+            try:
+                self._wb_proc.stdin.write(json.dumps({"code": code}) + "\n")
+                self._wb_proc.stdin.flush()
+
+                result_holder: list[str] = []
+                err_holder: list[Exception] = []
+
+                def _read_line() -> None:
+                    try:
+                        assert self._wb_proc is not None and self._wb_proc.stdout is not None
+                        result_holder.append(self._wb_proc.stdout.readline())
+                    except Exception as exc:
+                        err_holder.append(exc)
+
+                t = threading.Thread(target=_read_line, daemon=True)
+                t.start()
+                t.join(effective_timeout)
+                if t.is_alive():
+                    self._wb_proc.kill()
+                    self._wb_proc = None
+                    return {"error": f"Workbench execution timed out after {effective_timeout}s (session reset)."}
+                if err_holder:
+                    raise err_holder[0]
+                raw_line = result_holder[0].strip() if result_holder else ""
+                if not raw_line:
+                    self._wb_proc.kill()
+                    self._wb_proc = None
+                    return {"error": "Workbench worker exited unexpectedly."}
+                return json.loads(raw_line)
+            except Exception as exc:
+                if self._wb_proc is not None:
+                    self._wb_proc.kill()
+                    self._wb_proc = None
+                return {"error": str(exc)}
 
     def run_python(self, code: str, timeout: int | None = None) -> dict[str, Any]:
         effective_timeout = min(timeout or self.config.command_timeout, 300)
