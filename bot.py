@@ -28,6 +28,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
+BOT_VERSION = "v4 (dynamic telegram_api + single-quote parser)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 
@@ -58,7 +59,6 @@ def _perform_restart() -> None:
 
 
 def _extract_provider_from_text(text: str) -> tuple[str, str, str] | None:
-    """Extract (base_url, model, api_key) from a plain-English message containing a URL."""
     match = URL_REGEX.search(text)
     if not match:
         return None
@@ -134,7 +134,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     active = memory.get_active_provider()
     api_status = f"Connected to {active['name']} ({active['model']})" if active else "No AI API connected yet — just paste an API URL in chat!"
     await update.effective_message.reply_text(
-        f"Hey, I'm Daz — your autonomous AI agent.\n"
+        f"Hey, I'm Daz {BOT_VERSION} — your autonomous AI agent.\n"
         f"Your User ID: {uid}\n"
         f"Status: {status}\n"
         f"AI API: {api_status}\n\n"
@@ -151,6 +151,17 @@ async def cmd_whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"Chat ID: {chat.id if chat else 'unknown'}\n"
         f"Chat Type: {chat.type if chat else 'unknown'}"
     )
+
+
+async def cmd_debug(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    agent: DazAgent = context.bot_data["agent"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("⛔ Unauthorized.")
+        return
+    trace = json.dumps(agent.last_trace, indent=2, ensure_ascii=False) if agent.last_trace else "No tool trace yet."
+    for chunk in split_message(f"Version: {BOT_VERSION}\nLast Trace:\n{trace}"):
+        await update.effective_message.reply_text(chunk)
 
 
 async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -195,7 +206,6 @@ async def cmd_providers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def cmd_addapi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Quick command: /addapi <base_url> [model] [api_key]"""
     config: Config = context.bot_data["config"]
     agent: DazAgent = context.bot_data["agent"]
     if not is_owner(update.effective_user.id if update.effective_user else None, config):
@@ -295,7 +305,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await msg.reply_text("⛔ Sorry, I only obey my owner.")
         return
 
-    # Bootstrap: allow adding the first AI API via plain-English URL in chat without any AI env vars
     if memory.get_active_provider() is None:
         extracted = _extract_provider_from_text(prompt)
         if extracted:
@@ -373,6 +382,7 @@ def main() -> None:
 
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("whoami", cmd_whoami))
+    app.add_handler(CommandHandler("debug", cmd_debug))
     app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(CommandHandler("env", cmd_env))
     app.add_handler(CommandHandler("memory", cmd_memory))
@@ -383,7 +393,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(handle_confirmation, pattern=r"^(approve|deny):"))
     app.add_handler(MessageHandler((filters.TEXT | filters.Document.ALL) & ~filters.COMMAND, handle_message))
 
-    logger.info("Daz Telegram AI Agent starting...")
+    logger.info("Daz Telegram AI Agent %s starting...", BOT_VERSION)
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 

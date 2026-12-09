@@ -219,6 +219,7 @@ class DazAgent:
         self.llm = UnifiedLLMClient()
         self.toolbox = AgentToolbox(config, memory)
         self.pending_approvals: dict[str, dict[str, Any]] = {}
+        self.last_trace: list[dict[str, Any]] = []
         self._seed_default_provider()
 
         self._tool_map = {
@@ -300,6 +301,7 @@ class DazAgent:
 
     def run_turn(self, chat_id: int, user_message: str, chat_type: str = "private") -> AgentResponse:
         self.toolbox.reset_turn_state()
+        self.last_trace = []
         history = self.memory.get_history(chat_id, limit=self.config.max_history_turns)
         self.memory.add_message(chat_id, "user", user_message)
 
@@ -354,6 +356,7 @@ class DazAgent:
 
             if not llm_resp.tool_calls:
                 final_text = llm_resp.text or "Done."
+                self.last_trace.append({"final_text": final_text[:500]})
                 self.memory.add_message(chat_id, "assistant", final_text)
                 return AgentResponse(
                     text=final_text,
@@ -392,13 +395,17 @@ class DazAgent:
                     )
 
                 fn = self._tool_map.get(call.name)
-                if not fn:
-                    result: Any = {"error": f"Unknown tool: {call.name}"}
-                else:
+                if fn:
                     try:
-                        result = fn(**call.arguments)
+                        result: Any = fn(**call.arguments)
                     except Exception as exc:
                         result = {"error": str(exc)}
+                elif call.name.startswith(("setMy", "getMy", "send", "getChat", "pin", "unpin", "ban", "unban", "delete", "editMessage")):
+                    result = self.toolbox.telegram_api(method=call.name, params=call.arguments)
+                else:
+                    result = {"error": f"Unknown tool: {call.name}"}
+
+                self.last_trace.append({"tool": call.name, "args": call.arguments, "result": result})
 
                 messages.append(
                     {
