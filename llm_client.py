@@ -55,6 +55,16 @@ def build_query_get_request(url: str, prompt_text: str) -> tuple[str, dict[str, 
     return clean_url, params
 
 
+def _unwrap_text_value(val: Any) -> str | None:
+    if isinstance(val, str) and val.strip():
+        return val.strip()
+    if isinstance(val, list) and val:
+        parts = [str(item).strip() for item in val if item is not None and str(item).strip()]
+        if parts:
+            return "\n".join(parts)
+    return None
+
+
 def extract_text_from_response(resp: requests.Response) -> str:
     """Extract reply text from OpenAI-style or arbitrary custom JSON/text API responses."""
     try:
@@ -77,13 +87,14 @@ def extract_text_from_response(resp: requests.Response) -> str:
 
         for key in ("result", "response", "answer", "reply", "message", "text", "content", "output", "data"):
             val = data.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
+            unwrapped = _unwrap_text_value(val)
+            if unwrapped:
+                return unwrapped
             if isinstance(val, dict):
-                for subkey in ("result", "response", "answer", "reply", "message", "text", "content", "output"):
-                    subval = val.get(subkey)
-                    if isinstance(subval, str) and subval.strip():
-                        return subval.strip()
+                for subkey in ("text", "result", "response", "answer", "reply", "message", "content", "output"):
+                    sub_unwrapped = _unwrap_text_value(val.get(subkey))
+                    if sub_unwrapped:
+                        return sub_unwrapped
 
         if data.get("error"):
             raise RuntimeError(f"API returned error: {data['error']}")
@@ -223,25 +234,25 @@ class UnifiedLLMClient:
         messages: list[dict[str, Any]],
         tool_schemas: list[dict[str, Any]],
     ) -> LLMResponse:
-        tool_list = ", ".join(t["name"] for t in tool_schemas)
-        tool_guide = json.dumps(
-            [{"name": t["name"], "params": list(t["parameters"].get("properties", {}).keys())} for t in tool_schemas],
-            separators=(",", ":"),
+        tool_guide = ", ".join(
+            f"{t['name']}({','.join(t['parameters'].get('properties', {}).keys())})"
+            for t in tool_schemas
         )
         recent = messages[-6:]
         convo_lines = []
         for m in recent:
             if m["role"] == "tool":
-                convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1200]}")
+                convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1000]}")
             elif m["role"] == "assistant" and m.get("tool_calls"):
                 convo_lines.append(f"Assistant called: {m['tool_calls'][0].name}")
             else:
                 convo_lines.append(f"{m['role'].title()}: {m.get('content', '')}")
 
         compact_prompt = (
-            f"{system_prompt[:1200]}\n\n"
-            f"If you need a tool ({tool_list}), reply ONLY with JSON:\n"
-            f'{{"tool_call":{{"name":"<name>","arguments":{{...}}}}}}\n'
+            "You are Daz, an autonomous AI agent on Telegram serving your owner.\n"
+            "For normal conversation, reply naturally in plain text.\n"
+            "ONLY when a task requires running code, files, shell, memory, or changing APIs, reply ONLY with JSON:\n"
+            '{"tool_call":{"name":"<tool>","arguments":{...}}}\n'
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
         )
