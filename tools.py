@@ -13,6 +13,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
+
+_HTTP = requests.Session()
+_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+_HTTP.mount('https://', _ADAPTER)
+_HTTP.mount('http://', _ADAPTER)
 from bs4 import BeautifulSoup
 
 from config import Config
@@ -70,6 +76,7 @@ def get_environment_profile(workspace_dir: Path, base_dir: Path) -> dict[str, An
     }
 
 
+
 _WORKBENCH_WORKER = r"""
 import contextlib, io, json, os, sys, traceback
 env = {"__name__": "__main__", "WORKBENCH_DIR": os.getcwd()}
@@ -97,9 +104,8 @@ for line in sys.stdin:
     sys.stdout.flush()
 """
 
-
 class AgentToolbox:
-    """Tools for Daz: code execution, persistent workbench, dynamic Telegram Bot API, AI APIs, and memory."""
+    """Tools for Daz: code execution, dynamic Telegram Bot API, AI APIs, and self-editing."""
 
     def __init__(self, config: Config, memory: MemoryStore) -> None:
         self.config = config
@@ -129,7 +135,7 @@ class AgentToolbox:
     def _fetch_tg_api_docs(self) -> tuple[str, list[str]]:
         if self._tg_api_html_cache is not None and self._tg_api_methods_cache is not None:
             return self._tg_api_html_cache, self._tg_api_methods_cache
-        resp = requests.get("https://core.telegram.org/bots/api", timeout=15, headers={"User-Agent": "DazAIAgent/1.0"})
+        resp = _HTTP.get("https://core.telegram.org/bots/api", timeout=15, headers={"User-Agent": "DazAIAgent/1.0"})
         resp.raise_for_status()
         html = resp.text
         soup = BeautifulSoup(html, "html.parser")
@@ -184,7 +190,7 @@ class AgentToolbox:
             return {"error": "Telegram API method name is required."}
         url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/{clean_method}"
         try:
-            resp = requests.post(url, json=params or {}, timeout=20)
+            resp = _HTTP.post(url, json=params or {}, timeout=20)
             data = resp.json()
             if isinstance(data, dict) and data.get("ok") is False:
                 extra = self._suggest_tg_api_help(clean_method, data.get("error_code"))
@@ -339,7 +345,7 @@ class AgentToolbox:
 
     def web_fetch(self, url: str, max_chars: int = 10000) -> dict[str, Any]:
         try:
-            resp = requests.get(url, timeout=15, headers={"User-Agent": "DazAIAgent/1.0"})
+            resp = _HTTP.get(url, timeout=15, headers={"User-Agent": "DazAIAgent/1.0"})
             resp.raise_for_status()
             if "html" in resp.headers.get("content-type", "").lower():
                 soup = BeautifulSoup(resp.text, "html.parser")

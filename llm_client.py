@@ -7,6 +7,12 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 import requests
+from requests.adapters import HTTPAdapter
+
+_HTTP = requests.Session()
+_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+_HTTP.mount('https://', _ADAPTER)
+_HTTP.mount('http://', _ADAPTER)
 
 
 @dataclass
@@ -64,12 +70,12 @@ def _send_custom_prompt_request(
 ) -> requests.Response:
     """Send prompt via POST JSON first (avoids GET URL truncation), falling back to POST form or GET."""
     clean_url, payload = build_query_get_request(base_url, prompt_text)
-    resp = requests.post(clean_url, json=payload, headers=headers, timeout=timeout)
+    resp = _HTTP.post(clean_url, json=payload, headers=headers, timeout=timeout)
     if resp.status_code in (400, 404, 405, 415, 422):
-        resp_form = requests.post(clean_url, data=payload, headers=headers, timeout=timeout)
+        resp_form = _HTTP.post(clean_url, data=payload, headers=headers, timeout=timeout)
         if resp_form.ok:
             return resp_form
-        return requests.get(clean_url, params=payload, headers=headers, timeout=timeout)
+        return _HTTP.get(clean_url, params=payload, headers=headers, timeout=timeout)
     return resp
 
 
@@ -167,7 +173,7 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
     discovered_models: list[str] = []
     models_url = normalize_models_url(base_url)
     try:
-        m_resp = requests.get(models_url, headers=headers, timeout=10)
+        m_resp = _HTTP.get(models_url, headers=headers, timeout=10)
         if m_resp.ok:
             data = m_resp.json()
             if isinstance(data, dict) and isinstance(data.get("data"), list):
@@ -185,7 +191,7 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
         "max_tokens": 10,
     }
     try:
-        resp = requests.post(chat_url, headers=headers, json=payload, timeout=20)
+        resp = _HTTP.post(chat_url, headers=headers, json=payload, timeout=20)
         resp.raise_for_status()
         extracted = extract_text_from_response(resp)
         if not extracted:
@@ -383,7 +389,7 @@ class UnifiedLLMClient:
             f"{t['name']}({','.join(t['parameters'].get('properties', {}).keys())})"
             for t in tool_schemas
         )
-        recent = messages[-6:]
+        recent = messages[-4:]
         convo_lines = []
         for m in recent:
             if m["role"] == "tool":
@@ -395,7 +401,7 @@ class UnifiedLLMClient:
 
         compact_prompt = (
             "You are Daz, a Telegram AI agent. Execute the user's request directly using your tools.\n"
-            'To run a tool, reply ONLY with JSON: {"tool_call":{"name":"<tool>","arguments":{...}}}\n'
+            "To run a tool, reply ONLY with JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
             "For Telegram bot actions, call telegram_api with official Bot API method names (e.g. setMyName, setMyDescription, getMe). Never fake tool outputs.\n"
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
@@ -555,7 +561,7 @@ class UnifiedLLMClient:
             "temperature": 0.3,
         }
 
-        resp = requests.post(chat_url, headers=headers, json=payload, timeout=60)
+        resp = _HTTP.post(chat_url, headers=headers, json=payload, timeout=60)
 
         if resp.status_code in (400, 422) and "tool" in resp.text.lower():
             return self._call_prompt_tool_fallback(chat_url, headers, payload["model"], oai_messages, tool_schemas)
@@ -623,7 +629,7 @@ class UnifiedLLMClient:
             else:
                 clean_msgs.append({"role": m["role"], "content": m["content"] or ""})
 
-        resp = requests.post(
+        resp = _HTTP.post(
             chat_url,
             headers=headers,
             json={"model": model, "messages": clean_msgs, "temperature": 0.3},

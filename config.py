@@ -55,10 +55,10 @@ class Config:
         in {"1", "true", "yes", "on"}
     )
     max_agent_steps: int = field(
-        default_factory=lambda: int(os.getenv("MAX_AGENT_STEPS", "15"))
+        default_factory=lambda: int(os.getenv("MAX_AGENT_STEPS", "8"))
     )
     max_history_turns: int = field(
-        default_factory=lambda: int(os.getenv("MAX_HISTORY_TURNS", "24"))
+        default_factory=lambda: int(os.getenv("MAX_HISTORY_TURNS", "10"))
     )
     command_timeout: int = field(
         default_factory=lambda: int(os.getenv("COMMAND_TIMEOUT", "60"))
