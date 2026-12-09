@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -28,6 +29,7 @@ logging.basicConfig(
 logger = logging.getLogger("Daz")
 
 TELEGRAM_MAX_LEN = 4000
+URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 
 
 def is_owner(user_id: int | None, config: Config) -> bool:
@@ -53,6 +55,30 @@ def split_message(text: str, limit: int = TELEGRAM_MAX_LEN) -> list[str]:
 def _perform_restart() -> None:
     logger.info("Restarting Daz...")
     os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+def _extract_provider_from_text(text: str) -> tuple[str, str, str] | None:
+    """Extract (base_url, model, api_key) from a plain-English message containing a URL."""
+    match = URL_REGEX.search(text)
+    if not match:
+        return None
+    base_url = match.group(0).rstrip(".,);]")
+
+    api_key = ""
+    key_match = re.search(r"(?:key\s*[:=]?\s*|bearer\s+)([A-Za-z0-9_\-\.]{8,})", text, re.IGNORECASE)
+    if key_match:
+        api_key = key_match.group(1)
+    else:
+        sk_match = re.search(r"\b(sk-[A-Za-z0-9_\-]{10,}|AIza[A-Za-z0-9_\-]{15,})\b", text)
+        if sk_match:
+            api_key = sk_match.group(1)
+
+    model = ""
+    model_match = re.search(r"model\s*[:=]?\s*([A-Za-z0-9_\-\./:]+)", text, re.IGNORECASE)
+    if model_match:
+        model = model_match.group(1)
+
+    return base_url, model, api_key
 
 
 async def send_agent_response(
@@ -101,15 +127,18 @@ async def send_agent_response(
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
     uid = update.effective_user.id if update.effective_user else None
     authorized = is_owner(uid, config)
-    status = "Authorized Owner ✅" if authorized else "Unauthorized ❌ (Add your ID to OWNER_IDS in .env)"
+    status = "Authorized Owner ✅" if authorized else "Unauthorized ❌ (Add your ID to OWNER_IDS)"
+    active = memory.get_active_provider()
+    api_status = f"Connected to {active['name']} ({active['model']})" if active else "No AI API connected yet — just paste an API URL in chat!"
     await update.effective_message.reply_text(
         f"Hey, I'm Daz — your autonomous AI agent.\n"
         f"Your User ID: {uid}\n"
-        f"Status: {status}\n\n"
-        "Talk to me in plain English in private chat, or @mention/reply to me in groups. "
-        "You can also send me any keyless or keyed AI API URL to add/switch providers."
+        f"Status: {status}\n"
+        f"AI API: {api_status}\n\n"
+        "Talk to me in plain English in private chat, or @mention/reply to me in groups."
     )
 
 
@@ -226,6 +255,7 @@ def _should_respond_in_group(update: Update, bot_username: str, bot_id: int) -> 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
     agent: DazAgent = context.bot_data["agent"]
     msg = update.effective_message
     chat = update.effective_chat
@@ -263,6 +293,38 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     if not is_owner(user.id, config):
         await msg.reply_text("⛔ Sorry, I only obey my owner.")
+        return
+
+    # Bootstrap: allow adding the first AI API via plain-English URL in chat without any AI env vars
+    if memory.get_active_provider() is None:
+        extracted = _extract_provider_from_text(prompt)
+        if extracted:
+            base_url, model, api_key = extracted
+            await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+            res = await asyncio.to_thread(
+                agent.toolbox.add_ai_provider,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                activate=True,
+            )
+            if res.get("status") == "saved_and_activated":
+                await msg.reply_text(
+                    f"✅ Connected and activated AI API!\n"
+                    f"Name: {res['name']}\n"
+                    f"Model: {res['model']}\n"
+                    f"Keyless: {res['keyless']}\n\n"
+                    "Now send me any task in plain English!"
+                )
+            else:
+                await msg.reply_text(f"❌ Could not connect to that API:\n{json.dumps(res, indent=2)}")
+            return
+
+        await msg.reply_text(
+            "No AI API is connected yet. Just send me your API URL here in chat "
+            "(e.g. `https://your-api.com/v1` or `https://your-api.com/v1 model llama3 key sk-...`) "
+            "and I'll connect to it automatically!"
+        )
         return
 
     full_prompt = f"{saved_upload_note}{prompt}"
