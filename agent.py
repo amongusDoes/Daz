@@ -167,46 +167,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "required": ["name"],
         },
     },
-    {
-        "name": "list_own_code",
-        "description": "List Daz's own source code files.",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "read_own_code",
-        "description": "Read one of Daz's own source code files before editing.",
-        "parameters": {
-            "type": "object",
-            "properties": {"filename": {"type": "string", "description": "Filename (e.g. 'bot.py', 'tools.py')"}},
-            "required": ["filename"],
-        },
-    },
-    {
-        "name": "edit_own_code",
-        "description": "Safely edit one of Daz's own source files with automatic .bak backup and syntax verification.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "filename": {"type": "string", "description": "Filename to update"},
-                "new_content": {"type": "string", "description": "Complete updated file content"},
-            },
-            "required": ["filename", "new_content"],
-        },
-    },
-    {
-        "name": "rollback_own_code",
-        "description": "Restore Daz's source file from its .bak backup.",
-        "parameters": {
-            "type": "object",
-            "properties": {"filename": {"type": "string", "description": "Filename to restore"}},
-            "required": ["filename"],
-        },
-    },
-    {
-        "name": "restart_self",
-        "description": "Restart Daz cleanly after editing his own code so changes take effect immediately.",
-        "parameters": {"type": "object", "properties": {}},
-    },
 ]
 
 
@@ -238,11 +198,6 @@ class DazAgent:
             "list_ai_providers": self.toolbox.list_ai_providers,
             "switch_ai_provider": self.toolbox.switch_ai_provider,
             "remove_ai_provider": self.toolbox.remove_ai_provider,
-            "list_own_code": self.toolbox.list_own_code,
-            "read_own_code": self.toolbox.read_own_code,
-            "edit_own_code": self.toolbox.edit_own_code,
-            "rollback_own_code": self.toolbox.rollback_own_code,
-            "restart_self": self.toolbox.restart_self,
         }
 
     def _seed_default_provider(self) -> None:
@@ -284,8 +239,7 @@ class DazAgent:
         return (
             "You are Daz, an intelligent, autonomous personal AI agent running on Telegram.\n"
             "You obey your authorized owner faithfully, adapt to your host environment, execute full natural-language workflows, "
-            "manage custom AI APIs (both keyless and key-based), dynamically call any Telegram Bot API method via `telegram_api`, "
-            "and can safely inspect, edit, and fix your own source code.\n\n"
+            "manage custom AI APIs (both keyless and key-based), and dynamically call any Telegram Bot API method via `telegram_api`.\n\n"
             f"Current Chat Type: {chat_type}\n"
             f"Active AI Provider: {active_provider.get('name')} ({active_provider.get('provider_type')}, model={active_provider.get('model')})\n"
             f"All Saved AI Providers:\n{providers_block}\n\n"
@@ -295,8 +249,7 @@ class DazAgent:
             "1. Plan and execute multi-step workflows in plain English using your tools. Never fake or pretend you ran a tool—only report success after a real tool call returns success.\n"
             "2. For any Telegram bot action (setting description, bio, name, commands, pinning, etc.), call `telegram_api(method=..., params=...)`. If unsure of a method name, use `web_fetch` on https://core.telegram.org/bots/api.\n"
             "3. If the owner sends an AI API URL (with or without a key/model) and asks to add or switch to it, call `add_ai_provider` immediately.\n"
-            "4. When asked to add features to yourself or fix a bug in your own code, use `list_own_code` -> `read_own_code` -> `edit_own_code` -> `restart_self`.\n"
-            "5. Keep Telegram responses clear, concise, and grounded in actual tool outputs."
+            "4. Keep Telegram responses clear, concise, and grounded in actual tool outputs."
         )
 
     def run_turn(self, chat_id: int, user_message: str, chat_type: str = "private") -> AgentResponse:
@@ -342,9 +295,6 @@ class DazAgent:
             "telegram_api",
             "setMyDescription",
             "setMyName",
-            "edit_own_code",
-            "read_own_code",
-            "list_own_code",
             "run_python",
             "run_shell",
         )

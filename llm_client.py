@@ -288,8 +288,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
         "inspect_environment", "telegram_api", "run_shell", "run_python",
         "read_file", "write_file", "list_directory", "web_fetch", "send_file_to_chat",
         "remember_fact", "recall_facts", "add_ai_provider", "list_ai_providers",
-        "switch_ai_provider", "remove_ai_provider", "list_own_code", "read_own_code",
-        "edit_own_code", "rollback_own_code", "restart_self",
+        "switch_ai_provider", "remove_ai_provider",
     }
     for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", text):
         fn_name = match.group(1)
@@ -367,28 +366,20 @@ class UnifiedLLMClient:
             f"{t['name']}({','.join(t['parameters'].get('properties', {}).keys())})"
             for t in tool_schemas
         )
-        saved_providers_line = ""
-        m_prov = re.search(r"All Saved AI Providers:\n(\[.*?\])\n\n", system_prompt, re.DOTALL)
-        if m_prov:
-            saved_providers_line = f"Saved AI Providers: {m_prov.group(1)}\n"
-
         recent = messages[-6:]
         convo_lines = []
         for m in recent:
             if m["role"] == "tool":
-                convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1000]}")
+                convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:800]}")
             elif m["role"] == "assistant" and m.get("tool_calls"):
                 convo_lines.append(f"Assistant called: {m['tool_calls'][0].name}")
             else:
                 convo_lines.append(f"{m['role'].title()}: {m.get('content', '')}")
 
         compact_prompt = (
-            "You are Daz, an autonomous AI agent on Telegram serving your owner.\n"
-            f"{saved_providers_line}"
-            "Rules:\n"
-            "- NEVER invent or write fake 'The output is:' text. To run a tool, output ONLY the JSON object and STOP.\n"
-            "- For Telegram actions (e.g. setMyDescription, setMyName, getMe), call `telegram_api(method,params)`. If a call returns an error, fix the params (or use `web_fetch` on https://core.telegram.org/bots/api) and call `telegram_api` again—NEVER claim Success after an error.\n"
-            '- Tool JSON format: {"tool_call":{"name":"<tool>","arguments":{...}}}\n'
+            "You are Daz, a Telegram AI agent. Execute the user's request directly using your tools.\n"
+            'To run a tool, reply ONLY with JSON: {"tool_call":{"name":"<tool>","arguments":{...}}}\n'
+            "For Telegram bot actions, call telegram_api with official Bot API method names (e.g. setMyName, setMyDescription, getMe). Never fake tool outputs.\n"
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
         )

@@ -69,7 +69,7 @@ def get_environment_profile(workspace_dir: Path, base_dir: Path) -> dict[str, An
 
 
 class AgentToolbox:
-    """Tools for Daz: code execution, dynamic Telegram Bot API, AI APIs, and self-editing."""
+    """Tools for Daz: code execution, dynamic Telegram Bot API, AI APIs, and memory."""
 
     def __init__(self, config: Config, memory: MemoryStore) -> None:
         self.config = config
@@ -88,12 +88,6 @@ class AgentToolbox:
         if not p.is_absolute():
             p = self.config.workspace_dir / p
         return p.resolve()
-
-    def _resolve_own_file(self, filename: str) -> Path:
-        target = (self.config.base_dir / filename).resolve()
-        if self.config.base_dir not in target.parents and target != self.config.base_dir:
-            raise ValueError("Path escapes bot source directory.")
-        return target
 
     def inspect_environment(self) -> dict[str, Any]:
         return get_environment_profile(self.config.workspace_dir, self.config.base_dir)
@@ -334,60 +328,3 @@ class AgentToolbox:
     def remove_ai_provider(self, name: str) -> dict[str, Any]:
         ok = self.memory.delete_provider(name)
         return {"status": "deleted" if ok else "not_found", "name": name}
-
-    def list_own_code(self) -> dict[str, Any]:
-        files = [
-            p.name
-            for p in sorted(self.config.base_dir.iterdir())
-            if p.is_file() and p.suffix in {".py", ".txt", ".md", ".example"}
-        ]
-        return {"bot_code_dir": str(self.config.base_dir), "files": files}
-
-    def read_own_code(self, filename: str) -> dict[str, Any]:
-        target = self._resolve_own_file(filename)
-        if not target.exists():
-            return {"error": f"Source file not found: {filename}"}
-        return {"filename": filename, "content": target.read_text(encoding="utf-8")}
-
-    def edit_own_code(self, filename: str, new_content: str) -> dict[str, Any]:
-        """Safely edit one of Daz's own files with automatic .bak backup and py_compile verification."""
-        target = self._resolve_own_file(filename)
-        backup_path = target.with_suffix(target.suffix + ".bak")
-        had_original = target.exists()
-        if had_original:
-            backup_path.write_text(target.read_text(encoding="utf-8"), encoding="utf-8")
-
-        target.write_text(new_content, encoding="utf-8")
-
-        if target.suffix == ".py":
-            check = subprocess.run(
-                [sys.executable, "-m", "py_compile", str(target)],
-                capture_output=True,
-                text=True,
-            )
-            if check.returncode != 0:
-                if had_original and backup_path.exists():
-                    target.write_text(backup_path.read_text(encoding="utf-8"), encoding="utf-8")
-                return {
-                    "status": "rolled_back_syntax_error",
-                    "error": check.stderr,
-                }
-
-        return {
-            "status": "updated_and_verified",
-            "filename": filename,
-            "backup": backup_path.name if had_original else None,
-            "note": "Call restart_self if you modified bot.py/agent.py/tools.py/llm_client.py so changes take effect.",
-        }
-
-    def rollback_own_code(self, filename: str) -> dict[str, Any]:
-        target = self._resolve_own_file(filename)
-        backup_path = target.with_suffix(target.suffix + ".bak")
-        if not backup_path.exists():
-            return {"error": f"No backup found for {filename}"}
-        target.write_text(backup_path.read_text(encoding="utf-8"), encoding="utf-8")
-        return {"status": "rolled_back", "filename": filename}
-
-    def restart_self(self) -> dict[str, str]:
-        self.restart_requested = True
-        return {"status": "restart_scheduled"}
