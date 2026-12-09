@@ -1,3 +1,4 @@
+import ast
 import json
 import re
 import uuid
@@ -193,21 +194,58 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
         }
 
 
+def _extract_balanced_braces(text: str, start: int) -> str | None:
+    depth = 0
+    in_str: str | None = None
+    escaped = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_str is not None:
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_str is None:
+                in_str = ch
+            elif in_str == ch:
+                in_str = None
+        elif in_str is None:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start : idx + 1]
+    return None
+
+
 def _parse_prompt_tool_call(text: str) -> ToolCallRequest | None:
-    """Extract a {"tool_call": {"name": ..., "arguments": ...}} JSON object reliably."""
+    """Extract a tool_call dict whether double-quoted JSON or single-quoted Python dict."""
     decoder = json.JSONDecoder()
-    for match in re.finditer(r'\{\s*"tool_call"\s*:', text):
+    for match in re.finditer(r"""\{\s*['"]tool_call['"]\s*:""", text):
+        snippet = text[match.start():]
+        obj: Any = None
         try:
-            obj, _ = decoder.raw_decode(text[match.start():])
+            obj, _ = decoder.raw_decode(snippet)
+        except Exception:
+            balanced = _extract_balanced_braces(text, match.start())
+            if balanced:
+                try:
+                    obj = ast.literal_eval(balanced)
+                except Exception:
+                    obj = None
+
+        if isinstance(obj, dict):
             tc = obj.get("tool_call")
             if isinstance(tc, dict) and tc.get("name"):
+                args = tc.get("arguments")
                 return ToolCallRequest(
                     id=uuid.uuid4().hex[:10],
                     name=str(tc["name"]),
-                    arguments=dict(tc.get("arguments") or {}),
+                    arguments=dict(args) if isinstance(args, dict) else {},
                 )
-        except Exception:
-            continue
     return None
 
 
@@ -260,9 +298,9 @@ class UnifiedLLMClient:
             "You are Daz, an autonomous AI agent on Telegram serving your owner.\n"
             f"{saved_providers_line}"
             "Rules:\n"
-            "- Never fake tool execution or claim you did something without calling a tool.\n"
+            "- NEVER invent or write fake 'The output is:' text. To run a tool, output ONLY the JSON object and STOP.\n"
             "- For Telegram actions (e.g. setMyDescription, getMe), call `telegram_api(method,params)`.\n"
-            "- To call a tool, output ONLY JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
+            '- Tool JSON format: {"tool_call":{"name":"<tool>","arguments":{...}}}\n'
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
         )
