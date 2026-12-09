@@ -28,7 +28,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v11 (fast pooling + lean prompt + loop/TOS guard)"
+BOT_VERSION = "v12 (verified Telegram actions + fast execution)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 

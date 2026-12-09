@@ -311,7 +311,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
         "inspect_environment", "telegram_api", "run_shell", "run_python",
         "read_file", "write_file", "list_directory", "web_fetch", "send_file_to_chat",
         "remember_fact", "recall_facts", "add_ai_provider", "list_ai_providers",
-        "switch_ai_provider", "remove_ai_provider", "workbench_exec",
+        "switch_ai_provider", "remove_ai_provider",
     }
     for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", text):
         fn_name = match.group(1)
@@ -400,7 +400,7 @@ class UnifiedLLMClient:
                 convo_lines.append(f"{m['role'].title()}: {m.get('content', '')}")
 
         compact_prompt = (
-            "You are Daz, a Telegram AI agent. Execute the user's request directly using your tools.\n"
+            "You are Daz, a Telegram AI agent  Execute the user's request directly using your tools.\n"
             "To run a tool, reply ONLY with JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
             "For Telegram bot actions, call telegram_api with official Bot API method names (e.g. setMyName, setMyDescription, getMe). Never fake tool outputs.\n"
             f"Tools: {tool_guide}\n\n"
