@@ -480,6 +480,7 @@ class UnifiedLLMClient:
             "Action notes:\n"
             "- Bot profile: telegram_api(setMyName/setMyDescription/setMyProfilePhoto). Current chat/group: telegram_api(setChatDescription/setChatTitle/setChatPhoto/pinChatMessage) with the exact chat_id from Context.\n"
             "- Do NOT call telegram_api(sendMessage) just to reply—your text reply is already sent.\n"
+            "- Response/access rules (MUST call tool, never just say Got it): set_response_rule(scope='chat'|'global'|'user'|'list'|'reset', mode='owner_only'|'everyone'|'muted', chat_id=..., groups_disabled=true|false, private_disabled=true|false, always_reply=true|false, only_this_chat=true|false). For trigger names use manage_wake_words(action='add'|'remove'|'set'|'list', words=[...]).\n"
             "- External APIs: save with save_api(name, use_case, base_url, http_method, params_template, response_hint), call with call_api(name, params), fetch image URLs with fetch_image(url).\n"
             "- Only call understand_image when asked to describe/analyze/read an image.\n"
             "- Never claim an action succeeded unless an Action result above confirms it.\n"
