@@ -473,7 +473,7 @@ class UnifiedLLMClient:
 
         compact_prompt = (
             "Help the user with their request below. Your assistant name in this chat is Daz.\n"
-            "Style: reply in 1-2 short, clear sentences directly relevant to the request. Never list capabilities or example commands unless asked. Never output raw JSON in a final text reply.\n"
+            "Style: reply naturally in 1-2 short, clear sentences directly relevant to the message. If the user just greets you or calls your name, respond casually and naturally in 1 short sentence. Never list capabilities or example commands unless asked. Never output raw JSON in a final text reply.\n"
             f"Context:\n{ctx_block}"
             "If an action is required, respond with ONLY one JSON object: "
             '{"tool_call":{"name":"<action_name>","arguments":{...}}}\n'

@@ -35,7 +35,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v22 (Short context-aware replies & anti-refusal fix)"
+BOT_VERSION = "v22.2 (Natural AI replies for all messages)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -409,22 +409,6 @@ def _should_respond_in_group(
     return False, ""
 
 
-
-def _is_bare_greeting_ping(text: str, wake_words: list[str]) -> bool:
-    """Return True if the message is only a wake word and/or a short greeting."""
-    cleaned = text.strip()
-    for w in wake_words:
-        ww = w.strip()
-        if ww:
-            cleaned = re.sub(rf"(?i)(?<!\w){re.escape(ww)}(?!\w)", " ", cleaned)
-    cleaned = re.sub(r"[^\w\s]", " ", cleaned).strip().lower()
-    if not cleaned:
-        return True
-    greetings = {"hi", "hello", "hey", "yo", "sup", "hola", "hii", "heyy", "hlo", "bro", "oi"}
-    tokens = [t for t in cleaned.split() if t]
-    return bool(tokens) and all(t in greetings for t in tokens) and len(tokens) <= 3
-
-
 async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
     for oid in sorted(owner_ids):
         try:
@@ -559,10 +543,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             "(e.g. `https://your-api.com/v1` or `https://your-api.com/v1 model llama3 key sk-...`) "
             "and I'll connect to it automatically!"
         )
-        return
-
-    if not saved_notes and _is_bare_greeting_ping(prompt, memory.get_wake_words()):
-        await msg.reply_text("Hey! What do you need?")
         return
 
     saved_upload_note = ("\n".join(saved_notes) + "\n") if saved_notes else ""
