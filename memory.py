@@ -501,6 +501,18 @@ class MemoryStore:
         self._exec("DELETE FROM chat_access_rules")
         self.forget("_only_chat_id")
         self.forget("_private_disabled")
+        self.forget("_groups_disabled")
+        self.forget("_always_reply_all_groups")
+        self._exec("DELETE FROM facts WHERE key LIKE '_always_reply_chat_%'")
+
+    def should_require_wake_word(self, chat_id: int) -> bool:
+        all_row = self._exec("SELECT value FROM facts WHERE key = '_always_reply_all_groups'", fetch="one")
+        if all_row and all_row["value"] == "1":
+            return False
+        chat_row = self._exec("SELECT value FROM facts WHERE key = ?", (f"_always_reply_chat_{int(chat_id)}",), fetch="one")
+        if chat_row and chat_row["value"] == "1":
+            return False
+        return True
 
     def set_user_rule(
         self,
@@ -549,9 +561,16 @@ class MemoryStore:
         )
         only_chat = self._exec("SELECT value FROM facts WHERE key = '_only_chat_id'", fetch="one")
         priv_off = self._exec("SELECT value FROM facts WHERE key = '_private_disabled'", fetch="one")
+        grp_off = self._exec("SELECT value FROM facts WHERE key = '_groups_disabled'", fetch="one")
+        all_reply = self._exec("SELECT value FROM facts WHERE key = '_always_reply_all_groups'", fetch="one")
+        ar_rows = self._exec("SELECT key FROM facts WHERE key LIKE '_always_reply_chat_%' AND value = '1'", fetch="all")
+        ar_chats = [int(r["key"].replace("_always_reply_chat_", "")) for r in ar_rows if r["key"].replace("_always_reply_chat_", "").lstrip("-").isdigit()]
         return {
             "only_chat_id": int(only_chat["value"]) if only_chat and str(only_chat["value"]).lstrip("-").isdigit() else None,
             "private_disabled": bool(priv_off and priv_off["value"] == "1"),
+            "groups_disabled": bool(grp_off and grp_off["value"] == "1"),
+            "always_reply_all_groups": bool(all_reply and all_reply["value"] == "1"),
+            "always_reply_chats": ar_chats,
             "chat_rules": chat_rules,
             "user_rules": user_rules,
         }
@@ -576,6 +595,10 @@ class MemoryStore:
         if is_private:
             priv_row = self._exec("SELECT value FROM facts WHERE key = '_private_disabled'", fetch="one")
             if priv_row and priv_row["value"] == "1":
+                return False, is_own
+        else:
+            grp_row = self._exec("SELECT value FROM facts WHERE key = '_groups_disabled'", fetch="one")
+            if grp_row and grp_row["value"] == "1":
                 return False, is_own
 
         chat_rule = self._exec("SELECT mode FROM chat_access_rules WHERE chat_id = ?", (int(chat_id),), fetch="one")
