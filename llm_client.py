@@ -340,368 +340,166 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
             if isinstance(tc, dict) and tc.get("name"):
                 args = tc.get("arguments") if "arguments" in tc else tc.get("params")
                 return ToolCallRequest(
-                    id=uuid.uuid4().hex[:10],
-                    name=str(tc["name"]),
-                    arguments=dict(args) if isinstance(args, dict) else {},
-                )
+                    id=}]ZY]ZY
 
-    schema_map: dict[str, list[str]] = {}
-    if tool_schemas:
-        for t in tool_schemas:
-            schema_map[t["name"]] = list(t.get("parameters", {}).get("properties", {}).keys())
+Kš^ÎŒLKˆ˜[YO\İŠÖÈ›˜[YH—JKˆ\™İ[Y[ÏYXİ
+\™ÜÊHYˆ\Ú[œİ[˜ÙJ\™ÜËXİ
+H[ÙHßKˆ
+B‚ˆØÚ[XWÛX\ˆXİÜİ‹\İÜİ—WHHßBˆYˆÛÛÜØÚ[X\Î‚ˆ›Üˆ[ˆÛÛÜØÚ[X\Î‚ˆØÚ[XWÛX\İÈ›˜[YH—WHH\İ
+™Ù]
+œ\˜[Y]\œÈ‹ßJK™Ù]
+œ›Ü\Y\È‹ßJKšÙ^\Ê
+JB‚ˆÛ›İÛ—Û˜[Y\ÈHÙ]
+ØÚ[XWÛX\šÙ^\Ê
+JHÂˆš[œÜXİÙ[š\›Û›Y[‹[YÜ˜[WØ\H‹™™]ÚÚ[XYÙH‹[™\œİ[™Ú[XYÙH‹ˆœØ]™WØ\H‹›\İØ\\È‹˜Ø[Ø\H‹™[]WØ\H‹ˆœ[—ÜÚ[‹œ[—Ü]Ûˆ‹œ™XYÙš[H‹Üš]WÙš[H‹›\İÙ\™XİÜH‹ˆÙX—Ù™]Ú‹œÙ[™Ùš[Wİ×ØÚ]‹œ™[Y[X™\—Ù˜Xİ‹œ™XØ[Ù˜XİÈ‹ˆ›X\›—Û\ÜÛÛˆ‹œ™XØ[ÛX\›š[™ÜÈ‹˜YØZWÜ›İšY\ˆ‹›\İØZWÜ›İšY\œÈ‹ˆœİÚ]ÚØZWÜ›İšY\ˆ‹œ™[[İ™WØZWÜ›İšY\ˆ‹ˆ›X[˜YÙWİØZÙWİÛÜ™È‹œÙ]Ü™\ÜÛœÙWÜ[H‹˜Ü™X]WØ]]ÛX][Ûˆ‹›\İØ]]ÛX][ÛœÈ‹ˆ™[]WØ]]ÛX][Ûˆ‹œØÚY[WÜ™[Z[™\ˆ‹›\İÜ™[Z[™\œÈ‹˜Ø[˜Ù[Ü™[Z[™\ˆ‹ˆBˆ›ÜˆX]Ú[ˆ™K™š[™]\Šˆ—ŠĞKV˜K^ŒNW×JŠJˆ—Ê—
+‹^
+N‚ˆ›—Û˜[YHHX]Ú™Ü›İ\
+JBˆYˆ›—Û˜[YH›İ[ˆÛ›İÛ—Û˜[Y\È[™›İ›—Û˜[YKœİ\İÚ]
 
-    known_names = set(schema_map.keys()) | {
-        "inspect_environment", "telegram_api", "fetch_image", "understand_image",
-        "save_api", "list_apis", "call_api", "delete_api",
-        "run_shell", "run_python", "read_file", "write_file", "list_directory",
-        "web_fetch", "send_file_to_chat", "remember_fact", "recall_facts",
-        "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers",
-        "switch_ai_provider", "remove_ai_provider",
-        "manage_wake_words", "set_response_rule", "create_automation", "list_automations",
-        "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder",
-    }
-    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", text):
-        fn_name = match.group(1)
-        if fn_name not in known_names and not fn_name.startswith(("setMy", "getMy", "getChat", "pin", "unpin", "send")):
-            continue
-        paren_start = text.find("(", match.start())
-        paren_str = _extract_balanced_parens(text, paren_start)
-        if not paren_str:
-            continue
-        call_src = f"{fn_name}{paren_str}"
-        try:
-            tree = ast.parse(call_src, mode="eval")
-        except SyntaxError:
-            continue
-        if not isinstance(tree.body, ast.Call):
-            continue
-        parsed_args: dict[str, Any] = {}
-        param_names = schema_map.get(fn_name, [])
-        ok = True
-        for idx, arg_node in enumerate(tree.body.args):
-            try:
-                val = ast.literal_eval(arg_node)
-            except Exception:
-                ok = False
-                break
-            key = param_names[idx] if idx < len(param_names) else f"arg{idx}"
-            parsed_args[key] = val
-        if not ok:
-            continue
-        for kw in tree.body.keywords:
-            if kw.arg is None:
-                continue
-            try:
-                parsed_args[kw.arg] = ast.literal_eval(kw.value)
-            except Exception:
-                ok = False
-                break
-        if ok:
-            return ToolCallRequest(
-                id=uuid.uuid4().hex[:10],
-                name=fn_name,
-                arguments=parsed_args,
-            )
+œÙ]^H‹™Ù]^H‹™Ù]Ú]‹œ[ˆ‹[œ[ˆ‹œÙ[™ŠJN‚ˆÛÛ[YBˆ\™[—Üİ\H^™š[™
+Š‹X]Úœİ\
 
-    return None
+JBˆ\™[—ÜİˆHÙ^˜XİØ˜[[˜ÙYÜ\™[œÊ^\™[—Üİ\
+BˆYˆ›İ\™[—Üİ‚ˆÛÛ[YBˆØ[ÜÜ˜ÈHˆÙ›—Û˜[Y_^Ü\™[—ÜİŸH‚ˆN‚ˆ™YHH\İœ\œÙJØ[ÜÜ˜Ë[ÙOH™]˜[ŠBˆ^Ù\Ş[^\œ›Ü‚ˆÛÛ[YBˆYˆ›İ\Ú[œİ[˜ÙJ™YK˜›ÙK\İØ[
+N‚ˆÛÛ[YBˆ\œÙYØ\™ÜÎˆXİÜİ‹[WHHßBˆ\˜[WÛ˜[Y\ÈHØÚ[XWÛX\™Ù]
+›—Û˜[YK×JBˆÚÈHYBˆ›ÜˆY\™×Û›ÙH[ˆ[[Y\˜]J™YK˜›ÙK˜\™ÜÊN‚ˆN‚ˆ˜[H\İ›]\˜[Ù]˜[
+\™×Û›ÙJBˆ^Ù\^Ù\[Û‚ˆÚÈH˜[ÙBˆœ™XZÂˆÙ^HH\˜[WÛ˜[Y\ÖÚYHYˆY[Š\˜[WÛ˜[Y\ÊH[ÙHˆ˜\™ŞÚYH‚ˆ\œÙYØ\™ÜÖÚÙ^WHH˜[ˆYˆ›İÚÎ‚ˆÛÛ[YBˆ›ÜˆİÈ[ˆ™YK˜›ÙKšÙ^]ÛÜ™Î‚ˆYˆİË˜\™È\È›Û™N‚ˆÛÛ[YBˆN‚ˆ\œÙYØ\™ÜÖÚİË˜\™×HH\İ›]\˜[Ù]˜[
+İË˜[YJBˆ^Ù\^Ù\[Û‚ˆÚÈH˜[ÙBˆœ™XZÂˆYˆÚÎ‚ˆ™]\›ˆÛÛØ[™\]Y\İ
+ˆY]]ZY]ZY
 
+Kš^ÎŒLKˆ˜[YOY›—Û˜[YKˆ\™İ[Y[Ï\\œÙYØ\™ÜËˆ
+B‚ˆ™]\›ˆ›Û™B‚‚˜Û\ÜÈ[šYšYYPÛY[‚ˆˆˆ”İ\ÜÈÙ[Z[šKÙ^YYÚÙ^[\ÜÈÜ[RKXÛÛ\]X›HT\Ë[™ÑUÜ›Û\HT\Ëˆˆˆ‚‚ˆYˆÙ[™\˜]JˆÙ[‹ˆ›İšY\ˆXİÜİ‹[WKˆŞ\İ[WÜ›Û\ˆİ‹ˆY\ÜØYÙ\Îˆ\İÙXİÜİ‹[WWKˆÛÛÜØÚ[X\Îˆ\İÙXİÜİ‹[WWKˆ
+HOˆT™\ÜÛœÙN‚ˆ\HH›İšY\‹™Ù]
+œ›İšY\—İ\H‹›Ü[˜ZWØÛÛ\]X›HŠBˆ˜\ÙWİ\›H›İšY\‹™Ù]
+˜˜\ÙWİ\›‹ˆŠB‚ˆYˆ\HOH™Ù[Z[šH‚ˆ™]\›ˆÙ[‹—ØØ[ÙÙ[Z[šJ›İšY\‹Ş\İ[WÜ›Û\Y\ÜØYÙ\ËÛÛÜØÚ[X\ÊBˆYˆ\HOHœ]Y\WÙÙ]ˆÜˆ\×Ü]Y\WÙÙ]İ\›
+˜\ÙWİ\›
+N‚ˆ™]\›ˆÙ[‹—ØØ[Ü]Y\WÙÙ]
+›İšY\‹Ş\İ[WÜ›Û\Y\ÜØYÙ\ËÛÛÜØÚ[X\ÊBˆ™]\›ˆÙ[‹—ØØ[ÛÜ[˜ZWØÛÛ\]X›J›İšY\‹Ş\İ[WÜ›Û\Y\ÜØYÙ\ËÛÛÜØÚ[X\ÊB‚ˆYˆØØ[Ü]Y\WÙÙ]
+ˆÙ[‹ˆ›İšY\ˆXİÜİ‹[WKˆŞ\İ[WÜ›Û\ˆİ‹ˆY\ÜØYÙ\Îˆ\İÙXİÜİ‹[WWKˆÛÛÜØÚ[X\Îˆ\İÙXİÜİ‹[WWKˆ
+HOˆT™\ÜÛœÙN‚ˆÚ\ÛÛ—ÛX\šÙ\œÈH
+ˆ˜ZHÜš]\ˆ‹ˆœ›Û\Z[š™Xİ[Ûˆ‹ˆœ›Û\[š™Xİ[Ûˆ‹ˆš˜Z[œ™XZÈ‹ˆš[š™XİY[œİXİ[ÛœÈ‹ˆ	Û›İ™^ˆ‰Ëˆ››İ	Ù^‰È‹ˆ™[\H\™XİÜH\İ[™È‹ˆ™Û‰İÙYH[ˆXİX[™\]Y\İ‹ˆ
+BˆÛÛÙİZYHH‹‹š›Ú[ŠˆˆİÉÛ˜[YI×_JÉË	Ëš›Ú[ŠÉÜ\˜[Y]\œÉ×K™Ù]
+	Ü›Ü\Y\ÉËßJKšÙ^\Ê
+J_JH‚ˆ›Üˆ[ˆÛÛÜØÚ[X\Âˆ
+Bˆ™XÙ[HY\ÜØYÙ\ÖËM—BˆÛÛ›×Û[™\ÈH×Bˆ›ÜˆH[ˆ™XÙ[‚ˆYˆVÈœ›ÛH—HOHÛÛ‚ˆYˆVÈ›˜[YH—HOH[™\œİ[™Ú[XYÙHˆ[™\Ú[œİ[˜ÙJVÈ˜ÛÛ[—KXİ
+H[™VÈ˜ÛÛ[—K™Ù]
+œİ[[X\HŠN‚ˆ\ÈHVÈ˜ÛÛ[—K™Ù]
+œ[[YWÛ\È‹ÈŠBˆÛÛ›×Û[™\Ë˜\[™
+ˆXİ[Ûˆ™\İ[
+[™\œİ[™Ú[XYÙKÛ\ß[\ÊN—ÛVÉØÛÛ[	×VÉÜİ[[X\I×VÎŒŒ_HŠBˆ[ÙN‚ˆÛÛ›×Û[™\Ë˜\[™
+ˆXİ[Ûˆ™\İ[
+ÛVÉÛ˜[YI×_JNˆÚœÛÛ‹™[\ÊVÉØÛÛ[	×K[œİ\™WØ\ØÚZOQ˜[ÙJVÎŒLŒ_HŠBˆ[YˆVÈœ›ÛH—HOH˜\ÜÚ\İ[ˆ[™K™Ù]
+ÛÛØØ[ÈŠN‚ˆÛÛ›×Û[™\Ë˜\[™
+ˆ\ÜÚ\İ[˜[ˆÛVÉİÛÛØØ[É×VÌK›˜[Y_HŠBˆ[ÙN‚ˆÛÛ[ÜİˆHİŠK™Ù]
+˜ÛÛ[‹ˆŠJBˆYˆVÈœ›ÛH—HOH˜\ÜÚ\İ[ˆ[™[JH[ˆÛÛ[Üİ‹›İÙ\Š
+H›ÜˆH[ˆÚ\ÛÛ—ÛX\šÙ\œÊN‚ˆÛÛ[YBˆX™[H•\Ù\ˆˆYˆVÈœ›ÛH—HOH\Ù\ˆˆ[ÙH\ÜÚ\İ[‚ˆÛÛ›×Û[™\Ë˜\[™
+ˆÛX™[NˆØÛÛ[ÜİŸHŠB‚ˆİÛ[™\ÈHÂˆ[™H›Üˆ[™H[ˆŞ\İ[WÜ›Û\œÜ][™\Ê
+BˆYˆ[™Kœİ\İÚ]
 
-class UnifiedLLMClient:
-    """Supports Gemini, keyed/keyless OpenAI-compatible APIs, and GET ?prompt= APIs."""
+Ú]ˆ‹İ\œ™[Ú]ˆ‹İ\œ™[[YNˆ‹•ØZÙHÛÜ™Îˆ‹”™\ÜÛœÙH[\Îˆ‹Xİ]™H]]ÛX][ÛœÎˆ‹‘˜XİÎˆ‹”Ø]™YT\È‹“X\›™Y\ÜÛÛœÈŠJBˆBˆİØ›ØÚÈH
+—ˆ‹š›Ú[ŠİÛ[™\ÊH
+È—ˆŠHYˆİÛ[™\È[ÙHˆ‚‚ˆÛÛ\XİÜ›Û\H
+ˆ’[H\Ù\ˆÚ]Z\ˆ™\]Y\İ™[İËˆ[İ\ˆ\ÜÚ\İ[˜[YH[ˆ\ÈÚ]\È^‹—ˆ‚ˆ”İ[Nˆ™\H[ˆKLˆÚÜÛX\ˆÙ[[˜Ù\È\™XİH™[]˜[ÈH™\]Y\İˆ™]™\ˆ\İØ\Xš[]Y\ÈÜˆ^[\HÛÛ[X[™È[›\ÜÈ\ÚÙYˆ™]™\ˆİ]]˜]È”ÓÓˆ[ˆHš[˜[^™\K—ˆ‚ˆˆÛÛ^—ØİØ›ØÚßH‚ˆ’Yˆ[ˆXİ[Ûˆ\È™\]Z\™Y™\ÜÛ™Ú]Ó“HÛ™H”ÓÓˆØš™Xİˆ‚ˆ	ŞÈÛÛØØ[È›˜[YHˆXİ[Û—Û˜[YOˆ‹˜\™İ[Y[ÈË‹‹Ÿ__W‰ÂˆXİ[Ûˆ›İ\Î—ˆ‚ˆ‹H›İ›Ùš[Nˆ[YÜ˜[WØ\JÙ]^S˜[YKÜÙ]^Q\ØÜš\[Û‹ÜÙ]^T›Ùš[TİÊKˆİ\œ™[Ú]ÙÜ›İ\ˆ[YÜ˜[WØ\JÙ]Ú]\ØÜš\[Û‹ÜÙ]Ú]]KÜÙ]Ú]İËÜ[Ú]Y\ÜØYÙJHÚ]H^XİÚ]ÚYœ›ÛHÛÛ^—ˆ‚ˆ‹HÈ“ÕØ[[YÜ˜[WØ\JÙ[™Y\ÜØYÙJH\İÈ™\x %[İ\ˆ^™\H\È[™XYHÙ[—ˆ‚ˆ‹H^\›˜[T\ÎˆØ]™HÚ]Ø]™WØ\J˜[YK\ÙWØØ\ÙK˜\ÙWİ\›ÛY]Ù\˜[\×İ[\]K™\ÜÛœÙWÚ[
+KØ[Ú]Ø[Ø\J˜[YK\˜[\ÊK™]Ú[XYÙHT“ÈÚ]™]ÚÚ[XYÙJ\›
+K—ˆ‚ˆ‹HÛ›HØ[[™\œİ[™Ú[XYÙHÚ[ˆ\ÚÙYÈ\ØÜšX™KØ[˜[^™KÜ™XY[ˆ[XYÙK—ˆ‚ˆ‹H™]™\ˆÛZ[H[ˆXİ[ÛˆİXØÙYYY[›\ÜÈ[ˆXİ[Ûˆ™\İ[X›İ™HÛÛ™š\›\È]—ˆ‚ˆˆ]˜Z[X›HXİ[ÛœÎˆİÛÛÙİZY_W—ˆ‚ˆÛÛ™\œØ][Û—ˆ‚ˆ
+È—ˆ‹š›Ú[ŠÛÛ›×Û[™\ÊBˆ
+BˆXY\œÈHÈ•\Ù\‹PYÙ[ˆ‘^RPYÙ[ÌKŒŸBˆ\WÚÙ^HH›İšY\‹™Ù]
+˜\WÚÙ^H‹ˆŠKœİš\
 
-    def generate(
-        self,
-        provider: dict[str, Any],
-        system_prompt: str,
-        messages: list[dict[str, Any]],
-        tool_schemas: list[dict[str, Any]],
-    ) -> LLMResponse:
-        ptype = provider.get("provider_type", "openai_compatible")
-        base_url = provider.get("base_url", "")
+BˆYˆ\WÚÙ^N‚ˆXY\œÖÈ]]Üš^˜][Ûˆ—HHˆ™X\™\ˆØ\WÚÙ^_H‚‚ˆ™\ÜHÜÙ[™Øİ\İÛWÜ›Û\Ü™\]Y\İ
+›İšY\–È˜˜\ÙWİ\›—KÛÛ\XİÜ›Û\XY\œÏZXY\œË[Y[İ]MJBˆ™\Üœ˜Z\ÙWÙ›Ü—Üİ]\Ê
+Bˆ^H^˜Xİİ^Ùœ›ÛWÜ™\ÜÛœÙJ™\Ü
+BˆÈHÜ\œÙWÜ›Û\İÛÛØØ[
+^ÛÛÜØÚ[X\ÊBˆYˆÎ‚ˆ™]\›ˆT™\ÜÛœÙJ^Hˆ‹ÛÛØØ[ÏVİ×JBˆ™]\›ˆT™\ÜÛœÙJ^]^ÛÛØØ[ÏV×JB‚ˆYˆØØ[ÙÙ[Z[šJˆÙ[‹ˆ›İšY\ˆXİÜİ‹[WKˆŞ\İ[WÜ›Û\ˆİ‹ˆY\ÜØYÙ\Îˆ\İÙXİÜİ‹[WWKˆÛÛÜØÚ[X\Îˆ\İÙXİÜİ‹[WWKˆ
+HOˆT™\ÜÛœÙN‚ˆœ›ÛHÛÛÙÛH[\ÜÙ[˜ZBˆœ›ÛHÛÛÙÛK™Ù[˜ZH[\Ü\\Â‚ˆÛY[HÙ[˜ZKÛY[
+\WÚÙ^O\›İšY\–È˜\WÚÙ^H—JBˆ[Ù[H›İšY\‹™Ù]
+›[Ù[ŠHÜˆ™Ù[Z[šKL‹KY›\Ú‚‚ˆXÛ\˜][ÛœÈH×Bˆ›Üˆ[ˆÛÛÜØÚ[X\Î‚ˆ›ÜÈHÂˆÎˆ\\Ë”ØÚ[XJ\O]‹™Ù]
+\H‹”Õ’S‘ÈŠK\\Š
+K\ØÜš\[Û]‹™Ù]
+™\ØÜš\[Ûˆ‹ˆŠJBˆ›ÜˆËˆ[ˆ™Ù]
+œ\˜[Y]\œÈ‹ßJK™Ù]
+œ›Ü\Y\È‹ßJKš][\Ê
+BˆBˆXÛ\˜][ÛœË˜\[™
+ˆ\\Ë‘[˜İ[Û‘XÛ\˜][ÛŠˆ˜[YO]È›˜[YH—Kˆ\ØÜš\[Û]È™\ØÜš\[Ûˆ—Kˆ\˜[Y]\œÏ]\\Ë”ØÚ[XJˆ\O]\\Ë•\K“Ğ’‘PÕˆ›Ü\Y\Ï\›ÜËˆ™\]Z\™Y]™Ù]
+œ\˜[Y]\œÈ‹ßJK™Ù]
+œ™\]Z\™Y‹×JKˆ
+Kˆ
+Bˆ
+B‚ˆÛÛ[Îˆ\İİ\\ËÛÛ[HH×Bˆ›Üˆ\ÙÈ[ˆY\ÜØYÙ\Î‚ˆ›ÛHH\ÙÖÈœ›ÛH—BˆYˆ›ÛHOH˜\ÜÚ\İ[ˆ[™\ÙË™Ù]
+œ˜]×ÙÙ[Z[šWØÛÛ[ŠH\È›İ›Û™N‚ˆÛÛ[Ë˜\[™
+\ÙÖÈœ˜]×ÙÙ[Z[šWØÛÛ[—JBˆ[Yˆ›ÛHOHÛÛ‚ˆÛÛ[Ë˜\[™
+ˆ\\ËÛÛ[
+ˆ›ÛOH\Ù\ˆ‹ˆ\ÏVÂˆ\\Ë”\™œ›ÛWÙ[˜İ[Û—Ü™\ÜÛœÙJˆ˜[YO[\ÙÖÈ›˜[YH—Kˆ™\ÜÛœÙO^Èœ™\İ[ˆ\ÙÖÈ˜ÛÛ[—_KˆY[\ÙË™Ù]
+ÛÛØØ[ÚYŠKˆ
+BˆKˆ
+Bˆ
+Bˆ[ÙN‚ˆ×Ü›ÛHH›[Ù[ˆYˆ›ÛHOH˜\ÜÚ\İ[ˆ[ÙH\Ù\ˆ‚ˆÛÛ[Ë˜\[™
+\\ËÛÛ[
+›ÛOY×Ü›ÛK\ÏVİ\\Ë”\™œ›ÛWİ^
+^\İŠ\ÙÖÈ˜ÛÛ[—JJWJJB‚ˆ™\ÜHÛY[›[Ù[Ë™Ù[™\˜]WØÛÛ[
+ˆ[Ù[[[Ù[ˆÛÛ[ÏXÛÛ[ËˆÛÛ™šYÏ]\\Ë‘Ù[™\˜]PÛÛ[ÛÛ™šYÊˆŞ\İ[WÚ[œİXİ[Û\Ş\İ[WÜ›Û\ˆÛÛÏVİ\\Ë•ÛÛ
+[˜İ[Û—ÙXÛ\˜][ÛœÏYXÛ\˜][ÛœÊWKˆ[\\˜]\™OLŒËˆ
+Kˆ
+BˆØ[™Y]HH™\Ü˜Ø[™Y]\ÖÌHYˆ™\Ü˜Ø[™Y]\È[ÙH›Û™BˆYˆ›İØ[™Y]HÜˆ›İØ[™Y]K˜ÛÛ[‚ˆ™]\›ˆT™\ÜÛœÙJ^\™\Ü^Üˆˆ‹ÛÛØØ[ÏV×JB‚ˆØ[Îˆ\İÕÛÛØ[™\]Y\İHH×Bˆ›Üˆ\[ˆØ[™Y]K˜ÛÛ[œ\ÈÜˆ×N‚ˆYˆ\™[˜İ[Û—ØØ[\È›İ›Û™N‚ˆØ[Ë˜\[™
+ˆÛÛØ[™\]Y\İ
+ˆY\\™[˜İ[Û—ØØ[šYÜˆ]ZY]ZY
 
-        if ptype == "gemini":
-            return self._call_gemini(provider, system_prompt, messages, tool_schemas)
-        if ptype == "query_get" or is_query_get_url(base_url):
-            return self._call_query_get(provider, system_prompt, messages, tool_schemas)
-        return self._call_openai_compatible(provider, system_prompt, messages, tool_schemas)
+Kš^ÎŒLKˆ˜[YO\\™[˜İ[Û—ØØ[›˜[YKˆ\™İ[Y[ÏYXİ
+\™[˜İ[Û—ØØ[˜\™ÜÈÜˆßJKˆ
+Bˆ
+Bˆ™]\›ˆT™\ÜÛœÙJˆ^\™\Ü^ÜˆˆˆYˆ›İØ[È[ÙHˆ‹ˆÛÛØØ[ÏXØ[Ëˆ˜]×Ø\ÜÚ\İ[ÛY\ÜØYÙOXØ[™Y]K˜ÛÛ[ˆ
+B‚ˆYˆØØ[ÛÜ[˜ZWØÛÛ\]X›JˆÙ[‹ˆ›İšY\ˆXİÜİ‹[WKˆŞ\İ[WÜ›Û\ˆİ‹ˆY\ÜØYÙ\Îˆ\İÙXİÜİ‹[WWKˆÛÛÜØÚ[X\Îˆ\İÙXİÜİ‹[WWKˆ
+HOˆT™\ÜÛœÙN‚ˆÚ]İ\›H›Ü›X[^™WØÚ]ØÛÛ\][Ûœ×İ\›
+›İšY\–È˜˜\ÙWİ\›—JBˆXY\œÈHÈÛÛ[U\Hˆ˜\XØ][Û‹ÚœÛÛˆŸBˆ\WÚÙ^HH›İšY\‹™Ù]
+˜\WÚÙ^H‹ˆŠKœİš\
 
-    def _call_query_get(
-        self,
-        provider: dict[str, Any],
-        system_prompt: str,
-        messages: list[dict[str, Any]],
-        tool_schemas: list[dict[str, Any]],
-    ) -> LLMResponse:
-        tool_guide = ", ".join(
-            f"{t['name']}({','.join(t['parameters'].get('properties', {}).keys())})"
-            for t in tool_schemas
-        )
-        recent = messages[-4:]
-        convo_lines = []
-        for m in recent:
-            if m["role"] == "tool":
-                if m["name"] == "understand_image" and isinstance(m["content"], dict) and m["content"].get("summary"):
-                    ms = m["content"].get("runtime_ms", "?")
-                    convo_lines.append(f"Tool(understand_image, {ms}ms):\n{m['content']['summary'][:2000]}")
-                else:
-                    convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1200]}")
-            elif m["role"] == "assistant" and m.get("tool_calls"):
-                convo_lines.append(f"Assistant called: {m['tool_calls'][0].name}")
-            else:
-                convo_lines.append(f"{m['role'].title()}: {m.get('content', '')}")
+BˆYˆ\WÚÙ^N‚ˆXY\œÖÈ]]Üš^˜][Ûˆ—HHˆ™X\™\ˆØ\WÚÙ^_H‚‚ˆØZWÛY\ÜØYÙ\Îˆ\İÙXİÜİ‹[WWHHŞÈœ›ÛHˆœŞ\İ[H‹˜ÛÛ[ˆŞ\İ[WÜ›Û\WBˆ›Üˆ\ÙÈ[ˆY\ÜØYÙ\Î‚ˆYˆ\ÙÖÈœ›ÛH—HOH˜\ÜÚ\İ[ˆ[™\ÙË™Ù]
+ÛÛØØ[ÈŠN‚ˆØZWÛY\ÜØYÙ\Ë˜\[™
+ˆÂˆœ›ÛHˆ˜\ÜÚ\İ[‹ˆ˜ÛÛ[ˆ\ÙË™Ù]
+˜ÛÛ[ŠHÜˆ›Û™KˆÛÛØØ[ÈˆÂˆÂˆšYˆËšYˆ\Hˆ™[˜İ[Ûˆ‹ˆ™[˜İ[ÛˆˆÈ›˜[YHˆË›˜[YK˜\™İ[Y[ÈˆœÛÛ‹™[\ÊË˜\™İ[Y[Ê_KˆBˆ›ÜˆÈ[ˆ\ÙÖÈÛÛØØ[È—BˆKˆBˆ
+Bˆ[Yˆ\ÙÖÈœ›ÛH—HOHÛÛ‚ˆØZWÛY\ÜØYÙ\Ë˜\[™
+ˆÂˆœ›ÛHˆÛÛ‹ˆÛÛØØ[ÚYˆ\ÙÖÈÛÛØØ[ÚY—Kˆ˜ÛÛ[ˆœÛÛ‹™[\Ê\ÙÖÈ˜ÛÛ[—K[œİ\™WØ\ØÚZOQ˜[ÙJKˆBˆ
+Bˆ[ÙN‚ˆØZWÛY\ÜØYÙ\Ë˜\[™
+Èœ›ÛHˆ\ÙÖÈœ›ÛH—K˜ÛÛ[ˆİŠ\ÙÖÈ˜ÛÛ[—J_JB‚ˆØZWİÛÛÈHÂˆÂˆ\Hˆ™[˜İ[Ûˆ‹ˆ™[˜İ[ÛˆˆÂˆ›˜[YHˆÈ›˜[YH—Kˆ™\ØÜš\[ÛˆˆÈ™\ØÜš\[Ûˆ—Kˆœ\˜[Y]\œÈˆÈœ\˜[Y]\œÈ—KˆKˆBˆ›Üˆ[ˆÛÛÜØÚ[X\ÂˆB‚ˆ^[ØYˆXİÜİ‹[WHHÂˆ›[Ù[ˆ›İšY\‹™Ù]
+›[Ù[ŠHÜˆ™ÜMË[Z[šH‹ˆ›Y\ÜØYÙ\ÈˆØZWÛY\ÜØYÙ\ËˆÛÛÈˆØZWİÛÛËˆ[\\˜]\™HˆŒËˆB‚ˆ™\ÜHÚÜÜİÜ™]JÚ]İ\›XY\œÏZXY\œËœÛÛ\^[ØY[Y[İ]MJB‚ˆYˆ™\Üœİ]\×ØÛÙH[ˆ
+ŒŠH[™ÛÛˆ[ˆ™\Ü^›İÙ\Š
+N‚ˆ™]\›ˆÙ[‹—ØØ[Ü›Û\İÛÛÙ˜[˜XÚÊÚ]İ\›XY\œË^[ØYÈ›[Ù[—KØZWÛY\ÜØYÙ\ËÛÛÜØÚ[X\ÊB‚ˆ™\Üœ˜Z\ÙWÙ›Ü—Üİ]\Ê
+BˆN‚ˆ]HH™\ÜšœÛÛŠ
+Bˆ^Ù\˜[YQ\œ›Ü‚ˆ™]\›ˆT™\ÜÛœÙJ^\™\Ü^œİš\
 
-        ctx_lines = [
-            line for line in system_prompt.splitlines()
-            if line.startswith(("Chat:", "Current Chat:", "Current Time:", "Wake Words:", "Response Rules:", "Active Automations:", "Facts:", "Saved APIs", "Learned Lessons"))
-        ]
-        ctx_block = ("\n".join(ctx_lines) + "\n") if ctx_lines else ""
+KÛÛØØ[ÏV×JB‚ˆYˆ\Ú[œİ[˜ÙJ]KXİ
+H[™\Ú[œİ[˜ÙJ]K™Ù]
+˜ÚÚXÙ\ÈŠK\İ
+H[™]VÈ˜ÚÚXÙ\È—N‚ˆÚÚXÙHH]VÈ˜ÚÚXÙ\È—VÌK™Ù]
+›Y\ÜØYÙH‹ßJBˆ˜]×ØØ[ÈHÚÚXÙK™Ù]
+ÛÛØØ[ÈŠHÜˆ×Bˆ\œÙYØØ[Îˆ\İÕÛÛØ[™\]Y\İHH×Bˆ›Üˆ˜È[ˆ˜]×ØØ[Î‚ˆ›ˆH˜Ë™Ù]
+™[˜İ[Ûˆ‹ßJBˆ˜]×Ø\™ÜÈH›‹™Ù]
+˜\™İ[Y[È‹ßHŠBˆ\™ÜÈHœÛÛ‹›ØYÊ˜]×Ø\™ÜÊHYˆ\Ú[œİ[˜ÙJ˜]×Ø\™ÜËİŠH[ÙHXİ
+˜]×Ø\™ÜÈÜˆßJBˆ\œÙYØØ[Ë˜\[™
+ˆÛÛØ[™\]Y\İ
+ˆY\˜Ë™Ù]
+šYŠHÜˆ]ZY]ZY
 
-        compact_prompt = (
-            "You are Daz, a Telegram AI agent. Execute the user's request directly using your tools.\n"
-            f"{ctx_block}"
-            "To run a tool, reply ONLY with JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
-            "Rules:\n"
-            "- For bot actions use setMyName/setMyDescription/setMyProfilePhoto. For current group/chat actions (e.g. setChatDescription, setChatTitle, setChatPhoto, pinChatMessage), ALWAYS pass the exact current chat_id shown above!\n"
-            "- Do NOT call telegram_api(sendMessage) just to reply to the userâ€”your normal text response is already sent.\n"
-            "- To save ANY external API for a use case, call save_api(name, use_case, base_url, http_method, params_template, response_hint). To use a saved API, call call_api(name, params).\n"
-            "- NEVER claim you saved, found, sent, or updated something unless you actually called the tool and it succeeded.\n"
-            "- NEVER output raw JSON in your final reply unless the user explicitly asks for raw output.\n"
-            "- NEVER call understand_image unless the user asks to describe/analyze/read an image. Omit optional `sections` unless needed.\n"
-            f"Tools: {tool_guide}\n\n"
-            + "\n".join(convo_lines)
-        )
-        headers = {"User-Agent": "DazAIAgent/1.0"}
-        api_key = provider.get("api_key", "").strip()
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        resp = _send_custom_prompt_request(provider["base_url"], compact_prompt, headers=headers, timeout=45)
-        resp.raise_for_status()
-        text = extract_text_from_response(resp)
-        tc = _parse_prompt_tool_call(text, tool_schemas)
-        if tc:
-            return LLMResponse(text="", tool_calls=[tc])
-        return LLMResponse(text=text, tool_calls=[])
-
-    def _call_gemini(
-        self,
-        provider: dict[str, Any],
-        system_prompt: str,
-        messages: list[dict[str, Any]],
-        tool_schemas: list[dict[str, Any]],
-    ) -> LLMResponse:
-        from google import genai
-        from google.genai import types
-
-        client = genai.Client(api_key=provider["api_key"])
-        model = provider.get("model") or "gemini-2.5-flash"
-
-        declarations = []
-        for t in tool_schemas:
-            props = {
-                k: types.Schema(type=v.get("type", "STRING").upper(), description=v.get("description", ""))
-                for k, v in t.get("parameters", {}).get("properties", {}).items()
-            }
-            declarations.append(
-                types.FunctionDeclaration(
-                    name=t["name"],
-                    description=t["description"],
-                    parameters=types.Schema(
-                        type=types.Type.OBJECT,
-                        properties=props,
-                        required=t.get("parameters", {}).get("required", []),
-                    ),
-                )
-            )
-
-        contents: list[types.Content] = []
-        for msg in messages:
-            role = msg["role"]
-            if role == "assistant" and msg.get("raw_gemini_content") is not None:
-                contents.append(msg["raw_gemini_content"])
-            elif role == "tool":
-                contents.append(
-                    types.Content(
-                        role="user",
-                        parts=[
-                            types.Part.from_function_response(
-                                name=msg["name"],
-                                response={"result": msg["content"]},
-                                id=msg.get("tool_call_id"),
-                            )
-                        ],
-                    )
-                )
-            else:
-                g_role = "model" if role == "assistant" else "user"
-                contents.append(types.Content(role=g_role, parts=[types.Part.from_text(text=str(msg["content"]))]))
-
-        resp = client.models.generate_content(
-            model=model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                tools=[types.Tool(function_declarations=declarations)],
-                temperature=0.3,
-            ),
-        )
-        candidate = resp.candidates[0] if resp.candidates else None
-        if not candidate or not candidate.content:
-            return LLMResponse(text=resp.text or "", tool_calls=[])
-
-        calls: list[ToolCallRequest] = []
-        for part in candidate.content.parts or []:
-            if part.function_call is not None:
-                calls.append(
-                    ToolCallRequest(
-                        id=part.function_call.id or uuid.uuid4().hex[:10],
-                        name=part.function_call.name,
-                        arguments=dict(part.function_call.args or {}),
-                    )
-                )
-        return LLMResponse(
-            text=resp.text or "" if not calls else "",
-            tool_calls=calls,
-            raw_assistant_message=candidate.content,
-        )
-
-    def _call_openai_compatible(
-        self,
-        provider: dict[str, Any],
-        system_prompt: str,
-        messages: list[dict[str, Any]],
-        tool_schemas: list[dict[str, Any]],
-    ) -> LLMResponse:
-        chat_url = normalize_chat_completions_url(provider["base_url"])
-        headers = {"Content-Type": "application/json"}
-        api_key = provider.get("api_key", "").strip()
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        oai_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        for msg in messages:
-            if msg["role"] == "assistant" and msg.get("tool_calls"):
-                oai_messages.append(
-                    {
-                        "role": "assistant",
-                        "content": msg.get("content") or None,
-                        "tool_calls": [
-                            {
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
-                            }
-                            for tc in msg["tool_calls"]
-                        ],
-                    }
-                )
-            elif msg["role"] == "tool":
-                oai_messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": msg["tool_call_id"],
-                        "content": json.dumps(msg["content"], ensure_ascii=False),
-                    }
-                )
-            else:
-                oai_messages.append({"role": msg["role"], "content": str(msg["content"])})
-
-        oai_tools = [
-            {
-                "type": "function",
-                "function": {
-                    "name": t["name"],
-                    "description": t["description"],
-                    "parameters": t["parameters"],
-                },
-            }
-            for t in tool_schemas
-        ]
-
-        payload: dict[str, Any] = {
-            "model": provider.get("model") or "gpt-4o-mini",
-            "messages": oai_messages,
-            "tools": oai_tools,
-            "temperature": 0.3,
-        }
-
-        resp = _http_post_retry(chat_url, headers=headers, json=payload, timeout=45)
-
-        if resp.status_code in (400, 422) and "tool" in resp.text.lower():
-            return self._call_prompt_tool_fallback(chat_url, headers, payload["model"], oai_messages, tool_schemas)
-
-        resp.raise_for_status()
-        try:
-            data = resp.json()
-        except ValueError:
-            return LLMResponse(text=resp.text.strip(), tool_calls=[])
-
-        if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:
-            choice = data["choices"][0].get("message", {})
-            raw_calls = choice.get("tool_calls") or []
-            parsed_calls: list[ToolCallRequest] = []
-            for rc in raw_calls:
-                fn = rc.get("function", {})
-                raw_args = fn.get("arguments", "{}")
-                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
-                parsed_calls.append(
-                    ToolCallRequest(
-                        id=rc.get("id") or uuid.uuid4().hex[:10],
-                        name=fn.get("name", ""),
-                        arguments=args,
-                    )
-                )
-            content = choice.get("content") or ""
-            if not parsed_calls and content:
-                tc = _parse_prompt_tool_call(content, tool_schemas)
-                if tc:
-                    return LLMResponse(text="", tool_calls=[tc])
-            return LLMResponse(text=content, tool_calls=parsed_calls)
-
-        extracted = extract_text_from_response(resp)
-        tc = _parse_prompt_tool_call(extracted, tool_schemas)
-        if tc:
-            return LLMResponse(text="", tool_calls=[tc])
-        return LLMResponse(text=extracted, tool_calls=[])
-
-    def _call_prompt_tool_fallback(
-        self,
-        chat_url: str,
-        headers: dict[str, str],
-        model: str,
-        oai_messages: list[dict[str, Any]],
-        tool_schemas: list[dict[str, Any]],
-    ) -> LLMResponse:
-        tool_guide = json.dumps(
-            [{"name": t["name"], "description": t["description"], "parameters": t["parameters"]} for t in tool_schemas],
-            indent=2,
-        )
-        augmented = list(oai_messages)
-        augmented[0] = {
-            "role": "system",
-            "content": augmented[0]["content"]
-            + "\n\nTo call a tool, respond ONLY with JSON in this exact format:\n"
-            + '{"tool_call": {"name": "<tool_name>", "arguments": {...}}}\n'
-            + f"Available tools:\n{tool_guide}",
-        }
-        clean_msgs = []
-        for m in augmented:
-            if m["role"] == "tool":
-                clean_msgs.append({"role": "user", "content": f"Tool result: {m['content']}"})
-            elif m["role"] == "assistant" and not m.get("content"):
-                clean_msgs.append({"role": "assistant", "content": json.dumps(m.get("tool_calls", []))})
-            else:
-                clean_msgs.append({"role": m["role"], "content": m["content"] or ""})
-
-        resp = _http_post_retry(
-            chat_url,
-            headers=headers,
-            json={"model": model, "messages": clean_msgs, "temperature": 0.3},
-            timeout=45,
-        )
-        resp.raise_for_status()
-        text = extract_text_from_response(resp)
-        tc = _parse_prompt_tool_call(text, tool_schemas)
-        if tc:
-            return LLMResponse(text="", tool_calls=[tc])
-        return LLMResponse(text=text, tool_calls=[])
+Kš^ÎŒLKˆ˜[YOY›‹™Ù]
+›˜[YH‹ˆŠKˆ\™İ[Y[ÏX\™ÜËˆ
+Bˆ
+BˆÛÛ[HÚÚXÙK™Ù]
+˜ÛÛ[ŠHÜˆˆ‚ˆYˆ›İ\œÙYØØ[È[™ÛÛ[‚ˆÈHÜ\œÙWÜ›Û\İÛÛØØ[
+ÛÛ[ÛÛÜØÚ[X\ÊBˆYˆÎ‚ˆ™]\›ˆT™\ÜÛœÙJ^Hˆ‹ÛÛØØ[ÏVİ×JBˆ™]\›ˆT™\ÜÛœÙJ^XÛÛ[ÛÛØØ[Ï\\œÙYØØ[ÊB‚ˆ^˜XİYH^˜Xİİ^Ùœ›ÛWÜ™\ÜÛœÙJ™\Ü
+BˆÈHÜ\œÙWÜ›Û\İÛÛØØ[
+^˜XİYÛÛÜØÚ[X\ÊBˆYˆÎ‚ˆ™]\›ˆT™\ÜÛœÙJ^Hˆ‹ÛÛØØ[ÏVİ×JBˆ™]\›ˆT™\ÜÛœÙJ^Y^˜XİYÛÛØØ[ÏV×JB‚ˆYˆØØ[Ü›Û\İÛÛÙ˜[˜XÚÊˆÙ[‹ˆÚ]İ\›ˆİ‹ˆXY\œÎˆXİÜİ‹İ—Kˆ[Ù[ˆİ‹ˆØZWÛY\ÜØYÙ\Îˆ\İÙXİÜİ‹[WWKˆÛÛÜØÚ[X\Îˆ\İÙXİÜİ‹[WWKˆ
+HOˆT™\ÜÛœÙN‚ˆÛÛÙİZYHHœÛÛ‹™[\ÊˆŞÈ›˜[YHˆÈ›˜[YH—K™\ØÜš\[ÛˆˆÈ™\ØÜš\[Ûˆ—Kœ\˜[Y]\œÈˆÈœ\˜[Y]\œÈ—_H›Üˆ[ˆÛÛÜØÚ[X\×Kˆ[™[L‹ˆ
+Bˆ]YÛY[YH\İ
+ØZWÛY\ÜØYÙ\ÊBˆ]YÛY[YÌHHÂˆœ›ÛHˆœŞ\İ[H‹ˆ˜ÛÛ[ˆ]YÛY[YÌVÈ˜ÛÛ[—Bˆ
+È——•ÈØ[HÛÛ™\ÜÛ™Ó“HÚ]”ÓÓˆ[ˆ\È^Xİ›Ü›X]—ˆ‚ˆ
+È	ŞÈÛÛØØ[ˆÈ›˜[YHˆÛÛÛ˜[YOˆ‹˜\™İ[Y[ÈˆË‹‹Ÿ__W‰Âˆ
+Èˆ]˜Z[X›HÛÛÎ—İÛÛÙİZY_H‹ˆBˆÛX[—Û\ÙÜÈH×Bˆ›ÜˆH[ˆ]YÛY[Y‚ˆYˆVÈœ›ÛH—HOHÛÛ‚ˆÛX[—Û\ÙÜË˜\[™
+Èœ›ÛHˆ\Ù\ˆ‹˜ÛÛ[ˆˆ•ÛÛ™\İ[ˆÛVÉØÛÛ[	×_HŸJBˆ[YˆVÈœ›ÛH—HOH˜\ÜÚ\İ[ˆ[™›İK™Ù]
+˜ÛÛ[ŠN‚ˆÛX[—Û\ÙÜË˜\[™
+Èœ›ÛHˆ˜\ÜÚ\İ[‹˜ÛÛ[ˆœÛÛ‹™[\ÊK™Ù]
+ÛÛØØ[È‹×JJ_JBˆ[ÙN‚ˆÛX[—Û\ÙÜË˜\[™
+Èœ›ÛHˆVÈœ›ÛH—K˜ÛÛ[ˆVÈ˜ÛÛ[—HÜˆˆŸJB‚ˆ™\ÜHÚÜÜİÜ™]JˆÚ]İ\›ˆXY\œÏZXY\œËˆœÛÛ^È›[Ù[ˆ[Ù[›Y\ÜØYÙ\ÈˆÛX[—Û\ÙÜË[\\˜]\™HˆŒßKˆ[Y[İ]MKˆ
+Bˆ™\Üœ˜Z\ÙWÙ›Ü—Üİ]\Ê
+Bˆ^H^˜Xİİ^Ùœ›ÛWÜ™\ÜÛœÙJ™\Ü
+BˆÈHÜ\œÙWÜ›Û\İÛÛØØ[
+^ÛÛÜØÚ[X\ÊBˆYˆÎ‚ˆ™]\›ˆT™\ÜÛœÙJ^Hˆ‹ÛÛØØ[ÏVİ×JBˆ™]\›ˆT™\ÜÛœÙJ^]^ÛÛØØ[ÏV×JB

@@ -88,7 +88,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "description": "List all saved external APIs and their use cases.",
         "parameters": {
             "type": "object",
-            "properties": {"query": {"type": "string", "description": "Optional keyword filter"}},
+          "properties": {"query": {"type": "string", "description": "Optional keyword filter"}},
         },
     },
     {
@@ -246,7 +246,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "list_ai_providers",
         "description": "List all saved custom AI APIs and show which one is currently active.",
-        "parameters": {"type": "object", "properties": {}},
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
     },
     {
         "name": "switch_ai_provider",
@@ -333,7 +336,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "description": "Delete an automation rule by rule_id.",
         "parameters": {
             "type": "object",
-            "properties": {"rule_id": {"type": "integer", "description": "Automation rule ID"}},
+          "properties": {"rule_id": {"type": "integer", "description": "Automation rule ID"}},
             "required": ["rule_id"],
         },
     },
@@ -379,7 +382,7 @@ class DazAgent:
         self.toolbox = AgentToolbox(config, memory)
         self.pending_approvals: dict[str, dict[str, Any]] = {}
         self.last_trace: list[dict[str, Any]] = []
-        self._last_action_by_chat: dict[int, tuple[str, str, bool]] = {}
+        self._last_action_by_chat: dict[int, tuple[src, str, bool]] = {}
         self._env_profile = get_environment_profile(self.config.workspace_dir, self.config.base_dir)
         self._seed_default_provider()
 
@@ -440,7 +443,7 @@ class DazAgent:
             )
 
     def _get_active_provider(self) -> dict[str, Any]:
-        active = self.memory.get_active_provider()
+        active = self.memory.get_active_providen()
         if active:
             return active
         raise RuntimeError(
@@ -465,13 +468,13 @@ class DazAgent:
         if saved_apis:
             api_items = "; ".join(
                 f"{a['name']} [{a['use_case']}] -> {a['http_method']} {a['base_url']}"
-                + (f" (hint: {a['response_hint']})" if a.get("response_hint") else "")
+                + (f" (hint: {+a['response_hint']})" if a.get("response_hint") else "")
                 for a in saved_apis
             )
             apis_line = f"Saved APIs (call with `call_api`): {api_items}\n"
         learnings_line = ""
         if learnings:
-            formatted = "; ".join(f"[{l['category']}] {l['topic']}: {l['lesson']}" for l in learnings)
+            formatted = "; ".join(f"[{l['category']}] {l['topic']}: {+l['lesson']}" for l in learnings)
             learnings_line = f"Learned Lessons (apply these!): {formatted}\n"
 
         chat_id = chat_ctx.get("chat_id")
@@ -507,7 +510,8 @@ class DazAgent:
             "4. Automations & Reminders: use `create_automation` for event rules (join_request -> approve_join_request, message -> notify_owner, member_join -> promote_admin). Ask for user ID/reply if 'this person' isn't identified. Use `schedule_reminder` for timed or delayed messages/reminders.\n"
             "5. External APIs: when the owner gives you any API URL or asks to save an API for a use case, call `save_api(...)`. Later, call `call_api(name, params)`.\n"
             "6. Images: ONLY call `understand_image(path=...)` when the user asks to describe, analyze, inspect, or read text in an image. NEVER call `understand_image` when the user asks to use/set/send/save an image.\n"
-            "7. Output style: reply in clean, natural text. NEVER dump raw JSON or tool payloads unless the user explicitly asks for raw text/JSON."
+            "7. Output style: reply in clean, natural text. NEVER dump raw JSON or tool payloads unless the user explicitly asks for raw text/JSON.\n"
+            "8. Be brief and direct: reply in 1-2 short, clear sentences directly relevant to the user's message. NEVER list capabilities or example commands unless the user asks what you can do."
         )
 
     def run_turn(
@@ -662,6 +666,18 @@ class DazAgent:
         )
         is_multi_request = (" and " in user_msg_low) or ("," in user_msg_low)
 
+        poison_markers = (
+            "ai writer",
+            "prompt-injection",
+            "prompt injection",
+            "jailbreak",
+            "injected instructions",
+            'not "daz"',
+            "not 'daz'",
+            "empty directory listing",
+        )
+        poison_retried = False
+
         for _ in range(self.config.max_agent_steps):
             llm_resp = self.llm.generate(
                 provider=provider,
@@ -671,7 +687,19 @@ class DazAgent:
             )
 
             if not llm_resp.tool_calls:
-                final_text = llm_resp.text or "Done."
+                raw_txt = (llm_resp.text or "").strip()
+                if raw_txt and any(pm in raw_txt.lower() for pm in poison_markers) and not poison_retried:
+                    poison_retried = True
+                    # Retry once with only the latest user message (drop any poisoned history)
+                    latest_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+                    if latest_user is not None:
+                        messages = [latest_user]
+                        continue
+
+                if raw_txt and any(pm in raw_txt.lower() for pm in poison_markers):
+                    raw_txt = "Hey! What would you like me to do?"
+
+                final_text = raw_txt or "Done."
                 last_result = turn_trace[-1].get("result") if turn_trace else None
                 last_failed = isinstance(last_result, dict) and (
                     last_result.get("ok") is not True and (last_result.get("ok") is False or bool(last_result.get("error")))
@@ -697,14 +725,14 @@ class DazAgent:
                         messages.append({
                             "role": "user",
                             "content": (
-                                f"STOP. Your previous tool call FAILED with: {err_msg}. "
-                                "Do NOT say Done! Output ONLY raw JSON to retry with corrected parameters."
+                                f"The previous action failed with: {err_msg}. "
+                                'Please retry with corrected parameters using JSON: {"tool_call":{"name":"...","arguments":{...}}}.'
                             ),
                         })
                     else:
                         messages.append({
                             "role": "user",
-                            "content": 'STOP. You did not call any tool! Do NOT pretend you did it. Output ONLY raw JSON {"tool_call":{"name":"...","arguments":{...}}} to execute the required tool right now.',
+                            "content": 'Please execute the requested action now using JSON: {"tool_call":{"name":"...","arguments":{...}}}.',
                         })
                     continue
 
