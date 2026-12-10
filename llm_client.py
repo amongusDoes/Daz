@@ -400,7 +400,7 @@ class UnifiedLLMClient:
                 convo_lines.append(f"{m['role'].title()}: {m.get('content', '')}")
 
         compact_prompt = (
-            "You are Daz, a Telegram AI agent  Execute the user's request directly using your tools.\n"
+            "You are Daz, a Telegram AI agent. Execute the user's request directly using your tools.\n"
             "To run a tool, reply ONLY with JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
             "For Telegram bot actions, call telegram_api with official Bot API method names (e.g. setMyName, setMyDescription, getMe). Never fake tool outputs.\n"
             f"Tools: {tool_guide}\n\n"
