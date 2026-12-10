@@ -31,6 +31,9 @@ class Config:
         default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     )
     port: int = field(default_factory=_parse_port)
+    database_url: str = field(
+        default_factory=lambda: os.getenv("DATABASE_URL", "").strip()
+    )
     # Default AI provider settings (can be overridden/added at runtime via chat)
     ai_provider_type: str = field(
         default_factory=lambda: os.getenv("AI_PROVIDER_TYPE", "").strip().lower()

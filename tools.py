@@ -79,7 +79,7 @@ def get_environment_profile(workspace_dir: Path, base_dir: Path) -> dict[str, An
 
 
 class AgentToolbox:
-    """Tools for Daz: code execution, dynamic Telegram Bot API, images, Cactus Mirage, and AI APIs."""
+    """Tools for Daz: code execution, dynamic Telegram Bot API, images, Cactus Mirage, learning, and AI APIs."""
 
     def __init__(self, config: Config, memory: MemoryStore) -> None:
         self.config = config
@@ -451,6 +451,15 @@ class AgentToolbox:
 
     def recall_facts(self, key: str | None = None) -> dict[str, Any]:
         return {"facts": self.memory.recall(key)}
+
+    def learn_lesson(self, topic: str, lesson: str, category: str = "preference") -> dict[str, str]:
+        """Save a reusable lesson, user preference, or API/workflow fix for future sessions."""
+        self.memory.save_learning(topic=topic, lesson=lesson, category=category)
+        return {"status": "learned", "topic": topic, "category": category, "lesson": lesson}
+
+    def recall_learnings(self, query: str = "") -> dict[str, Any]:
+        """Search or list previously learned lessons and preferences."""
+        return {"learnings": self.memory.get_learnings(query=query)}
 
     def add_ai_provider(
         self,

@@ -4,18 +4,110 @@ from typing import Any
 
 
 class MemoryStore:
-    """SQLite-backed per-chat history, persistent facts, and dynamic AI providers."""
+    """Persistent store (PostgreSQL via DATABASE_URL, or SQLite fallback) for chat history, facts, learnings, and AI providers."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, database_url: str = "") -> None:
         self.db_path = db_path
+        self.database_url = database_url.strip()
+        if self.database_url.startswith("postgres://"):
+            self.database_url = "postgresql://" + self.database_url[len("postgres://"):]
+        self.is_postgres = self.database_url.startswith("postgresql://")
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self) -> Any:
+        if self.is_postgres:
+            import psycopg2
+            import psycopg2.extras
+
+            conn = psycopg2.connect(self.database_url, cursor_factory=psycopg2.extras.RealDictCursor)
+            return conn
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _ph(self, sql: str) -> str:
+        return sql.replace("?", "%s") if self.is_postgres else sql
+
+    def _exec(self, sql: str, params: tuple[Any, ...] = (), fetch: str = "none") -> Any:
+        q = self._ph(sql)
+        conn = self._connect()
+        try:
+            if self.is_postgres:
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.execute(q, params)
+                        if fetch == "one":
+                            row = cur.fetchone()
+                            return dict(row) if row else None
+                        if fetch == "all":
+                            return [dict(r) for r in cur.fetchall()]
+                        return cur.rowcount
+            else:
+                with conn:
+                    cur = conn.execute(q, params)
+                    if fetch == "one":
+                        row = cur.fetchone()
+                        return dict(row) if row else None
+                    if fetch == "all":
+                        return [dict(r) for r in cur.fetchall()]
+                    return cur.rowcount
+        finally:
+            conn.close()
+
     def _init_db(self) -> None:
+        if self.is_postgres:
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS chat_history (
+                    id SERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE INDEX IF NOT EXISTS idx_chat_history_chat_id
+                ON chat_history (chat_id, id)
+                """
+            )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS facts (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS learnings (
+                    topic TEXT PRIMARY KEY,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    lesson TEXT NOT NULL,
+                    use_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS ai_providers (
+                    name TEXT PRIMARY KEY,
+                    provider_type TEXT NOT NULL,
+                    base_url TEXT NOT NULL DEFAULT '',
+                    api_key TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    is_active INTEGER NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            return
+
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
@@ -47,6 +139,17 @@ class MemoryStore:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS learnings (
+                    topic TEXT PRIMARY KEY,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    lesson TEXT NOT NULL,
+                    use_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS ai_providers (
                     name TEXT PRIMARY KEY,
                     provider_type TEXT NOT NULL,
@@ -60,62 +163,104 @@ class MemoryStore:
             )
 
     def add_message(self, chat_id: int, role: str, content: str) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO chat_history (chat_id, role, content) VALUES (?, ?, ?)",
-                (chat_id, role, content),
-            )
+        self._exec(
+            "INSERT INTO chat_history (chat_id, role, content) VALUES (?, ?, ?)",
+            (chat_id, role, content),
+        )
 
     def get_history(self, chat_id: int, limit: int = 24) -> list[dict[str, str]]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT role, content FROM (
-                    SELECT id, role, content
-                    FROM chat_history
-                    WHERE chat_id = ?
-                    ORDER BY id DESC
-                    LIMIT ?
-                ) ORDER BY id ASC
-                """,
-                (chat_id, limit),
-            ).fetchall()
+        rows = self._exec(
+            """
+            SELECT role, content FROM (
+                SELECT id, role, content
+                FROM chat_history
+                WHERE chat_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+            ) sub ORDER BY id ASC
+            """,
+            (chat_id, limit),
+            fetch="all",
+        )
         return [{"role": row["role"], "content": row["content"]} for row in rows]
 
     def clear_history(self, chat_id: int) -> None:
-        with self._connect() as conn:
-            conn.execute("DELETE FROM chat_history WHERE chat_id = ?", (chat_id,))
+        self._exec("DELETE FROM chat_history WHERE chat_id = ?", (chat_id,))
 
     def remember(self, key: str, value: str) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO facts (key, value, updated_at)
-                VALUES (?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (key.strip(), value.strip()),
-            )
+        self._exec(
+            """
+            INSERT INTO facts (key, value, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (key.strip(), value.strip()),
+        )
 
     def recall(self, key: str | None = None) -> dict[str, Any]:
-        with self._connect() as conn:
-            if key:
-                row = conn.execute(
-                    "SELECT key, value, updated_at FROM facts WHERE key = ?",
-                    (key.strip(),),
-                ).fetchone()
-                return dict(row) if row else {}
-            rows = conn.execute(
-                "SELECT key, value, updated_at FROM facts ORDER BY updated_at DESC"
-            ).fetchall()
+        if key:
+            row = self._exec(
+                "SELECT key, value, updated_at FROM facts WHERE key = ?",
+                (key.strip(),),
+                fetch="one",
+            )
+            return row or {}
+        rows = self._exec(
+            "SELECT key, value, updated_at FROM facts ORDER BY updated_at DESC",
+            fetch="all",
+        )
         return {row["key"]: row["value"] for row in rows}
 
     def forget(self, key: str) -> bool:
-        with self._connect() as conn:
-            cur = conn.execute("DELETE FROM facts WHERE key = ?", (key.strip(),))
-            return cur.rowcount > 0
+        count = self._exec("DELETE FROM facts WHERE key = ?", (key.strip(),))
+        return count > 0
+
+    # --- Gradual Learning Store ---
+
+    def save_learning(self, topic: str, lesson: str, category: str = "general") -> None:
+        self._exec(
+            """
+            INSERT INTO learnings (topic, category, lesson, use_count, updated_at)
+            VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)
+            ON CONFLICT(topic) DO UPDATE SET
+                category = excluded.category,
+                lesson = excluded.lesson,
+                use_count = learnings.use_count + 1,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (topic.strip(), category.strip() or "general", lesson.strip()),
+        )
+
+    def get_learnings(self, query: str = "", limit: int = 20) -> list[dict[str, Any]]:
+        if query.strip():
+            like = f"%{query.strip()}%"
+            return self._exec(
+                """
+                SELECT topic, category, lesson, use_count
+                FROM learnings
+                WHERE topic LIKE ? OR lesson LIKE ? OR category LIKE ?
+                ORDER BY use_count DESC, updated_at DESC
+                LIMIT ?
+                """,
+                (like, like, like, limit),
+                fetch="all",
+            )
+        return self._exec(
+            """
+            SELECT topic, category, lesson, use_count
+            FROM learnings
+            ORDER BY use_count DESC, updated_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+            fetch="all",
+        )
+
+    def forget_learning(self, topic: str) -> bool:
+        count = self._exec("DELETE FROM learnings WHERE topic = ?", (topic.strip(),))
+        return count > 0
 
     # --- Dynamic AI Provider Registry ---
 
@@ -128,64 +273,59 @@ class MemoryStore:
         model: str = "",
         activate: bool = True,
     ) -> None:
-        with self._connect() as conn:
-            if activate:
-                conn.execute("UPDATE ai_providers SET is_active = 0")
-            conn.execute(
-                """
-                INSERT INTO ai_providers (name, provider_type, base_url, api_key, model, is_active, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(name) DO UPDATE SET
-                    provider_type = excluded.provider_type,
-                    base_url = excluded.base_url,
-                    api_key = excluded.api_key,
-                    model = excluded.model,
-                    is_active = CASE WHEN ? THEN 1 ELSE ai_providers.is_active END,
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (
-                    name.strip(),
-                    provider_type.strip(),
-                    base_url.strip(),
-                    api_key.strip(),
-                    model.strip(),
-                    1 if activate else 0,
-                    1 if activate else 0,
-                ),
-            )
+        if activate:
+            self._exec("UPDATE ai_providers SET is_active = 0")
+        self._exec(
+            """
+            INSERT INTO ai_providers (name, provider_type, base_url, api_key, model, is_active, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(name) DO UPDATE SET
+                provider_type = excluded.provider_type,
+                base_url = excluded.base_url,
+                api_key = excluded.api_key,
+                model = excluded.model,
+                is_active = CASE WHEN ? = 1 THEN 1 ELSE ai_providers.is_active END,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                name.strip(),
+                provider_type.strip(),
+                base_url.strip(),
+                api_key.strip(),
+                model.strip(),
+                1 if activate else 0,
+                1 if activate else 0,
+            ),
+        )
 
     def get_active_provider(self) -> dict[str, Any] | None:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT name, provider_type, base_url, api_key, model, is_active FROM ai_providers WHERE is_active = 1 LIMIT 1"
-            ).fetchone()
-            return dict(row) if row else None
+        return self._exec(
+            "SELECT name, provider_type, base_url, api_key, model, is_active FROM ai_providers WHERE is_active = 1 LIMIT 1",
+            fetch="one",
+        )
 
     def list_providers(self) -> list[dict[str, Any]]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT name, provider_type, base_url, api_key, model, is_active, updated_at FROM ai_providers ORDER BY is_active DESC, name ASC"
-            ).fetchall()
-            result = []
-            for row in rows:
-                item = dict(row)
-                key = item.get("api_key", "")
-                item["has_key"] = bool(key)
-                item["api_key_preview"] = f"{key[:4]}...{key[-3:]}" if len(key) > 8 else ("set" if key else "keyless")
-                item.pop("api_key", None)
-                result.append(item)
-            return result
+        rows = self._exec(
+            "SELECT name, provider_type, base_url, api_key, model, is_active, updated_at FROM ai_providers ORDER BY is_active DESC, name ASC",
+            fetch="all",
+        )
+        result = []
+        for item in rows:
+            key = item.get("api_key", "")
+            item["has_key"] = bool(key)
+            item["api_key_preview"] = f"{key[:4]}...{key[-3:]}" if len(key) > 8 else ("set" if key else "keyless")
+            item.pop("api_key", None)
+            result.append(item)
+        return result
 
     def set_active_provider(self, name: str) -> bool:
-        with self._connect() as conn:
-            row = conn.execute("SELECT name FROM ai_providers WHERE name = ?", (name.strip(),)).fetchone()
-            if not row:
-                return False
-            conn.execute("UPDATE ai_providers SET is_active = 0")
-            conn.execute("UPDATE ai_providers SET is_active = 1 WHERE name = ?", (name.strip(),))
-            return True
+        row = self._exec("SELECT name FROM ai_providers WHERE name = ?", (name.strip(),), fetch="one")
+        if not row:
+            return False
+        self._exec("UPDATE ai_providers SET is_active = 0")
+        self._exec("UPDATE ai_providers SET is_active = 1 WHERE name = ?", (name.strip(),))
+        return True
 
     def delete_provider(self, name: str) -> bool:
-        with self._connect() as conn:
-            cur = conn.execute("DELETE FROM ai_providers WHERE name = ?", (name.strip(),))
-            return cur.rowcount > 0
+        count = self._exec("DELETE FROM ai_providers WHERE name = ?", (name.strip(),))
+        return count > 0

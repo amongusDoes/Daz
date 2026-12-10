@@ -9,7 +9,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction, ChatType, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -32,7 +32,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v15 (images + Cactus Mirage)"
+BOT_VERSION = "v16 (persistent DB + learning + reply vision)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -150,6 +150,27 @@ def _extract_provider_from_text(text: str) -> tuple[str, str, str] | None:
     return base_url, model, api_key
 
 
+async def _download_media_from_message(msg: Message, workspace_dir: Path, label: str) -> tuple[Path, str] | None:
+    if msg.photo:
+        largest = msg.photo[-1]
+        tg_file = await largest.get_file()
+        dest = workspace_dir / f"photo_{largest.file_unique_id}.jpg"
+        await tg_file.download_to_drive(custom_path=dest)
+        return dest, f"[{label} image saved to workspace: {dest.name} (path: {dest})]"
+    if msg.document:
+        tg_file = await msg.document.get_file()
+        dest = workspace_dir / (msg.document.file_name or f"upload_{msg.document.file_unique_id}")
+        await tg_file.download_to_drive(custom_path=dest)
+        return dest, f"[{label} file saved to workspace: {dest.name} (path: {dest})]"
+    if msg.sticker:
+        tg_file = await msg.sticker.get_file()
+        ext = ".tgs" if msg.sticker.is_animated else (".webm" if msg.sticker.is_video else ".webp")
+        dest = workspace_dir / f"sticker_{msg.sticker.file_unique_id}{ext}"
+        await tg_file.download_to_drive(custom_path=dest)
+        return dest, f"[{label} sticker saved to workspace: {dest.name} (path: {dest})]"
+    return None
+
+
 async def send_agent_response(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -217,10 +238,12 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     status = "Authorized Owner ✅" if authorized else "Unauthorized ❌ (Add your ID to OWNER_IDS)"
     active = memory.get_active_provider()
     api_status = f"Connected to {active['name']} ({active['model']})" if active else "No AI API connected yet — just paste an API URL in chat!"
+    db_mode = "PostgreSQL (persistent)" if memory.is_postgres else "SQLite (local)"
     await update.effective_message.reply_text(
         f"Hey, I'm Daz {BOT_VERSION} — your autonomous AI agent.\n"
         f"Your User ID: {uid}\n"
         f"Status: {status}\n"
+        f"Storage: {db_mode}\n"
         f"AI API: {api_status}\n\n"
         "Talk to me in plain English in private chat, or @mention/reply to me in groups."
     )
@@ -276,6 +299,18 @@ async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     facts = memory.recall()
     text = json.dumps(facts, indent=2, ensure_ascii=False) if facts else "No saved facts yet."
     await update.effective_message.reply_text(f"Saved Facts:\n{text}")
+
+
+async def cmd_learnings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("⛔ Unauthorized.")
+        return
+    memory: MemoryStore = context.bot_data["memory"]
+    items = memory.get_learnings(limit=30)
+    text = json.dumps(items, indent=2, ensure_ascii=False) if items else "No learned lessons yet."
+    for chunk in split_message(f"Learned Lessons:\n{text}"):
+        await update.effective_message.reply_text(chunk)
 
 
 async def cmd_providers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -372,35 +407,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             return
         prompt = cleaned
 
-    has_media = bool(msg.document or msg.photo or msg.sticker)
-    if has_media and not is_owner(user.id, config):
+    replied = msg.reply_to_message
+    has_direct_media = bool(msg.document or msg.photo or msg.sticker)
+    has_replied_media = bool(replied and (replied.document or replied.photo or replied.sticker))
+    if (has_direct_media or has_replied_media) and not is_owner(user.id, config):
         await msg.reply_text("⛔ Unauthorized: only my owner can send tasks or files.")
         return
 
-    saved_upload_note = ""
-    if msg.photo:
-        largest = msg.photo[-1]
-        tg_file = await largest.get_file()
-        dest = config.workspace_dir / f"photo_{largest.file_unique_id}.jpg"
-        await tg_file.download_to_drive(custom_path=dest)
-        saved_upload_note = f"[Uploaded image saved to workspace: {dest.name} (path: {dest})]\n"
-        if not prompt:
-            prompt = f"I sent image {dest.name}. Analyze it with understand_image and tell me what's in it."
-    elif msg.document:
-        tg_file = await msg.document.get_file()
-        dest = config.workspace_dir / (msg.document.file_name or f"upload_{msg.document.file_unique_id}")
-        await tg_file.download_to_drive(custom_path=dest)
-        saved_upload_note = f"[Uploaded file saved to workspace: {dest.name} (path: {dest})]\n"
-        if not prompt:
-            prompt = f"I uploaded {dest.name}. Inspect it and summarize what's inside."
-    elif msg.sticker:
-        tg_file = await msg.sticker.get_file()
-        ext = ".tgs" if msg.sticker.is_animated else (".webm" if msg.sticker.is_video else ".webp")
-        dest = config.workspace_dir / f"sticker_{msg.sticker.file_unique_id}{ext}"
-        await tg_file.download_to_drive(custom_path=dest)
-        saved_upload_note = f"[Uploaded sticker saved to workspace: {dest.name} (path: {dest})]\n"
-        if not prompt:
-            prompt = f"I sent sticker {dest.name}. Inspect it."
+    saved_notes: list[str] = []
+    if has_direct_media:
+        dl = await _download_media_from_message(msg, config.workspace_dir, "Uploaded")
+        if dl:
+            dest, note = dl
+            saved_notes.append(note)
+            if not prompt:
+                prompt = f"I sent {dest.name}. Analyze it with understand_image (if it's an image) and tell me what's in it."
+    if has_replied_media and replied is not None:
+        dl_rep = await _download_media_from_message(replied, config.workspace_dir, "Replied")
+        if dl_rep:
+            dest_rep, note_rep = dl_rep
+            saved_notes.append(note_rep)
+            if not prompt:
+                prompt = f"I replied to {dest_rep.name}. Inspect it."
 
     if not prompt:
         return
@@ -440,6 +468,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         return
 
+    saved_upload_note = ("\n".join(saved_notes) + "\n") if saved_notes else ""
     full_prompt = f"{saved_upload_note}{prompt}"
     asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
 
@@ -482,7 +511,7 @@ def main() -> None:
     config = Config()
     config.validate()
     _start_health_server(config.port)
-    memory = MemoryStore(config.db_path)
+    memory = MemoryStore(config.db_path, database_url=config.database_url)
     agent = DazAgent(config, memory)
 
     app = (
@@ -502,6 +531,7 @@ def main() -> None:
     app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(CommandHandler("env", cmd_env))
     app.add_handler(CommandHandler("memory", cmd_memory))
+    app.add_handler(CommandHandler("learnings", cmd_learnings))
     app.add_handler(CommandHandler("providers", cmd_providers))
     app.add_handler(CommandHandler("addapi", cmd_addapi))
     app.add_handler(CommandHandler("restart", cmd_restart))

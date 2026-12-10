@@ -5,3 +5,4 @@ beautifulsoup4>=4.12.0
 requests>=2.31.0
 Pillow>=10.0.0
 cactus-compute>=4.3.0
+psycopg2-binary>=2.9.9

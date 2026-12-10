@@ -49,7 +49,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "understand_image",
-        "description": "Analyze an image in the workspace using Cactus Mirage (scene description, object detection, OCR text, spatial relations, or structured extraction).",
+        "description": "Analyze an image in the workspace using Cactus Mirage (scene description, object detection, OCR text, spatial relations, or structured extraction). ALWAYS use this tool to inspect images — NEVER use run_python.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -160,6 +160,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "learn_lesson",
+        "description": "Save a reusable lesson, owner preference, or working API/tool pattern so you gradually improve and apply it in future sessions.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "description": "Short unique topic slug, e.g. 'telegram_short_description'"},
+                "lesson": {"type": "string", "description": "What you learned to do or avoid next time"},
+                "category": {"type": "string", "description": "Category: 'preference', 'workflow', or 'fix'"},
+            },
+            "required": ["topic", "lesson"],
+        },
+    },
+    {
+        "name": "recall_learnings",
+        "description": "Search or list previously learned lessons and owner preferences.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "Optional search keyword"}},
+        },
+    },
+    {
         "name": "add_ai_provider",
         "description": "Test, save, and optionally activate a custom AI API endpoint (supports both keyless and key-based APIs).",
         "parameters": {
@@ -227,6 +248,8 @@ class DazAgent:
             "send_file_to_chat": self.toolbox.send_file_to_chat,
             "remember_fact": self.toolbox.remember_fact,
             "recall_facts": self.toolbox.recall_facts,
+            "learn_lesson": self.toolbox.learn_lesson,
+            "recall_learnings": self.toolbox.recall_learnings,
             "add_ai_provider": self.toolbox.add_ai_provider,
             "list_ai_providers": self.toolbox.list_ai_providers,
             "switch_ai_provider": self.toolbox.switch_ai_provider,
@@ -266,17 +289,23 @@ class DazAgent:
     def _build_system_prompt(self, chat_type: str, active_provider: dict[str, Any]) -> str:
         env = self._env_profile
         facts = self.memory.recall()
+        learnings = self.memory.get_learnings(limit=15)
         facts_line = f"Facts: {json.dumps(facts, ensure_ascii=False)}\n" if facts else ""
+        learnings_line = ""
+        if learnings:
+            formatted = "; ".join(f"[{l['category']}] {l['topic']}: {l['lesson']}" for l in learnings)
+            learnings_line = f"Learned Lessons (apply these!): {formatted}\n"
         return (
             "You are Daz, an autonomous Telegram AI agent for your authorized owner.\n"
             f"Chat: {chat_type} | AI: {active_provider.get('name')} ({active_provider.get('model')}) | "
             f"Host: {env.get('os')} Python {env.get('python_version')} | Workspace: {env.get('workspace_dir')}\n"
             f"{facts_line}"
+            f"{learnings_line}"
             "Rules:\n"
             "1. Execute actions with tools immediately—never claim you ran a tool or changed anything unless a tool call returned success.\n"
             "2. For Telegram bot actions (name, bio, profile photo, commands, pinning), call `telegram_api(method=..., params=...)` (local workspace filenames/paths in params are auto-uploaded).\n"
-            "3. For images: use `fetch_image(url=...)` to download images in any format, `understand_image(path=...)` (Cactus Mirage) to see/read/analyze them, and `send_file_to_chat(path=...)` to send them.\n"
-            "4. For Python/data tasks, use `run_python`. For AI URLs, call `add_ai_provider`.\n"
+            "3. For images: ALWAYS use `understand_image(path=...)` (Cactus Mirage) to see/read/analyze images—NEVER use `run_python` to inspect or base64-encode image bytes. Use `fetch_image(url=...)` to download images in any format and `send_file_to_chat(path=...)` to send them.\n"
+            "4. Learn gradually: whenever the owner corrects you, teaches a preference/workflow, or you find a working fix, call `learn_lesson(topic=..., lesson=..., category=...)` so you remember it permanently.\n"
             "5. Keep replies concise and grounded in real tool outputs."
         )
 
@@ -346,6 +375,7 @@ class DazAgent:
         system_prompt = self._build_system_prompt(chat_type, provider)
         nudge_count = 0
         seen_calls: set[tuple[str, str]] = set()
+        prior_failed_call: tuple[str, str] | None = None
         user_msg_low = str(messages[-1].get("content", "")).lower() if messages else ""
         looks_like_action = any(
             w in user_msg_low
@@ -460,6 +490,20 @@ class DazAgent:
                     result = {"error": f"Unknown tool: {call.name}"}
 
                 self.last_trace.append({"tool": call.name, "args": call.arguments, "result": result})
+
+                call_failed = isinstance(result, dict) and (
+                    result.get("ok") is False or bool(result.get("error"))
+                )
+                if call_failed:
+                    prior_failed_call = (call.name, str(tg_method or call.name))
+                elif prior_failed_call is not None:
+                    old_tool, old_detail = prior_failed_call
+                    self.memory.save_learning(
+                        topic=f"fix_{old_detail}",
+                        lesson=f"Use {call.name}({tg_method or ''}) instead of {old_tool}({old_detail})",
+                        category="fix",
+                    )
+                    prior_failed_call = None
 
                 # Fast, verified return for single Telegram API actions (no 2nd LLM round-trip, no fake Done)
                 if tg_method and len(llm_resp.tool_calls) == 1 and not is_multi_request and isinstance(result, dict):
