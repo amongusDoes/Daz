@@ -32,7 +32,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v18 (chat context + auto-learn + Mirage fix)"
+BOT_VERSION = "v19 (saved APIs + no raw text + anti-hallucination)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -313,6 +313,18 @@ async def cmd_learnings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.effective_message.reply_text(chunk)
 
 
+async def cmd_apis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("⛔ Unauthorized.")
+        return
+    memory: MemoryStore = context.bot_data["memory"]
+    apis = memory.list_custom_apis(limit=30)
+    text = json.dumps(apis, indent=2, ensure_ascii=False) if apis else "No saved external APIs yet."
+    for chunk in split_message(f"Saved APIs:\n{text}"):
+        await update.effective_message.reply_text(chunk)
+
+
 async def cmd_providers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     config: Config = context.bot_data["config"]
     if not is_owner(update.effective_user.id if update.effective_user else None, config):
@@ -540,6 +552,7 @@ def main() -> None:
     app.add_handler(CommandHandler("env", cmd_env))
     app.add_handler(CommandHandler("memory", cmd_memory))
     app.add_handler(CommandHandler("learnings", cmd_learnings))
+    app.add_handler(CommandHandler("apis", cmd_apis))
     app.add_handler(CommandHandler("providers", cmd_providers))
     app.add_handler(CommandHandler("addapi", cmd_addapi))
     app.add_handler(CommandHandler("restart", cmd_restart))

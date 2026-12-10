@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -19,6 +20,7 @@ class MemoryStore:
         self._active_provider_cached = False
         self._facts_cache: dict[str, str] | None = None
         self._learnings_cache: list[dict[str, Any]] | None = None
+        self._apis_cache: list[dict[str, Any]] | None = None
         if self.is_postgres:
             self._init_pg_pool()
         self._init_db()
@@ -144,6 +146,21 @@ class MemoryStore:
                 )
                 """
             )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS custom_apis (
+                    name TEXT PRIMARY KEY,
+                    use_case TEXT NOT NULL,
+                    base_url TEXT NOT NULL,
+                    http_method TEXT NOT NULL DEFAULT 'GET',
+                    params_template TEXT NOT NULL DEFAULT '{}',
+                    headers_json TEXT NOT NULL DEFAULT '{}',
+                    response_hint TEXT NOT NULL DEFAULT '',
+                    use_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
             return
 
         conn = sqlite3.connect(self.db_path)
@@ -197,6 +214,21 @@ class MemoryStore:
                         api_key TEXT NOT NULL DEFAULT '',
                         model TEXT NOT NULL DEFAULT '',
                         is_active INTEGER NOT NULL DEFAULT 0,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS custom_apis (
+                        name TEXT PRIMARY KEY,
+                        use_case TEXT NOT NULL,
+                        base_url TEXT NOT NULL,
+                        http_method TEXT NOT NULL DEFAULT 'GET',
+                        params_template TEXT NOT NULL DEFAULT '{}',
+                        headers_json TEXT NOT NULL DEFAULT '{}',
+                        response_hint TEXT NOT NULL DEFAULT '',
+                        use_count INTEGER NOT NULL DEFAULT 1,
                         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     )
                     """
@@ -322,6 +354,107 @@ class MemoryStore:
         count = self._exec("DELETE FROM learnings WHERE topic = ?", (topic.strip(),))
         with self._lock:
             self._learnings_cache = None
+        return count > 0
+
+    # --- Generic Saved External APIs Registry ---
+
+    def upsert_custom_api(
+        self,
+        name: str,
+        use_case: str,
+        base_url: str,
+        http_method: str = "GET",
+        params_template: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        response_hint: str = "",
+    ) -> None:
+        self._exec(
+            """
+            INSERT INTO custom_apis (
+                name, use_case, base_url, http_method, params_template, headers_json, response_hint, use_count, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+            ON CONFLICT(name) DO UPDATE SET
+                use_case = excluded.use_case,
+                base_url = excluded.base_url,
+                http_method = excluded.http_method,
+                params_template = excluded.params_template,
+                headers_json = excluded.headers_json,
+                response_hint = excluded.response_hint,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                name.strip(),
+                use_case.strip(),
+                base_url.strip(),
+                http_method.strip().upper() or "GET",
+                json.dumps(params_template or {}, ensure_ascii=False),
+                json.dumps(headers or {}, ensure_ascii=False),
+                response_hint.strip(),
+            ),
+        )
+        with self._lock:
+            self._apis_cache = None
+
+    def get_custom_api(self, name_or_use_case: str) -> dict[str, Any] | None:
+        key = name_or_use_case.strip()
+        row = self._exec(
+            "SELECT name, use_case, base_url, http_method, params_template, headers_json, response_hint, use_count FROM custom_apis WHERE LOWER(name) = LOWER(?)",
+            (key,),
+            fetch="one",
+        )
+        if row:
+            return row
+        like = f"%{key}%"
+        return self._exec(
+            "SELECT name, use_case, base_url, http_method, params_template, headers_json, response_hint, use_count FROM custom_apis WHERE LOWER(name) LIKE LOWER(?) OR LOWER(use_case) LIKE LOWER(?) ORDER BY use_count DESC LIMIT 1",
+            (like, like),
+            fetch="one",
+        )
+
+    def list_custom_apis(self, query: str = "", limit: int = 25) -> list[dict[str, Any]]:
+        if query.strip():
+            like = f"%{query.strip()}%"
+            return self._exec(
+                """
+                SELECT name, use_case, base_url, http_method, params_template, response_hint, use_count
+                FROM custom_apis
+                WHERE LOWER(name) LIKE LOWER(?) OR LOWER(use_case) LIKE LOWER(?) OR LOWER(base_url) LIKE LOWER(?)
+                ORDER BY use_count DESC, updated_at DESC
+                LIMIT ?
+                """,
+                (like, like, like, limit),
+                fetch="all",
+            )
+        with self._lock:
+            if self._apis_cache is not None and limit <= 25:
+                return list(self._apis_cache[:limit])
+        rows = self._exec(
+            """
+            SELECT name, use_case, base_url, http_method, params_template, response_hint, use_count
+            FROM custom_apis
+            ORDER BY use_count DESC, updated_at DESC
+            LIMIT ?
+            """,
+            (max(limit, 25),),
+            fetch="all",
+        )
+        with self._lock:
+            self._apis_cache = rows
+        return list(rows[:limit])
+
+    def increment_custom_api_use(self, name: str) -> None:
+        self._exec(
+            "UPDATE custom_apis SET use_count = use_count + 1, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
+            (name.strip(),),
+        )
+        with self._lock:
+            self._apis_cache = None
+
+    def delete_custom_api(self, name: str) -> bool:
+        count = self._exec("DELETE FROM custom_apis WHERE LOWER(name) = LOWER(?)", (name.strip(),))
+        with self._lock:
+            self._apis_cache = None
         return count > 0
 
     # --- Dynamic AI Provider Registry ---

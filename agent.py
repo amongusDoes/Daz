@@ -25,7 +25,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "telegram_api",
-        "description": "Dynamically call ANY Telegram Bot API method (e.g. setMyDescription, setMyName, setMyProfilePhoto, setChatDescription, setChatTitle, sendPhoto, getMe, pinChatMessage). Local workspace file paths in params are automatically uploaded as multipart files.",
+        "description": "Dynamically call ANY Telegram Bot API method (e.g. setMyDescription, setMyName, setMyProfilePhoto, setChatDescription, setChatTitle, setChatPhoto, getChat, getFile, pinChatMessage). Local workspace file paths in params are automatically uploaded as multipart files.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -62,6 +62,53 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "language": {"type": "string", "description": "Optional output language code (default 'en')"},
             },
             "required": ["path"],
+        },
+    },
+    {
+        "name": "save_api",
+        "description": "Save ANY external HTTP/REST API endpoint (image search, weather, anime, translation, etc.) with its use case, URL/placeholders, method, params template, and response hint so you can reuse it automatically later.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Short slug name (e.g. 'pinterest_image_search')"},
+                "use_case": {"type": "string", "description": "When to use this API (e.g. 'search images / anime / characters')"},
+                "base_url": {"type": "string", "description": "Base URL or URL with {placeholders}"},
+                "http_method": {"type": "string", "description": "HTTP method: GET or POST (default GET)"},
+                "params_template": {"type": "object", "description": "Default query/JSON parameter template"},
+                "headers": {"type": "object", "description": "Optional HTTP headers"},
+                "response_hint": {"type": "string", "description": "How to extract results from the API response"},
+            },
+            "required": ["name", "use_case", "base_url"],
+        },
+    },
+    {
+        "name": "list_apis",
+        "description": "List all saved external APIs and their use cases.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "Optional keyword filter"}},
+        },
+    },
+    {
+        "name": "call_api",
+        "description": "Call a previously saved external API by name or use case, passing parameters to fill placeholders or query/JSON params.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Saved API name or use case keyword"},
+                "params": {"type": "object", "description": "Parameters to pass (e.g. {'q': 'kakashi'})"},
+                "url_override": {"type": "string", "description": "Optional full URL override"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "delete_api",
+        "description": "Delete a saved external API by name.",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "Saved API name"}},
+            "required": ["name"],
         },
     },
     {
@@ -239,6 +286,10 @@ class DazAgent:
             "telegram_api": self.toolbox.telegram_api,
             "fetch_image": self.toolbox.fetch_image,
             "understand_image": self.toolbox.understand_image,
+            "save_api": self.toolbox.save_api,
+            "list_apis": self.toolbox.list_apis,
+            "call_api": self.toolbox.call_api,
+            "delete_api": self.toolbox.delete_api,
             "run_shell": self.toolbox.run_shell,
             "run_python": self.toolbox.run_python,
             "read_file": self.toolbox.read_file,
@@ -294,7 +345,16 @@ class DazAgent:
         env = self._env_profile
         facts = self.memory.recall()
         learnings = self.memory.get_learnings(limit=15)
+        saved_apis = self.memory.list_custom_apis(limit=15)
         facts_line = f"Facts: {json.dumps(facts, ensure_ascii=False)}\n" if facts else ""
+        apis_line = ""
+        if saved_apis:
+            api_items = "; ".join(
+                f"{a['name']} [{a['use_case']}] -> {a['http_method']} {a['base_url']}"
+                + (f" (hint: {a['response_hint']})" if a.get("response_hint") else "")
+                for a in saved_apis
+            )
+            apis_line = f"Saved APIs (call with `call_api`): {api_items}\n"
         learnings_line = ""
         if learnings:
             formatted = "; ".join(f"[{l['category']}] {l['topic']}: {l['lesson']}" for l in learnings)
@@ -315,13 +375,14 @@ class DazAgent:
             f"AI: {active_provider.get('name')} ({active_provider.get('model')}) | "
             f"Host: {env.get('os')} Python {env.get('python_version')} | Workspace: {env.get('workspace_dir')}\n"
             f"{facts_line}"
+            f"{apis_line}"
             f"{learnings_line}"
             "Rules:\n"
-            "1. Execute actions with tools immediately—never claim you ran a tool or changed anything unless a tool call returned success.\n"
-            f"2. Telegram Bot API: call `telegram_api(method=..., params=...)`. For bot profile actions use `setMyName`/`setMyDescription`/`setMyProfilePhoto`. For actions in THIS chat/group (e.g. `setChatDescription`, `setChatTitle`, `pinChatMessage`, `sendMessage`), ALWAYS use `chat_id={chat_id}`.\n"
-            "3. Images: ONLY call `understand_image(path=...)` when the user explicitly asks to describe, analyze, inspect, or read text in an image. NEVER call `understand_image` when the user asks to use/set/send/save an image, and NEVER use `run_python` to inspect image bytes. Use `fetch_image(url=...)` to download direct image URLs.\n"
-            "4. Learn gradually: whenever the owner corrects you or you succeed after a wrong attempt, call `learn_lesson(topic=..., lesson=..., category=...)`.\n"
-            "5. Keep replies concise and grounded in real tool outputs."
+            "1. NEVER hallucinate or claim you saved, searched, found, sent, or updated anything unless a tool call actually ran and succeeded.\n"
+            f"2. Telegram Bot API: call `telegram_api(method=..., params=...)`. For bot profile actions use `setMyName`/`setMyDescription`/`setMyProfilePhoto`. For actions in THIS chat/group (e.g. `setChatDescription`, `setChatTitle`, `setChatPhoto`, `pinChatMessage`), ALWAYS use `chat_id={chat_id}`. Do NOT call `sendMessage` just to reply to the user—your normal text response is already sent.\n"
+            "3. External APIs: when the owner gives you any API URL or asks to save an API for a use case, call `save_api(name, use_case, base_url, http_method, params_template, response_hint)`. Later, when a matching request comes in, call `call_api(name, params)`.\n"
+            "4. Images: ONLY call `understand_image(path=...)` when the user asks to describe, analyze, inspect, or read text in an image. NEVER call `understand_image` when the user asks to use/set/send/save an image. To inspect a group's current photo, call `getChat` -> `getFile(file_id=...)` (it auto-downloads to `local_path`) -> `understand_image(path=local_path)`.\n"
+            "5. Output style: reply in clean, natural text. NEVER dump raw JSON or tool payloads unless the user explicitly asks for raw text/JSON."
         )
 
     def run_turn(
@@ -376,6 +437,9 @@ class DazAgent:
             "setMyDescription",
             "setMyName",
             "setChatDescription",
+            "setChatPhoto",
+            "save_api",
+            "call_api",
             "run_python",
             "run_shell",
         )
@@ -383,11 +447,23 @@ class DazAgent:
 
     def _format_telegram_result(self, method: str, result: dict[str, Any]) -> str:
         if result.get("ok") is True:
-            if method.lower() == "setmyname" and "verified_name" in result:
-                return f"Done. Verified via getMe: bot name is now \"{result['verified_name']}\"."
-            return f"Done. Telegram `{method}` ok=True: {json.dumps(result.get('telegram_response', result), ensure_ascii=False)}"
-        desc = result.get("description") or json.dumps(result, ensure_ascii=False)
-        return f"Failed. Telegram `{method}` error: {desc}"
+            ml = method.lower()
+            if ml == "setmyname" and "verified_name" in result:
+                return f'Done. Bot name is now "{result["verified_name"]}".'
+            friendly = {
+                "setmydescription": "Done. Updated my bot description.",
+                "setmyshortdescription": "Done. Updated my short description.",
+                "setmyprofilephoto": "Done. Updated my profile photo.",
+                "setchatdescription": "Done. Updated the group description.",
+                "setchattitle": "Done. Updated the group title.",
+                "setchatphoto": "Done. Updated the group photo.",
+                "deletechatphoto": "Done. Removed the group photo.",
+                "pinchatmessage": "Done. Pinned the message.",
+                "unpinchatmessage": "Done. Unpinned the message.",
+            }
+            return friendly.get(ml, f"Done ({method}).")
+        desc = result.get("description") or "Telegram API error"
+        return f"Failed ({method}): {desc}"
 
     def _record_success_learning(
         self,
@@ -399,7 +475,6 @@ class DazAgent:
         prior_failed: tuple[str, str] | None,
         is_correction_turn: bool,
     ) -> None:
-        # 1. If we recovered from a failed call in the same turn
         if prior_failed is not None:
             old_tool, old_detail = prior_failed
             self.memory.save_learning(
@@ -408,7 +483,6 @@ class DazAgent:
                 category="fix",
             )
 
-        # 2. If user corrected Daz across turns and the new call succeeded
         prev_turn = self._last_action_by_chat.get(chat_id)
         if prev_turn and is_correction_turn:
             prev_tool, prev_detail, prev_failed = prev_turn
@@ -424,8 +498,7 @@ class DazAgent:
                     category="fix",
                 )
 
-        # 3. Always save successful Telegram API / non-trivial action recipes for faster future execution
-        if tg_method and tg_method.lower() not in {"getme", "getupdates", "getchat"}:
+        if tg_method and tg_method.lower() not in {"getme", "getupdates", "getchat", "getfile"}:
             param_keys = list((call_args.get("params") or {}).keys())
             self.memory.save_learning(
                 topic=f"tg_{chat_type}_{tg_method}",
@@ -452,7 +525,9 @@ class DazAgent:
             for w in (
                 "set ", "setting", "change ", "update ", "run ", "exec", "create ",
                 "delete ", "pin ", "check ", "get ", "fetch ", "send ", "add ",
-                "switch ", "search ", "use ", "try ", "fix ", "make ", "edit ",
+                "switch ", "search", "use ", "try ", "fix ", "make ", "edit ",
+                "save ", "remember ", "find ", "show ", "analyze ", "describe ",
+                "read ", "call ", "download ", "list ", "remove ",
             )
         )
         is_correction_turn = any(
@@ -477,7 +552,12 @@ class DazAgent:
                 )
                 claims_success = any(
                     w in final_text.lower()
-                    for w in ("success", "done", "updated", "has been set", "was set", "new name", "changed", "i set ", "i've set ")
+                    for w in (
+                        "success", "done", "updated", "has been set", "was set",
+                        "new name", "changed", "i set ", "i've set ", "saved",
+                        "i've saved", "i saved", "found a", "i've found", "i found",
+                        "sent", "i've sent", "i sent", "pinned", "deleted", "removed",
+                    )
                 )
                 last_succeeded = bool(turn_trace) and not last_failed
                 no_tool_fake_claim = (not turn_trace) and claims_success and looks_like_action
@@ -498,14 +578,15 @@ class DazAgent:
                     else:
                         messages.append({
                             "role": "user",
-                            "content": 'STOP. You did not call any tool. Output ONLY raw JSON to execute the action now (e.g. {"tool_call":{"name":"telegram_api","arguments":{"method":"setChatDescription","params":{"chat_id":' + str(chat_id) + ',"description":"..."}}}}) and nothing else.',
+                            "content": 'STOP. You did not call any tool! Do NOT pretend you did it. Output ONLY raw JSON {"tool_call":{"name":"...","arguments":{...}}} to execute the required tool right now.',
                         })
                     continue
 
                 if last_failed:
-                    final_text = f"Failed: {json.dumps(last_result, ensure_ascii=False)}"
+                    err_desc = last_result.get("description") or last_result.get("error") or "Unknown error"
+                    final_text = f"Failed: {err_desc}"
                 elif no_tool_fake_claim:
-                    final_text = "Failed: the AI model replied without executing any tool."
+                    final_text = "I didn't run any tool for that yet—please rephrase or confirm what you'd like me to do."
 
                 turn_trace.append({"final_text": final_text[:500]})
                 self.last_trace = turn_trace
@@ -588,8 +669,9 @@ class DazAgent:
                     )
                     prior_failed_call = None
 
-                # Fast, verified return for single Telegram API actions (no 2nd LLM round-trip, no fake Done)
-                if tg_method and len(llm_resp.tool_calls) == 1 and not is_multi_request and isinstance(result, dict):
+                # Fast, clean return ONLY for mutating non-send Telegram API actions (never dump raw JSON for get*/send*)
+                is_mutating_tg = bool(tg_method) and not tg_method.lower().startswith(("get", "send"))
+                if is_mutating_tg and len(llm_resp.tool_calls) == 1 and not is_multi_request and isinstance(result, dict):
                     if result.get("ok") is True or result.get("error_code") not in (400, 404):
                         verified_text = self._format_telegram_result(tg_method, result)
                         turn_trace.append({"final_text": verified_text[:500]})
@@ -609,13 +691,12 @@ class DazAgent:
                         "content": result,
                     }
                 )
-                if call.name in {"add_ai_provider", "switch_ai_provider"}:
+                if call.name in {"add_ai_provider", "switch_ai_provider", "save_api", "delete_api"}:
                     provider = self._get_active_provider()
                     system_prompt = self._build_system_prompt(chat_ctx, provider)
 
             if duplicate_detected:
-                last_res = turn_trace[-1].get("result") if turn_trace else {}
-                msg = f"Stopped repeating the same tool call. Last result: {json.dumps(last_res, ensure_ascii=False)[:400]}"
+                msg = "I couldn't complete that — I kept trying the same action without new progress. Try rephrasing what you need."
                 self.last_trace = turn_trace
                 self.memory.add_message(chat_id, "assistant", msg)
                 return AgentResponse(

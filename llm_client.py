@@ -352,6 +352,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
 
     known_names = set(schema_map.keys()) | {
         "inspect_environment", "telegram_api", "fetch_image", "understand_image",
+        "save_api", "list_apis", "call_api", "delete_api",
         "run_shell", "run_python", "read_file", "write_file", "list_directory",
         "web_fetch", "send_file_to_chat", "remember_fact", "recall_facts",
         "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers",
@@ -437,16 +438,15 @@ class UnifiedLLMClient:
         convo_lines = []
         for m in recent:
             if m["role"] == "tool":
-                convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:800]}")
+                convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1200]}")
             elif m["role"] == "assistant" and m.get("tool_calls"):
                 convo_lines.append(f"Assistant called: {m['tool_calls'][0].name}")
             else:
                 convo_lines.append(f"{m['role'].title()}: {m.get('content', '')}")
 
-        # Include live chat/sender context and learned lessons from system_prompt
         ctx_lines = [
             line for line in system_prompt.splitlines()
-            if line.startswith(("Chat:", "Current Chat:", "Facts:", "Learned Lessons"))
+            if line.startswith(("Chat:", "Current Chat:", "Facts:", "Saved APIs", "Learned Lessons"))
         ]
         ctx_block = ("\n".join(ctx_lines) + "\n") if ctx_lines else ""
 
@@ -455,8 +455,11 @@ class UnifiedLLMClient:
             f"{ctx_block}"
             "To run a tool, reply ONLY with JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
             "Rules:\n"
-            "- For bot actions use setMyName/setMyDescription/setMyProfilePhoto. For current group/chat actions (e.g. setChatDescription, setChatTitle, pinChatMessage), ALWAYS pass the exact current chat_id shown above!\n"
-            "- Example pfp: {\"tool_call\":{\"name\":\"telegram_api\",\"arguments\":{\"method\":\"setMyProfilePhoto\",\"params\":{\"photo\":{\"type\":\"static\",\"photo\":\"file.jpg\"}}}}}\n"
+            "- For bot actions use setMyName/setMyDescription/setMyProfilePhoto. For current group/chat actions (e.g. setChatDescription, setChatTitle, setChatPhoto, pinChatMessage), ALWAYS pass the exact current chat_id shown above!\n"
+            "- Do NOT call telegram_api(sendMessage) just to reply to the user—your normal text response is already sent.\n"
+            "- To save ANY external API for a use case, call save_api(name, use_case, base_url, http_method, params_template, response_hint). To use a saved API, call call_api(name, params).\n"
+            "- NEVER claim you saved, found, sent, or updated something unless you actually called the tool and it succeeded.\n"
+            "- NEVER output raw JSON in your final reply unless the user explicitly asks for raw output.\n"
             "- NEVER call understand_image unless the user asks to describe/analyze/read an image. Omit optional `sections` unless needed.\n"
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)

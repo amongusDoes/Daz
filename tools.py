@@ -12,7 +12,7 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -99,7 +99,7 @@ def get_environment_profile(workspace_dir: Path, base_dir: Path) -> dict[str, An
 
 
 class AgentToolbox:
-    """Tools for Daz: code execution, dynamic Telegram Bot API, images, Cactus Mirage, learning, and AI APIs."""
+    """Tools for Daz: code execution, dynamic Telegram Bot API, images, Cactus Mirage, saved APIs, learning, and AI APIs."""
 
     def __init__(self, config: Config, memory: MemoryStore) -> None:
         self.config = config
@@ -337,6 +337,21 @@ class AgentToolbox:
             except Exception as exc:
                 logger.exception("Telegram API getMe verification error")
                 out["getMe_error"] = str(exc)
+        elif clean_method.lower() == "getfile":
+            file_path = (resp.get("result") or {}).get("file_path")
+            if file_path:
+                try:
+                    dl_url = f"https://api.telegram.org/file/bot{self.config.telegram_bot_token}/{file_path}"
+                    dl_resp = _get_http().get(dl_url, timeout=20)
+                    dl_resp.raise_for_status()
+                    local_name = Path(file_path).name or "telegram_file"
+                    target = self._resolve_path(local_name)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(dl_resp.content)
+                    out["local_path"] = str(target)
+                    out["filename"] = target.name
+                except Exception as exc:
+                    out["download_error"] = str(exc)
         return out
 
     def fetch_image(self, url: str, filename: str = "") -> dict[str, Any]:
@@ -447,6 +462,112 @@ class AgentToolbox:
             except Exception as exc:
                 logger.exception("Mirage image understanding error")
                 return {"error": f"Mirage failed on {target.name}: {exc}"}
+
+    # --- Generic Saved External APIs ---
+
+    def save_api(
+        self,
+        name: str,
+        use_case: str,
+        base_url: str,
+        http_method: str = "GET",
+        params_template: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        response_hint: str = "",
+    ) -> dict[str, Any]:
+        """Save any external API endpoint (for images, search, weather, etc.) for a specific use case."""
+        clean_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", name.strip()).strip("_").lower() or "custom_api"
+        self.memory.upsert_custom_api(
+            name=clean_name,
+            use_case=use_case,
+            base_url=base_url,
+            http_method=http_method,
+            params_template=params_template,
+            headers=headers,
+            response_hint=response_hint,
+        )
+        return {
+            "status": "saved",
+            "name": clean_name,
+            "use_case": use_case.strip(),
+            "base_url": base_url.strip(),
+            "http_method": http_method.strip().upper() or "GET",
+        }
+
+    def list_apis(self, query: str = "") -> dict[str, Any]:
+        """List all saved external APIs and their use cases."""
+        return {"apis": self.memory.list_custom_apis(query=query)}
+
+    def call_api(
+        self,
+        name: str,
+        params: dict[str, Any] | None = None,
+        url_override: str = "",
+    ) -> dict[str, Any]:
+        """Execute a previously saved external API by name or use case."""
+        api = self.memory.get_custom_api(name)
+        if not api:
+            return {"error": f"Saved API '{name}' not found.", "available": self.memory.list_custom_apis()}
+
+        target_url = (url_override or api["base_url"]).strip()
+        try:
+            tmpl_params = json.loads(api.get("params_template") or "{}")
+        except Exception:
+            tmpl_params = {}
+        try:
+            headers = json.loads(api.get("headers_json") or "{}")
+        except Exception:
+            headers = {}
+        headers.setdefault("User-Agent", "DazAIAgent/1.0")
+
+        merged_params: dict[str, Any] = dict(tmpl_params) if isinstance(tmpl_params, dict) else {}
+        if isinstance(params, dict):
+            merged_params.update(params)
+
+        used_in_url: set[str] = set()
+        for k, v in list(merged_params.items()):
+            placeholder = f"{{{k}}}"
+            if placeholder in target_url:
+                target_url = target_url.replace(placeholder, quote(str(v), safe=""))
+                used_in_url.add(k)
+        final_params: dict[str, Any] = {}
+        for k, v in merged_params.items():
+            if k in used_in_url:
+                continue
+            if isinstance(v, str) and v.startswith("{") and v.endswith("}"):
+                ref_key = v[1:-1]
+                if params and ref_key in params:
+                    final_params[k] = params[ref_key]
+                    continue
+            final_params[k] = v
+
+        method = (api.get("http_method") or "GET").upper()
+        try:
+            sess = _get_http()
+            if method == "GET":
+                resp = sess.get(target_url, params=final_params or None, headers=headers, timeout=20)
+            else:
+                resp = sess.request(method, target_url, json=final_params or None, headers=headers, timeout=20)
+            resp.raise_for_status()
+            self.memory.increment_custom_api_use(api["name"])
+            try:
+                data: Any = resp.json()
+            except ValueError:
+                data = resp.text[:10000]
+            return {
+                "status": "ok",
+                "api": api["name"],
+                "url": resp.url,
+                "status_code": resp.status_code,
+                "data": data,
+            }
+        except Exception as exc:
+            return {"error": f"API '{api['name']}' call failed: {exc}", "url": target_url}
+
+    def delete_api(self, name: str) -> dict[str, Any]:
+        """Delete a saved external API by name."""
+        ok = self.memory.delete_custom_api(name)
+        return {"status": "deleted" if ok else "not_found", "name": name}
 
     def run_shell(self, command: str, timeout: int | None = None) -> dict[str, Any]:
         effective_timeout = min(timeout or self.config.command_timeout, 300)
@@ -583,7 +704,7 @@ class AgentToolbox:
         model: str = "",
         activate: bool = True,
     ) -> dict[str, Any]:
-        """Test, save, and optionally activate a custom AI API endpoint (keyless or key-based)."""
+        """Test, save, and optionally activate a custom AI API endpoint (supports both keyless and key-based)."""
         clean_name = name.strip() or (urlparse(base_url).netloc or "custom-api")
         probe = probe_endpoint(base_url=base_url, api_key=api_key, model=model)
         if not probe.get("ok"):
