@@ -17,6 +17,8 @@ class MemoryStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS chat_history (
@@ -114,6 +116,8 @@ class MemoryStore:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM facts WHERE key = ?", (key.strip(),))
             return cur.rowcount > 0
+
+    # --- Dynamic AI Provider Registry ---
 
     def upsert_provider(
         self,

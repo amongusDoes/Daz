@@ -28,7 +28,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v12 (verified Telegram actions + fast execution)"
+BOT_VERSION = "v13 (webhook-ready + instant actions)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 
@@ -137,6 +137,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"Hey, I'm Daz {BOT_VERSION} — your autonomous AI agent.\n"
         f"Your User ID: {uid}\n"
         f"Status: {status}\n"
+        f"Mode: {'Webhook' if config.webhook_url else 'Polling (concurrent)'}\n"
         f"AI API: {api_status}\n\n"
         "Talk to me in plain English in private chat, or @mention/reply to me in groups."
     )
@@ -309,7 +310,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         extracted = _extract_provider_from_text(prompt)
         if extracted:
             base_url, model, api_key = extracted
-            await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+            asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
             res = await asyncio.to_thread(
                 agent.toolbox.add_ai_provider,
                 base_url=base_url,
@@ -337,7 +338,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     full_prompt = f"{saved_upload_note}{prompt}"
-    await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+    asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
 
     try:
         result = await asyncio.to_thread(agent.run_turn, chat.id, full_prompt, chat.type)
@@ -375,7 +376,7 @@ def main() -> None:
     memory = MemoryStore(config.db_path)
     agent = DazAgent(config, memory)
 
-    app = Application.builder().token(config.telegram_bot_token).build()
+    app = Application.builder().token(config.telegram_bot_token).concurrent_updates(True).build()
     app.bot_data["config"] = config
     app.bot_data["memory"] = memory
     app.bot_data["agent"] = agent
@@ -393,8 +394,32 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(handle_confirmation, pattern=r"^(approve|deny):"))
     app.add_handler(MessageHandler((filters.TEXT | filters.Document.ALL) & ~filters.COMMAND, handle_message))
 
-    logger.info("Daz Telegram AI Agent %s starting...", BOT_VERSION)
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    if config.webhook_url:
+        full_webhook_url = f"{config.webhook_url}/{config.webhook_path}"
+        logger.info(
+            "Daz %s starting in WEBHOOK mode on %s:%s -> %s",
+            BOT_VERSION,
+            config.webhook_listen,
+            config.webhook_port,
+            full_webhook_url,
+        )
+        app.run_webhook(
+            listen=config.webhook_listen,
+            port=config.webhook_port,
+            url_path=config.webhook_path,
+            webhook_url=full_webhook_url,
+            secret_token=config.webhook_secret or None,
+            drop_pending_updates=True,
+            allowed_updates=Update.ALL_TYPES,
+        )
+    else:
+        logger.info("Daz %s starting in concurrent POLLING mode (set WEBHOOK_URL for webhooks)...", BOT_VERSION)
+        app.run_polling(
+            poll_interval=0.0,
+            timeout=10,
+            drop_pending_updates=True,
+            allowed_updates=Update.ALL_TYPES,
+        )
 
 
 if __name__ == "__main__":

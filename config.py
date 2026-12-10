@@ -15,12 +15,34 @@ def _parse_int_set(raw: str) -> set[int]:
     return ids
 
 
+def _parse_port() -> int:
+    for key in ("WEBHOOK_PORT", "PORT", "SERVER_PORT"):
+        val = os.getenv(key, "").strip()
+        if val.isdigit():
+            return int(val)
+    return 8443
+
+
 @dataclass(frozen=True)
 class Config:
     bot_name: str = "Daz"
     base_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parent)
     telegram_bot_token: str = field(
         default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    )
+    # Webhook settings (set WEBHOOK_URL to enable instant webhook delivery)
+    webhook_url: str = field(
+        default_factory=lambda: os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
+    )
+    webhook_listen: str = field(
+        default_factory=lambda: os.getenv("WEBHOOK_LISTEN", "0.0.0.0").strip()
+    )
+    webhook_port: int = field(default_factory=_parse_port)
+    webhook_path: str = field(
+        default_factory=lambda: os.getenv("WEBHOOK_PATH", "webhook").strip().strip("/")
+    )
+    webhook_secret: str = field(
+        default_factory=lambda: os.getenv("WEBHOOK_SECRET", "").strip()
     )
     # Default AI provider settings (can be overridden/added at runtime via chat)
     ai_provider_type: str = field(
@@ -58,7 +80,7 @@ class Config:
         default_factory=lambda: int(os.getenv("MAX_AGENT_STEPS", "8"))
     )
     max_history_turns: int = field(
-        default_factory=lambda: int(os.getenv("MAX_HISTORY_TURNS", "10"))
+        default_factory=lambda: int(os.getenv("MAX_HISTORY_TURNS", "6"))
     )
     command_timeout: int = field(
         default_factory=lambda: int(os.getenv("COMMAND_TIMEOUT", "60"))
