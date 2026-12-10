@@ -465,26 +465,25 @@ class UnifiedLLMClient:
                 label = "User" if m["role"] == "user" else "Assistant"
                 convo_lines.append(f"{label}: {content_str}")
 
-        ctx_lines = [
-            line for line in system_prompt.splitlines()
-            if line.startswith(("Chat:", "Current Chat:", "Current Time:", "Wake Words:", "Response Rules:", "Active Automations:", "Facts:", "Saved APIs", "Learned Lessons"))
-        ]
-        ctx_block = ("\n".join(ctx_lines) + "\n") if ctx_lines else ""
-
+        static_prefix = (
+            "<identity>You are Daz, an autonomous Telegram AI agent.</identity>\n"
+            "<rules>\n"
+            "- Reply naturally in 1-2 short, clear sentences.\n"
+            "- For greetings, reply casually in 1 short sentence. Never list capabilities unless asked.\n"
+            "- Never output raw JSON in a final text reply.\n"
+            "- Never claim an action succeeded unless an Action result confirms it.\n"
+            "</rules>\n"
+        )
+        tool_block = ""
+        if tool_schemas:
+            tool_block = (
+                'If an action is required, respond with ONLY one JSON object: {"tool_call":{"name":"<action_name>","arguments":{...}}}\n'
+                f"Available actions: {tool_guide}\n"
+            )
         compact_prompt = (
-            "Help the user with their request below. Your assistant name in this chat is Daz.\n"
-            "Style: reply naturally in 1-2 short, clear sentences directly relevant to the message. If the user just greets you or calls your name, respond casually and naturally in 1 short sentence. Never list capabilities or example commands unless asked. Never output raw JSON in a final text reply.\n"
-            f"Context:\n{ctx_block}"
-            "If an action is required, respond with ONLY one JSON object: "
-            '{"tool_call":{"name":"<action_name>","arguments":{...}}}\n'
-            "Action notes:\n"
-            "- Bot profile: telegram_api(setMyName/setMyDescription/setMyProfilePhoto). Current chat/group: telegram_api(setChatDescription/setChatTitle/setChatPhoto/pinChatMessage) with the exact chat_id from Context.\n"
-            "- Do NOT call telegram_api(sendMessage) just to reply—your text reply is already sent.\n"
-            "- Response/access rules (MUST call tool, never just say Got it): set_response_rule(scope='chat'|'global'|'user'|'list'|'reset', mode='owner_only'|'everyone'|'muted', chat_id=..., groups_disabled=true|false, private_disabled=true|false, always_reply=true|false, only_this_chat=true|false). For trigger names use manage_wake_words(action='add'|'remove'|'set'|'list', words=[...]).\n"
-            "- External APIs: save with save_api(name, use_case, base_url, http_method, params_template, response_hint), call with call_api(name, params), fetch image URLs with fetch_image(url).\n"
-            "- Only call understand_image when asked to describe/analyze/read an image.\n"
-            "- Never claim an action succeeded unless an Action result above confirms it.\n"
-            f"Available actions: {tool_guide}\n\n"
+            f"{static_prefix}"
+            f"{system_prompt}\n"
+            f"{tool_block}\n"
             "Conversation:\n"
             + "\n".join(convo_lines)
         )
@@ -554,14 +553,16 @@ class UnifiedLLMClient:
                 g_role = "model" if role == "assistant" else "user"
                 contents.append(types.Content(role=g_role, parts=[types.Part.from_text(text=str(msg["content"]))]))
 
+        gem_cfg_kwargs: dict[str, Any] = {
+            "system_instruction": system_prompt,
+            "temperature": 0.3,
+        }
+        if declarations:
+            gem_cfg_kwargs["tools"] = [types.Tool(function_declarations=declarations)]
         resp = client.models.generate_content(
             model=model,
             contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                tools=[types.Tool(function_declarations=declarations)],
-                temperature=0.3,
-            ),
+            config=types.GenerateContentConfig(**gem_cfg_kwargs),
         )
         candidate = resp.candidates[0] if resp.candidates else None
         if not candidate or not candidate.content:
@@ -639,9 +640,10 @@ class UnifiedLLMClient:
         payload: dict[str, Any] = {
             "model": provider.get("model") or "gpt-4o-mini",
             "messages": oai_messages,
-            "tools": oai_tools,
             "temperature": 0.3,
         }
+        if oai_tools:
+            payload["tools"] = oai_tools
 
         resp = _http_post_retry(chat_url, headers=headers, json=payload, timeout=45)
 
