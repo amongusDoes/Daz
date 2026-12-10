@@ -1,11 +1,10 @@
 import json
-import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
 from config import Config
-from llm_client import UnifiedLLMClient, is_query_get_url
+from llm_client import UnifiedLLMClient
 from memory import MemoryStore
 from tools import AgentToolbox, get_environment_profile, is_dangerous_command
 
@@ -248,25 +247,6 @@ class DazAgent:
             "4. Keep replies concise and grounded in real tool outputs."
         )
 
-    def _try_fast_telegram_action(self, user_message: str) -> tuple[str, dict[str, Any]] | None:
-        text = user_message.strip()
-        if not text or " and " in text.lower() or "," in text:
-            return None
-        patterns = [
-            (r"^(?:please\s+)?(?:set|change|update)\s+(?:your|ur|bot)?\s*name\s+(?:to|as)\s+[\"\']?(.+?)[\"\']?\.?$", "setMyName", "name"),
-            (r"^(?:please\s+)?(?:set|change|update)\s+(?:your|ur|bot)?\s*short\s+description\s+(?:to|as)\s+[\"\']?(.+?)[\"\']?\.?$", "setMyShortDescription", "short_description"),
-            (r"^(?:please\s+)?(?:set|change|update)\s+(?:your|ur|bot)?\s*(?:description|bio)\s+(?:to|as)\s+[\"\']?(.+?)[\"\']?\.?$", "setMyDescription", "description"),
-        ]
-        for pat, method, key in patterns:
-            m = re.match(pat, text, re.IGNORECASE)
-            if m:
-                val = m.group(1).strip().strip("\"'")
-                if val:
-                    return method, {key: val}
-        if re.match(r"^(?:what\s+is\s+(?:your|ur)\s+name|check\s+(?:your|ur)\s+name|getme)\??$", text, re.IGNORECASE):
-            return "getMe", {}
-        return None
-
     def run_turn(self, chat_id: int, user_message: str, chat_type: str = "private") -> AgentResponse:
         self.toolbox.reset_turn_state()
         self.last_trace = []
@@ -278,24 +258,6 @@ class DazAgent:
             for m in history
         ]
         messages.append({"role": "user", "content": user_message})
-
-        fast = self._try_fast_telegram_action(user_message)
-        if fast:
-            method, params = fast
-            result = self.toolbox.telegram_api(method=method, params=params)
-            self.last_trace.append({"tool": "telegram_api", "args": {"method": method, "params": params}, "result": result})
-            if method == "getMe" and isinstance(result, dict) and result.get("ok") is True:
-                bot_info = result.get("telegram_response", {}).get("result", {})
-                reply = f"Telegram getMe: name=\"{bot_info.get('first_name', '')}\" (@{bot_info.get('username', '')})."
-            else:
-                reply = self._format_telegram_result(method, result)
-            self.last_trace.append({"final_text": reply[:500]})
-            self.memory.add_message(chat_id, "assistant", reply)
-            return AgentResponse(
-                text=reply,
-                attachments=list(self.toolbox.pending_files),
-                restart_requested=self.toolbox.restart_requested,
-            )
 
         return self._execute_loop(chat_id=chat_id, messages=messages, chat_type=chat_type)
 
