@@ -57,7 +57,7 @@ class MemoryStore:
                 try:
                     with conn:
                         with conn.cursor() as cur:
-                            cur.execute(q, params)
+                            cur.execute(q, params or None)
                             if fetch == "one":
                                 row = cur.fetchone()
                                 return dict(row) if row else None
@@ -503,7 +503,7 @@ class MemoryStore:
         self.forget("_private_disabled")
         self.forget("_groups_disabled")
         self.forget("_always_reply_all_groups")
-        self._exec("DELETE FROM facts WHERE key LIKE '_always_reply_chat_%'")
+        self._exec("DELETE FROM facts WHERE key LIKE ?", ("_always_reply_chat_%",))
 
     def should_require_wake_word(self, chat_id: int) -> bool:
         all_row = self._exec("SELECT value FROM facts WHERE key = '_always_reply_all_groups'", fetch="one")
@@ -563,7 +563,7 @@ class MemoryStore:
         priv_off = self._exec("SELECT value FROM facts WHERE key = '_private_disabled'", fetch="one")
         grp_off = self._exec("SELECT value FROM facts WHERE key = '_groups_disabled'", fetch="one")
         all_reply = self._exec("SELECT value FROM facts WHERE key = '_always_reply_all_groups'", fetch="one")
-        ar_rows = self._exec("SELECT key FROM facts WHERE key LIKE '_always_reply_chat_%' AND value = '1'", fetch="all")
+        ar_rows = self._exec("SELECT key FROM facts WHERE key LIKE ? AND value = '1'", ("_always_reply_chat_%",), fetch="all")
         ar_chats = [int(r["key"].replace("_always_reply_chat_", "")) for r in ar_rows if r["key"].replace("_always_reply_chat_", "").lstrip("-").isdigit()]
         return {
             "only_chat_id": int(only_chat["value"]) if only_chat and str(only_chat["value"]).lstrip("-").isdigit() else None,
