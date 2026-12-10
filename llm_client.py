@@ -357,6 +357,8 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
         "web_fetch", "send_file_to_chat", "remember_fact", "recall_facts",
         "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers",
         "switch_ai_provider", "remove_ai_provider",
+        "manage_wake_words", "set_response_rule", "create_automation", "list_automations",
+        "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder",
     }
     for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", text):
         fn_name = match.group(1)
@@ -450,7 +452,7 @@ class UnifiedLLMClient:
 
         ctx_lines = [
             line for line in system_prompt.splitlines()
-            if line.startswith(("Chat:", "Current Chat:", "Facts:", "Saved APIs", "Learned Lessons"))
+            if line.startswith(("Chat:", "Current Chat:", "Current Time:", "Wake Words:", "Response Rules:", "Active Automations:", "Facts:", "Saved APIs", "Learned Lessons"))
         ]
         ctx_block = ("\n".join(ctx_lines) + "\n") if ctx_lines else ""
 

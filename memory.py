@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +22,11 @@ class MemoryStore:
         self._facts_cache: dict[str, str] | None = None
         self._learnings_cache: list[dict[str, Any]] | None = None
         self._apis_cache: list[dict[str, Any]] | None = None
+        self._wake_words_cache: list[str] | None = None
         if self.is_postgres:
             self._init_pg_pool()
         self._init_db()
+        self._seed_default_wake_words()
 
     def _init_pg_pool(self) -> None:
         from psycopg2.extras import RealDictCursor
@@ -161,6 +164,69 @@ class MemoryStore:
                 )
                 """
             )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS wake_words (
+                    word TEXT PRIMARY KEY,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS chat_access_rules (
+                    chat_id BIGINT PRIMARY KEY,
+                    mode TEXT NOT NULL DEFAULT 'owner_only',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS user_access_rules (
+                    user_id BIGINT PRIMARY KEY,
+                    username TEXT NOT NULL DEFAULT '',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    allow_private INTEGER NOT NULL DEFAULT 1,
+                    allow_group INTEGER NOT NULL DEFAULT 1,
+                    allowed_chat_id BIGINT NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS automation_rules (
+                    id SERIAL PRIMARY KEY,
+                    trigger_type TEXT NOT NULL,
+                    chat_id BIGINT NOT NULL DEFAULT 0,
+                    target_user_id BIGINT NOT NULL DEFAULT 0,
+                    target_username TEXT NOT NULL DEFAULT '',
+                    target_name TEXT NOT NULL DEFAULT '',
+                    action_type TEXT NOT NULL,
+                    params_json TEXT NOT NULL DEFAULT '{}',
+                    keyword_filter TEXT NOT NULL DEFAULT '',
+                    one_shot INTEGER NOT NULL DEFAULT 0,
+                    notify_owner INTEGER NOT NULL DEFAULT 1,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    fired_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                    id SERIAL PRIMARY KEY,
+                    target_chat_id BIGINT NOT NULL,
+                    message TEXT NOT NULL,
+                    run_at DOUBLE PRECISION NOT NULL,
+                    repeat_interval_sec INTEGER NOT NULL DEFAULT 0,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
             return
 
         conn = sqlite3.connect(self.db_path)
@@ -233,8 +299,79 @@ class MemoryStore:
                     )
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS wake_words (
+                        word TEXT PRIMARY KEY,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS chat_access_rules (
+                        chat_id INTEGER PRIMARY KEY,
+                        mode TEXT NOT NULL DEFAULT 'owner_only',
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_access_rules (
+                        user_id INTEGER PRIMARY KEY,
+                        username TEXT NOT NULL DEFAULT '',
+                        display_name TEXT NOT NULL DEFAULT '',
+                        allow_private INTEGER NOT NULL DEFAULT 1,
+                        allow_group INTEGER NOT NULL DEFAULT 1,
+                        allowed_chat_id INTEGER NOT NULL DEFAULT 0,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS automation_rules (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        trigger_type TEXT NOT NULL,
+                        chat_id INTEGER NOT NULL DEFAULT 0,
+                        target_user_id INTEGER NOT NULL DEFAULT 0,
+                        target_username TEXT NOT NULL DEFAULT '',
+                        target_name TEXT NOT NULL DEFAULT '',
+                        action_type TEXT NOT NULL,
+                        params_json TEXT NOT NULL DEFAULT '{}',
+                        keyword_filter TEXT NOT NULL DEFAULT '',
+                        one_shot INTEGER NOT NULL DEFAULT 0,
+                        notify_owner INTEGER NOT NULL DEFAULT 1,
+                        active INTEGER NOT NULL DEFAULT 1,
+                        fired_count INTEGER NOT NULL DEFAULT 0,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        target_chat_id INTEGER NOT NULL,
+                        message TEXT NOT NULL,
+                        run_at REAL NOT NULL,
+                        repeat_interval_sec INTEGER NOT NULL DEFAULT 0,
+                        active INTEGER NOT NULL DEFAULT 1,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
         finally:
             conn.close()
+
+    def _seed_default_wake_words(self) -> None:
+        seeded = self.recall("_wake_words_seeded")
+        if seeded:
+            return
+        for w in ("daz", "dazai"):
+            self.add_wake_word(w)
+        self.remember("_wake_words_seeded", "1")
 
     def add_message(self, chat_id: int, role: str, content: str) -> None:
         self._exec(
@@ -290,7 +427,7 @@ class MemoryStore:
             "SELECT key, value, updated_at FROM facts ORDER BY updated_at DESC",
             fetch="all",
         )
-        facts = {row["key"]: row["value"] for row in rows}
+        facts = {row["key"]: row["value"] for row in rows if not str(row["key"]).startswith("_")}
         with self._lock:
             self._facts_cache = facts
         return dict(facts)
@@ -300,6 +437,361 @@ class MemoryStore:
         with self._lock:
             self._facts_cache = None
         return count > 0
+
+    # --- Wake Words ---
+
+    def get_wake_words(self) -> list[str]:
+        with self._lock:
+            if self._wake_words_cache is not None:
+                return list(self._wake_words_cache)
+        rows = self._exec("SELECT word FROM wake_words ORDER BY word ASC", fetch="all")
+        words = [r["word"] for r in rows]
+        with self._lock:
+            self._wake_words_cache = words
+        return list(words)
+
+    def add_wake_word(self, word: str) -> None:
+        clean = word.strip().lower()
+        if not clean:
+            return
+        self._exec(
+            """
+            INSERT INTO wake_words (word) VALUES (?)
+            ON CONFLICT(word) DO NOTHING
+            """,
+            (clean,),
+        )
+        with self._lock:
+            self._wake_words_cache = None
+
+    def remove_wake_word(self, word: str) -> bool:
+        clean = word.strip().lower()
+        count = self._exec("DELETE FROM wake_words WHERE word = ?", (clean,))
+        with self._lock:
+            self._wake_words_cache = None
+        return count > 0
+
+    def set_wake_words(self, words: list[str]) -> list[str]:
+        self._exec("DELETE FROM wake_words")
+        cleaned = []
+        for w in words:
+            cw = w.strip().lower()
+            if cw and cw not in cleaned:
+                self._exec("INSERT INTO wake_words (word) VALUES (?) ON CONFLICT(word) DO NOTHING", (cw,))
+                cleaned.append(cw)
+        with self._lock:
+            self._wake_words_cache = None
+        return cleaned
+
+    # --- Response & Access Rules ---
+
+    def set_chat_rule(self, chat_id: int, mode: str) -> None:
+        self._exec(
+            """
+            INSERT INTO chat_access_rules (chat_id, mode, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                mode = excluded.mode,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(chat_id), mode.strip().lower()),
+        )
+
+    def clear_chat_rules(self) -> None:
+        self._exec("DELETE FROM chat_access_rules")
+        self.forget("_only_chat_id")
+        self.forget("_private_disabled")
+
+    def set_user_rule(
+        self,
+        user_id: int,
+        username: str = "",
+        display_name: str = "",
+        allow_private: bool = True,
+        allow_group: bool = True,
+        allowed_chat_id: int = 0,
+    ) -> None:
+        self._exec(
+            """
+            INSERT INTO user_access_rules (
+                user_id, username, display_name, allow_private, allow_group, allowed_chat_id, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET
+                username = CASE WHEN excluded.username != '' THEN excluded.username ELSE user_access_rules.username END,
+                display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE user_access_rules.display_name END,
+                allow_private = excluded.allow_private,
+                allow_group = excluded.allow_group,
+                allowed_chat_id = excluded.allowed_chat_id,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                int(user_id),
+                username.lstrip("@").strip().lower(),
+                display_name.strip(),
+                1 if allow_private else 0,
+                1 if allow_group else 0,
+                int(allowed_chat_id),
+            ),
+        )
+
+    def remove_user_rule(self, user_id: int) -> bool:
+        return self._exec("DELETE FROM user_access_rules WHERE user_id = ?", (int(user_id),)) > 0
+
+    def clear_user_rules(self) -> None:
+        self._exec("DELETE FROM user_access_rules")
+
+    def get_access_summary(self) -> dict[str, Any]:
+        chat_rules = self._exec("SELECT chat_id, mode FROM chat_access_rules ORDER BY chat_id", fetch="all")
+        user_rules = self._exec(
+            "SELECT user_id, username, display_name, allow_private, allow_group, allowed_chat_id FROM user_access_rules",
+            fetch="all",
+        )
+        only_chat = self._exec("SELECT value FROM facts WHERE key = '_only_chat_id'", fetch="one")
+        priv_off = self._exec("SELECT value FROM facts WHERE key = '_private_disabled'", fetch="one")
+        return {
+            "only_chat_id": int(only_chat["value"]) if only_chat and str(only_chat["value"]).lstrip("-").isdigit() else None,
+            "private_disabled": bool(priv_off and priv_off["value"] == "1"),
+            "chat_rules": chat_rules,
+            "user_rules": user_rules,
+        }
+
+    def evaluate_access(
+        self,
+        user_id: int,
+        chat_id: int,
+        chat_type: str,
+        owner_ids: set[int],
+    ) -> tuple[bool, bool]:
+        """Return (allowed_to_respond, is_owner). Respects global/chat/user rules."""
+        is_own = user_id in owner_ids
+        is_private = chat_type == "private"
+
+        only_row = self._exec("SELECT value FROM facts WHERE key = '_only_chat_id'", fetch="one")
+        if only_row and str(only_row["value"]).lstrip("-").isdigit():
+            only_id = int(only_row["value"])
+            if only_id != 0 and chat_id != only_id:
+                return False, is_own
+
+        if is_private:
+            priv_row = self._exec("SELECT value FROM facts WHERE key = '_private_disabled'", fetch="one")
+            if priv_row and priv_row["value"] == "1":
+                return False, is_own
+
+        chat_rule = self._exec("SELECT mode FROM chat_access_rules WHERE chat_id = ?", (int(chat_id),), fetch="one")
+        chat_mode = chat_rule["mode"] if chat_rule else None
+        if chat_mode is None:
+            global_rule = self._exec("SELECT mode FROM chat_access_rules WHERE chat_id = 0", fetch="one")
+            chat_mode = global_rule["mode"] if global_rule else "owner_only"
+
+        if chat_mode == "muted":
+            return False, is_own
+
+        if is_own:
+            return True, True
+
+        user_rule = self._exec(
+            "SELECT allow_private, allow_group, allowed_chat_id FROM user_access_rules WHERE user_id = ?",
+            (int(user_id),),
+            fetch="one",
+        )
+        if user_rule:
+            if is_private:
+                return bool(user_rule["allow_private"]), False
+            if not user_rule["allow_group"]:
+                return False, False
+            allowed_cid = int(user_rule["allowed_chat_id"] or 0)
+            if allowed_cid != 0 and allowed_cid != chat_id:
+                return False, False
+            return True, False
+
+        if chat_mode == "everyone":
+            return True, False
+
+        return False, False
+
+    # --- Automation Rules ---
+
+    def add_automation_rule(
+        self,
+        trigger_type: str,
+        action_type: str,
+        chat_id: int = 0,
+        target_user_id: int = 0,
+        target_username: str = "",
+        target_name: str = "",
+        params: dict[str, Any] | None = None,
+        keyword_filter: str = "",
+        one_shot: bool = False,
+        notify_owner: bool = True,
+    ) -> int:
+        if self.is_postgres:
+            row = self._exec(
+                """
+                INSERT INTO automation_rules (
+                    trigger_type, chat_id, target_user_id, target_username, target_name,
+                    action_type, params_json, keyword_filter, one_shot, notify_owner, active
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                RETURNING id
+                """,
+                (
+                    trigger_type.strip().lower(),
+                    int(chat_id),
+                    int(target_user_id),
+                    target_username.lstrip("@").strip().lower(),
+                    target_name.strip(),
+                    action_type.strip().lower(),
+                    json.dumps(params or {}, ensure_ascii=False),
+                    keyword_filter.strip(),
+                    1 if one_shot else 0,
+                    1 if notify_owner else 0,
+                ),
+                fetch="one",
+            )
+            return int(row["id"]) if row else 0
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO automation_rules (
+                        trigger_type, chat_id, target_user_id, target_username, target_name,
+                        action_type, params_json, keyword_filter, one_shot, notify_owner, active
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    (
+                        trigger_type.strip().lower(),
+                        int(chat_id),
+                        int(target_user_id),
+                        target_username.lstrip("@").strip().lower(),
+                        target_name.strip(),
+                        action_type.strip().lower(),
+                        json.dumps(params or {}, ensure_ascii=False),
+                        keyword_filter.strip(),
+                        1 if one_shot else 0,
+                        1 if notify_owner else 0,
+                    ),
+                )
+                return int(cur.lastrowid or 0)
+        finally:
+            conn.close()
+
+    def list_automation_rules(self, active_only: bool = True) -> list[dict[str, Any]]:
+        where = "WHERE active = 1" if active_only else ""
+        return self._exec(
+            f"SELECT id, trigger_type, chat_id, target_user_id, target_username, target_name, action_type, params_json, keyword_filter, one_shot, notify_owner, active, fired_count FROM automation_rules {where} ORDER BY id DESC LIMIT 50",
+            fetch="all",
+        )
+
+    def get_matching_automations(
+        self,
+        trigger_type: str,
+        chat_id: int,
+        user_id: int = 0,
+        username: str = "",
+    ) -> list[dict[str, Any]]:
+        rows = self._exec(
+            """
+            SELECT id, trigger_type, chat_id, target_user_id, target_username, target_name,
+                   action_type, params_json, keyword_filter, one_shot, notify_owner
+            FROM automation_rules
+            WHERE active = 1 AND trigger_type = ? AND (chat_id = 0 OR chat_id = ?)
+            """,
+            (trigger_type.strip().lower(), int(chat_id)),
+            fetch="all",
+        )
+        clean_uname = username.lstrip("@").strip().lower()
+        matched: list[dict[str, Any]] = []
+        for r in rows:
+            t_uid = int(r["target_user_id"] or 0)
+            t_uname = str(r["target_username"] or "").strip().lower()
+            if t_uid == 0 and not t_uname:
+                matched.append(r)
+            elif t_uid != 0 and t_uid == int(user_id):
+                matched.append(r)
+            elif t_uname and clean_uname and t_uname == clean_uname:
+                matched.append(r)
+        return matched
+
+    def mark_automation_fired(self, rule_id: int, deactivate: bool = False) -> None:
+        if deactivate:
+            self._exec(
+                "UPDATE automation_rules SET fired_count = fired_count + 1, active = 0 WHERE id = ?",
+                (int(rule_id),),
+            )
+        else:
+            self._exec(
+                "UPDATE automation_rules SET fired_count = fired_count + 1 WHERE id = ?",
+                (int(rule_id),),
+            )
+
+    def delete_automation_rule(self, rule_id: int) -> bool:
+        return self._exec("DELETE FROM automation_rules WHERE id = ?", (int(rule_id),)) > 0
+
+    # --- Scheduled Tasks / Reminders ---
+
+    def add_scheduled_task(
+        self,
+        target_chat_id: int,
+        message: str,
+        run_at: float,
+        repeat_interval_sec: int = 0,
+    ) -> int:
+        if self.is_postgres:
+            row = self._exec(
+                """
+                INSERT INTO scheduled_tasks (target_chat_id, message, run_at, repeat_interval_sec, active)
+                VALUES (?, ?, ?, ?, 1)
+                RETURNING id
+                """,
+                (int(target_chat_id), message.strip(), float(run_at), int(repeat_interval_sec)),
+                fetch="one",
+            )
+            return int(row["id"]) if row else 0
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO scheduled_tasks (target_chat_id, message, run_at, repeat_interval_sec, active)
+                    VALUES (?, ?, ?, ?, 1)
+                    """,
+                    (int(target_chat_id), message.strip(), float(run_at), int(repeat_interval_sec)),
+                )
+                return int(cur.lastrowid or 0)
+        finally:
+            conn.close()
+
+    def list_scheduled_tasks(self, active_only: bool = True) -> list[dict[str, Any]]:
+        where = "WHERE active = 1" if active_only else ""
+        return self._exec(
+            f"SELECT id, target_chat_id, message, run_at, repeat_interval_sec, active FROM scheduled_tasks {where} ORDER BY run_at ASC LIMIT 50",
+            fetch="all",
+        )
+
+    def get_due_tasks(self, now_ts: float | None = None) -> list[dict[str, Any]]:
+        ts = now_ts if now_ts is not None else time.time()
+        return self._exec(
+            "SELECT id, target_chat_id, message, run_at, repeat_interval_sec FROM scheduled_tasks WHERE active = 1 AND run_at <= ?",
+            (float(ts),),
+            fetch="all",
+        )
+
+    def mark_task_done(self, task_id: int, next_run_at: float | None = None) -> None:
+        if next_run_at is not None:
+            self._exec(
+                "UPDATE scheduled_tasks SET run_at = ? WHERE id = ?",
+                (float(next_run_at), int(task_id)),
+            )
+        else:
+            self._exec("UPDATE scheduled_tasks SET active = 0 WHERE id = ?", (int(task_id),))
+
+    def delete_scheduled_task(self, task_id: int) -> bool:
+        return self._exec("DELETE FROM scheduled_tasks WHERE id = ?", (int(task_id),)) > 0
 
     # --- Gradual Learning Store ---
 

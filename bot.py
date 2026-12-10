@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
+    ChatJoinRequestHandler,
+    ChatMemberHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -32,7 +35,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v20 (Mirage output + warmup + AI formatting)"
+BOT_VERSION = "v21 (Dynamic wake words, access rules, automations & reminders)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -373,7 +376,12 @@ async def cmd_restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     _perform_restart()
 
 
-def _should_respond_in_group(update: Update, bot_username: str, bot_id: int) -> tuple[bool, str]:
+def _should_respond_in_group(
+    update: Update,
+    bot_username: str,
+    bot_id: int,
+    wake_words: list[str] | None = None,
+) -> tuple[bool, str]:
     msg = update.effective_message
     if not msg:
         return False, ""
@@ -383,7 +391,7 @@ def _should_respond_in_group(update: Update, bot_username: str, bot_id: int) -> 
     mention = f"@{bot_username}" if bot_username else ""
 
     if mention and mention.lower() in text.lower():
-        cleaned = text.replace(mention, "").replace(mention.lower(), "").strip()
+        cleaned = re.sub(re.escape(mention), "", text, flags=re.IGNORECASE).strip()
         return True, cleaned or text
 
     if msg.reply_to_message and msg.reply_to_message.from_user:
@@ -393,7 +401,53 @@ def _should_respond_in_group(update: Update, bot_username: str, bot_id: int) -> 
     if text.startswith("/ask "):
         return True, text[5:].strip()
 
+    for word in (wake_words or ["daz", "dazai"]):
+        w = word.strip()
+        if w and re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", text):
+            return True, text
+
     return False, ""
+
+
+async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
+    for oid in sorted(owner_ids):
+        try:
+            await bot.send_message(chat_id=oid, text=message)
+        except Exception as exc:
+            logger.warning("Failed to notify owner %s: %s", oid, exc)
+
+
+async def _process_message_automations(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    memory: MemoryStore,
+    config: Config,
+) -> None:
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or not user or chat.type == ChatType.PRIVATE:
+        return
+    msg_text = (msg.text or msg.caption or "").strip()
+    rules = memory.get_matching_automations("message", chat.id, user.id, user.username or "")
+    if not rules:
+        return
+    sender_label = user.full_name or user.first_name or str(user.id)
+    if user.username:
+        sender_label += f" (@{user.username})"
+    chat_label = chat.title or str(chat.id)
+    for rule in rules:
+        kw = str(rule.get("keyword_filter") or "").strip()
+        if kw and kw.lower() not in msg_text.lower():
+            continue
+        memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+        if rule.get("notify_owner", 1):
+            preview = msg_text or "[media/non-text message]"
+            await _notify_owners(
+                context.bot,
+                config.owner_ids,
+                f"🔔 Update from {chat_label}\n{sender_label} (id={user.id}) texted:\n{preview}",
+            )
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -410,19 +464,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     prompt = (msg.text or msg.caption or "").strip()
 
     if not is_private:
+        await _process_message_automations(update, context, memory, config)
+        wake_words = memory.get_wake_words()
         should_reply, cleaned = _should_respond_in_group(
             update,
             context.bot.username or "",
             context.bot.id,
+            wake_words=wake_words,
         )
         if not should_reply:
             return
         prompt = cleaned
 
+    allowed, is_own = memory.evaluate_access(user.id, chat.id, chat.type, config.owner_ids)
+    if not allowed:
+        if is_private and not is_own:
+            await msg.reply_text("⛔ Sorry, I only obey my owner.")
+        return
+
     replied = msg.reply_to_message
     has_direct_media = bool(msg.document or msg.photo or msg.sticker)
     has_replied_media = bool(replied and (replied.document or replied.photo or replied.sticker))
-    if (has_direct_media or has_replied_media) and not is_owner(user.id, config):
+    if (has_direct_media or has_replied_media) and not is_own:
         await msg.reply_text("⛔ Unauthorized: only my owner can send tasks or files.")
         return
 
@@ -445,9 +508,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not prompt:
         return
 
-    if not is_owner(user.id, config):
-        await msg.reply_text("⛔ Sorry, I only obey my owner.")
-        return
+    if replied and replied.from_user and replied.from_user.id != context.bot.id:
+        ru = replied.from_user
+        ru_name = ru.full_name or ru.first_name or "User"
+        ru_tag = f"@{ru.username}" if ru.username else "no-username"
+        saved_notes.append(f"[Replying to user: {ru_name} ({ru_tag}, id={ru.id})]")
 
     if memory.get_active_provider() is None:
         extracted = _extract_provider_from_text(prompt)
@@ -489,6 +554,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "sender_id": user.id,
         "sender_name": user.full_name or user.first_name or "Owner",
         "sender_username": user.username or "",
+        "is_owner": is_own,
     }
     asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
 
@@ -522,9 +588,99 @@ async def handle_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE
     await send_agent_response(update, context, result)
 
 
+async def handle_chat_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    req = update.chat_join_request
+    if not req:
+        return
+    config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
+    u = req.from_user
+    rules = memory.get_matching_automations("join_request", req.chat.id, u.id, u.username or "")
+    for rule in rules:
+        if rule.get("action_type") == "approve_join_request":
+            try:
+                await context.bot.approve_chat_join_request(chat_id=req.chat.id, user_id=u.id)
+                memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+                if rule.get("notify_owner", 1):
+                    who = f"{u.full_name or u.first_name} (@{u.username})" if u.username else f"{u.full_name or u.first_name} (id={u.id})"
+                    await _notify_owners(
+                        context.bot,
+                        config.owner_ids,
+                        f"✅ Approved join request from {who} in {req.chat.title or req.chat.id}.",
+                    )
+            except Exception as exc:
+                logger.warning("Failed to approve join request in %s: %s", req.chat.id, exc)
+                if rule.get("notify_owner", 1):
+                    await _notify_owners(
+                        context.bot,
+                        config.owner_ids,
+                        f"⚠️ Failed to approve join request for {u.id} in {req.chat.title or req.chat.id}: {exc}",
+                    )
+            break
+
+
+async def handle_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cm = update.chat_member
+    if not cm:
+        return
+    old_status = cm.old_chat_member.status
+    new_status = cm.new_chat_member.status
+    if not (old_status in {"left", "kicked", "restricted"} and new_status == "member"):
+        return
+    config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
+    u = cm.new_chat_member.user
+    rules = memory.get_matching_automations("member_join", cm.chat.id, u.id, u.username or "")
+    for rule in rules:
+        if rule.get("action_type") == "promote_admin":
+            try:
+                params = json.loads(rule.get("params_json") or "{}")
+                rights = params.get("rights") or {"can_manage_chat": True}
+                await context.bot.promote_chat_member(chat_id=cm.chat.id, user_id=u.id, **rights)
+                memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+                if rule.get("notify_owner", 1):
+                    who = f"{u.full_name or u.first_name} (@{u.username})" if u.username else f"{u.full_name or u.first_name} (id={u.id})"
+                    await _notify_owners(
+                        context.bot,
+                        config.owner_ids,
+                        f"👑 Promoted {who} to admin in {cm.chat.title or cm.chat.id}.",
+                    )
+            except Exception as exc:
+                logger.warning("Failed to promote %s in %s: %s", u.id, cm.chat.id, exc)
+                if rule.get("notify_owner", 1):
+                    await _notify_owners(
+                        context.bot,
+                        config.owner_ids,
+                        f"⚠️ Failed to promote {u.id} in {cm.chat.title or cm.chat.id}: {exc}",
+                    )
+
+
+async def _reminder_worker(application: Application) -> None:
+    memory: MemoryStore = application.bot_data["memory"]
+    while True:
+        try:
+            now_ts = time.time()
+            due = memory.get_due_tasks(now_ts)
+            for task in due:
+                try:
+                    await application.bot.send_message(
+                        chat_id=int(task["target_chat_id"]),
+                        text=f"⏰ {task['message']}",
+                    )
+                except Exception as send_exc:
+                    logger.warning("Reminder %s send failed: %s", task["id"], send_exc)
+                repeat = int(task.get("repeat_interval_sec") or 0)
+                next_run = (now_ts + repeat) if repeat > 0 else None
+                memory.mark_task_done(int(task["id"]), next_run_at=next_run)
+        except Exception as exc:
+            logger.warning("Reminder worker error: %s", exc)
+        await asyncio.sleep(2)
+
+
 async def _post_init(application: Application) -> None:
     await application.bot.delete_webhook(drop_pending_updates=True)
-    logger.info("Cleared any existing Telegram webhook.")
+    asyncio.create_task(_reminder_worker(application))
+    logger.info("Cleared any existing Telegram webhook and started reminder worker.")
 
 
 def main() -> None:
@@ -558,6 +714,8 @@ def main() -> None:
     app.add_handler(CommandHandler("addapi", cmd_addapi))
     app.add_handler(CommandHandler("restart", cmd_restart))
     app.add_handler(CommandHandler("ask", handle_message))
+    app.add_handler(ChatJoinRequestHandler(handle_chat_join_request))
+    app.add_handler(ChatMemberHandler(handle_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(handle_confirmation, pattern=r"^(approve|deny):"))
     app.add_handler(
         MessageHandler(

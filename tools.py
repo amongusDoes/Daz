@@ -893,3 +893,228 @@ class AgentToolbox:
     def remove_ai_provider(self, name: str) -> dict[str, Any]:
         ok = self.memory.delete_provider(name)
         return {"status": "deleted" if ok else "not_found", "name": name}
+
+    # --- Dynamic Wake Words, Response Rules, Automations & Reminders ---
+
+    def manage_wake_words(self, action: str = "list", words: list[str] | str | None = None) -> dict[str, Any]:
+        """List, add, remove, or replace group trigger wake words (case-insensitive)."""
+        act = action.strip().lower()
+        word_list: list[str] = []
+        if isinstance(words, str):
+            word_list = [w.strip() for w in re.split(r"[,;\s]+", words) if w.strip()]
+        elif isinstance(words, list):
+            word_list = [str(w).strip() for w in words if str(w).strip()]
+
+        if act == "add":
+            for w in word_list:
+                self.memory.add_wake_word(w)
+            return {"status": "added", "added": word_list, "wake_words": self.memory.get_wake_words()}
+        if act == "remove":
+            removed = [w for w in word_list if self.memory.remove_wake_word(w)]
+            return {"status": "removed", "removed": removed, "wake_words": self.memory.get_wake_words()}
+        if act == "set":
+            updated = self.memory.set_wake_words(word_list)
+            return {"status": "updated", "wake_words": updated}
+        return {"wake_words": self.memory.get_wake_words()}
+
+    def set_response_rule(
+        self,
+        scope: str,
+        mode: str = "",
+        chat_id: int = 0,
+        user_id: int = 0,
+        username: str = "",
+        display_name: str = "",
+        allow_private: bool | None = None,
+        allow_group: bool | None = None,
+        only_this_chat: bool = False,
+        private_disabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Configure who Daz responds to and where (per-chat, per-user, global, or exclusive)."""
+        sc = scope.strip().lower()
+        if sc == "list":
+            return self.memory.get_access_summary()
+        if sc == "reset":
+            self.memory.clear_chat_rules()
+            self.memory.clear_user_rules()
+            return {"status": "reset", "summary": self.memory.get_access_summary()}
+
+        if private_disabled is True:
+            self.memory.remember("_private_disabled", "1")
+        elif private_disabled is False:
+            self.memory.forget("_private_disabled")
+
+        if only_this_chat and chat_id:
+            self.memory.remember("_only_chat_id", str(int(chat_id)))
+        elif sc == "global" and not only_this_chat:
+            self.memory.forget("_only_chat_id")
+
+        if sc == "user":
+            if not user_id and not username:
+                return {"error": "Need user_id or username (reply to the person's message or provide their ID)."}
+            if not user_id:
+                return {"error": "Need numeric user_id for user rule (reply to the user's message so I can read their ID, or provide user_id)."}
+            ap = True if allow_private is None else bool(allow_private)
+            ag = True if allow_group is None else bool(allow_group)
+            cid = int(chat_id) if (ag and chat_id) else 0
+            self.memory.set_user_rule(
+                user_id=int(user_id),
+                username=username,
+                display_name=display_name,
+                allow_private=ap,
+                allow_group=ag,
+                allowed_chat_id=cid,
+            )
+            return {
+                "status": "saved_user_rule",
+                "user_id": int(user_id),
+                "username": username,
+                "allow_private": ap,
+                "allow_group": ag,
+                "allowed_chat_id": cid,
+            }
+
+        if sc in {"chat", "global"}:
+            clean_mode = mode.strip().lower() or "owner_only"
+            if clean_mode not in {"owner_only", "everyone", "muted"}:
+                return {"error": f"Invalid mode '{mode}'. Use 'owner_only', 'everyone', or 'muted'."}
+            target_cid = 0 if sc == "global" else int(chat_id)
+            if sc == "chat" and target_cid == 0 and not only_this_chat:
+                return {"error": "chat_id is required for scope='chat'."}
+            if target_cid != 0 or sc == "global":
+                self.memory.set_chat_rule(target_cid, clean_mode)
+            if sc == "global" and clean_mode == "owner_only":
+                self.memory.clear_user_rules()
+            return {
+                "status": "saved_chat_rule",
+                "scope": sc,
+                "chat_id": target_cid,
+                "mode": clean_mode,
+                "only_this_chat": bool(only_this_chat),
+                "summary": self.memory.get_access_summary(),
+            }
+
+        return {"error": f"Unknown scope '{scope}'. Use 'chat', 'user', 'global', 'list', or 'reset'."}
+
+    def create_automation(
+        self,
+        trigger_type: str,
+        action_type: str,
+        chat_id: int = 0,
+        target_user_id: int = 0,
+        target_username: str = "",
+        target_name: str = "",
+        keyword_filter: str = "",
+        one_shot: bool = False,
+        notify_owner: bool = True,
+        admin_rights: dict[str, bool] | None = None,
+        full_admin: bool = False,
+    ) -> dict[str, Any]:
+        """Create an autonomous event-driven rule (join_request, message, member_join)."""
+        t_type = trigger_type.strip().lower()
+        a_type = action_type.strip().lower()
+        if t_type not in {"join_request", "message", "member_join"}:
+            return {"error": "trigger_type must be 'join_request', 'message', or 'member_join'."}
+        if a_type not in {"approve_join_request", "notify_owner", "promote_admin"}:
+            return {"error": "action_type must be 'approve_join_request', 'notify_owner', or 'promote_admin'."}
+
+        params: dict[str, Any] = {}
+        if a_type == "promote_admin":
+            if full_admin or not admin_rights:
+                params["rights"] = {
+                    "can_manage_chat": True,
+                    "can_delete_messages": True,
+                    "can_manage_video_chats": True,
+                    "can_restrict_members": True,
+                    "can_promote_members": True,
+                    "can_change_info": True,
+                    "can_invite_users": True,
+                    "can_pin_messages": True,
+                    "can_manage_topics": True,
+                }
+            else:
+                params["rights"] = {str(k): bool(v) for k, v in admin_rights.items()}
+
+        rule_id = self.memory.add_automation_rule(
+            trigger_type=t_type,
+            action_type=a_type,
+            chat_id=int(chat_id),
+            target_user_id=int(target_user_id),
+            target_username=target_username,
+            target_name=target_name,
+            params=params,
+            keyword_filter=keyword_filter,
+            one_shot=one_shot,
+            notify_owner=notify_owner,
+        )
+        return {
+            "status": "automation_created",
+            "rule_id": rule_id,
+            "trigger_type": t_type,
+            "action_type": a_type,
+            "chat_id": int(chat_id),
+            "target_user_id": int(target_user_id),
+            "target_username": target_username,
+            "keyword_filter": keyword_filter,
+            "one_shot": one_shot,
+        }
+
+    def list_automations(self) -> dict[str, Any]:
+        return {"automations": self.memory.list_automation_rules(active_only=True)}
+
+    def delete_automation(self, rule_id: int) -> dict[str, Any]:
+        ok = self.memory.delete_automation_rule(int(rule_id))
+        return {"status": "deleted" if ok else "not_found", "rule_id": int(rule_id)}
+
+    def schedule_reminder(
+        self,
+        message: str,
+        delay_seconds: int = 0,
+        run_at_iso: str = "",
+        target_chat_id: int = 0,
+        repeat_seconds: int = 0,
+    ) -> dict[str, Any]:
+        """Schedule a one-off or recurring reminder/message at a specific ISO time or after a delay."""
+        from datetime import datetime, timezone
+
+        now = time.time()
+        run_ts = 0.0
+        if delay_seconds and int(delay_seconds) > 0:
+            run_ts = now + int(delay_seconds)
+        elif run_at_iso.strip():
+            raw_iso = run_at_iso.strip().replace("Z", "+00:00")
+            dt = datetime.fromisoformat(raw_iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            run_ts = dt.timestamp()
+        else:
+            return {"error": "Provide either delay_seconds (>0) or run_at_iso (ISO-8601 timestamp)."}
+
+        if target_chat_id == 0:
+            owner_list = sorted(self.config.owner_ids)
+            if not owner_list:
+                return {"error": "No target_chat_id or OWNER_IDS configured."}
+            target_chat_id = owner_list[0]
+
+        task_id = self.memory.add_scheduled_task(
+            target_chat_id=int(target_chat_id),
+            message=message,
+            run_at=run_ts,
+            repeat_interval_sec=max(0, int(repeat_seconds)),
+        )
+        run_utc = datetime.fromtimestamp(run_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        return {
+            "status": "scheduled",
+            "task_id": task_id,
+            "target_chat_id": int(target_chat_id),
+            "run_at_utc": run_utc,
+            "in_seconds": max(0, round(run_ts - now)),
+            "repeat_seconds": max(0, int(repeat_seconds)),
+        }
+
+    def list_reminders(self) -> dict[str, Any]:
+        return {"reminders": self.memory.list_scheduled_tasks(active_only=True)}
+
+    def cancel_reminder(self, task_id: int) -> dict[str, Any]:
+        ok = self.memory.delete_scheduled_task(int(task_id))
+        return {"status": "cancelled" if ok else "not_found", "task_id": int(task_id)}

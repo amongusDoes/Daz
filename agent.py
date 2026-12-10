@@ -1,5 +1,7 @@
 import json
+import time
 import uuid
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Any
 
@@ -264,6 +266,106 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "required": ["name"],
         },
     },
+    {
+        "name": "manage_wake_words",
+        "description": "List, add, remove, or replace group trigger wake words/names (case-insensitive, e.g. daz, dazai, spidyy, spidy).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "'list', 'add', 'remove', or 'set'"},
+                "words": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Wake words/names to add, remove, or set",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "set_response_rule",
+        "description": "Control where and to whom Daz responds: per-chat ('owner_only', 'everyone', 'muted'), per-user (allow_private, allow_group, chat_id), global, list, or reset.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "description": "'chat', 'user', 'global', 'list', or 'reset'"},
+                "mode": {"type": "string", "description": "For chat/global: 'owner_only', 'everyone', or 'muted'"},
+                "chat_id": {"type": "integer", "description": "Target chat/group ID (0 for global)"},
+                "user_id": {"type": "integer", "description": "Target user ID (for scope='user')"},
+                "username": {"type": "string", "description": "Optional target username"},
+                "display_name": {"type": "string", "description": "Optional target display name"},
+                "allow_private": {"type": "boolean", "description": "Allow this user in private chat"},
+                "allow_group": {"type": "boolean", "description": "Allow this user in group chat"},
+                "only_this_chat": {"type": "boolean", "description": "If true, respond ONLY in chat_id and ignore other chats"},
+                "private_disabled": {"type": "boolean", "description": "If true, disable private chat responses; if false, re-enable"},
+            },
+            "required": ["scope"],
+        },
+    },
+    {
+        "name": "create_automation",
+        "description": "Create an autonomous event-driven rule: auto-accept join requests, notify owner when someone texts in a group, or auto-promote someone to admin on join.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "trigger_type": {"type": "string", "description": "'join_request', 'message', or 'member_join'"},
+                "action_type": {"type": "string", "description": "'approve_join_request', 'notify_owner', or 'promote_admin'"},
+                "chat_id": {"type": "integer", "description": "Target group chat_id (0 for any)"},
+                "target_user_id": {"type": "integer", "description": "Specific user ID (0 for anyone)"},
+                "target_username": {"type": "string", "description": "Optional target username without @"},
+                "target_name": {"type": "string", "description": "Optional target display name"},
+                "keyword_filter": {"type": "string", "description": "Optional text/keyword filter for 'message' trigger"},
+                "one_shot": {"type": "boolean", "description": "True if rule should fire only once then deactivate"},
+                "notify_owner": {"type": "boolean", "description": "Whether to DM the owner when the rule fires (default true)"},
+                "full_admin": {"type": "boolean", "description": "For promote_admin: grant all admin rights"},
+                "admin_rights": {"type": "object", "description": "For promote_admin: specific Telegram ChatAdministratorRights booleans"},
+            },
+            "required": ["trigger_type", "action_type"],
+        },
+    },
+    {
+        "name": "list_automations",
+        "description": "List all active event-driven automation rules.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "delete_automation",
+        "description": "Delete an automation rule by rule_id.",
+        "parameters": {
+            "type": "object",
+            "properties": {"rule_id": {"type": "integer", "description": "Automation rule ID"}},
+            "required": ["rule_id"],
+        },
+    },
+    {
+        "name": "schedule_reminder",
+        "description": "Schedule a message or reminder to be sent after delay_seconds or at an ISO-8601 timestamp (run_at_iso).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "message": {"type": "string", "description": "Reminder or message text to send"},
+                "delay_seconds": {"type": "integer", "description": "Delay in seconds (e.g. 60 for 1 min, 3600 for 1 hr)"},
+                "run_at_iso": {"type": "string", "description": "ISO-8601 timestamp (e.g. '2026-12-10T18:30:00+00:00')"},
+                "target_chat_id": {"type": "integer", "description": "Target chat ID (defaults to owner DM if 0)"},
+                "repeat_seconds": {"type": "integer", "description": "Optional repeat interval in seconds (0 = one-time)"},
+            },
+            "required": ["message"],
+        },
+    },
+    {
+        "name": "list_reminders",
+        "description": "List all active scheduled reminders/messages.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "cancel_reminder",
+        "description": "Cancel a scheduled reminder by task_id.",
+        "parameters": {
+            "type": "object",
+            "properties": {"task_id": {"type": "integer", "description": "Scheduled task ID"}},
+            "required": ["task_id"],
+        },
+    },
 ]
 
 
@@ -305,6 +407,14 @@ class DazAgent:
             "list_ai_providers": self.toolbox.list_ai_providers,
             "switch_ai_provider": self.toolbox.switch_ai_provider,
             "remove_ai_provider": self.toolbox.remove_ai_provider,
+            "manage_wake_words": self.toolbox.manage_wake_words,
+            "set_response_rule": self.toolbox.set_response_rule,
+            "create_automation": self.toolbox.create_automation,
+            "list_automations": self.toolbox.list_automations,
+            "delete_automation": self.toolbox.delete_automation,
+            "schedule_reminder": self.toolbox.schedule_reminder,
+            "list_reminders": self.toolbox.list_reminders,
+            "cancel_reminder": self.toolbox.cancel_reminder,
         }
 
     def _seed_default_provider(self) -> None:
@@ -343,6 +453,10 @@ class DazAgent:
         active_provider: dict[str, Any],
     ) -> str:
         env = self._env_profile
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        wake_words = self.memory.get_wake_words()
+        access_summary = self.memory.get_access_summary()
+        automations = self.memory.list_automation_rules(active_only=True)
         facts = self.memory.recall()
         learnings = self.memory.get_learnings(limit=15)
         saved_apis = self.memory.list_custom_apis(limit=15)
@@ -367,11 +481,20 @@ class DazAgent:
         sender_username = chat_ctx.get("sender_username") or ""
         sender_id = chat_ctx.get("sender_id")
         sender_tag = f"@{sender_username}" if sender_username else f"id={sender_id}"
+        is_owner = bool(chat_ctx.get("is_owner", True))
+        auto_line = (
+            f"Active Automations: {json.dumps(automations[:10], ensure_ascii=False)}\n"
+            if automations else ""
+        )
 
         return (
-            "You are Daz, an autonomous Telegram AI agent for your authorized owner.\n"
+            "You are Daz, an autonomous Telegram AI agent.\n"
+            f"Current Time: {now_utc} (epoch={int(time.time())})\n"
             f"Current Chat: id={chat_id}, type={chat_type}, title={json.dumps(chat_title, ensure_ascii=False)} | "
-            f"Sender: {sender_name} ({sender_tag}, id={sender_id})\n"
+            f"Sender: {sender_name} ({sender_tag}, id={sender_id}, is_owner={is_owner})\n"
+            f"Wake Words: {', '.join(wake_words)}\n"
+            f"Response Rules: {json.dumps(access_summary, ensure_ascii=False)}\n"
+            f"{auto_line}"
             f"AI: {active_provider.get('name')} ({active_provider.get('model')}) | "
             f"Host: {env.get('os')} Python {env.get('python_version')} | Workspace: {env.get('workspace_dir')}\n"
             f"{facts_line}"
@@ -380,9 +503,11 @@ class DazAgent:
             "Rules:\n"
             "1. NEVER hallucinate or claim you saved, searched, found, sent, or updated anything unless a tool call actually ran and succeeded.\n"
             f"2. Telegram Bot API: call `telegram_api(method=..., params=...)`. For bot profile actions use `setMyName`/`setMyDescription`/`setMyProfilePhoto`. For actions in THIS chat/group (e.g. `setChatDescription`, `setChatTitle`, `setChatPhoto`, `pinChatMessage`), ALWAYS use `chat_id={chat_id}`. Do NOT call `sendMessage` just to reply to the user—your normal text response is already sent.\n"
-            "3. External APIs: when the owner gives you any API URL or asks to save an API for a use case, call `save_api(name, use_case, base_url, http_method, params_template, response_hint)`. Later, when a matching request comes in, call `call_api(name, params)`.\n"
-            "4. Images: ONLY call `understand_image(path=...)` when the user asks to describe, analyze, inspect, or read text in an image. NEVER call `understand_image` when the user asks to use/set/send/save an image. To inspect a group's current photo, call `getChat` -> `getFile(file_id=...)` (it auto-downloads to `local_path`) -> `understand_image(path=local_path)`.\n"
-            "5. Output style: reply in clean, natural text. NEVER dump raw JSON or tool payloads unless the user explicitly asks for raw text/JSON."
+            "3. Wake Words & Response Scope: use `manage_wake_words` to add/remove/list trigger names. Use `set_response_rule` to control who/where you respond (chat, user, global, only_this_chat, private_disabled). If the owner says 'this person' without replying to someone or providing a user ID, ask them to reply to that person's message or send their user ID.\n"
+            "4. Automations & Reminders: use `create_automation` for event rules (join_request -> approve_join_request, message -> notify_owner, member_join -> promote_admin). Ask for user ID/reply if 'this person' isn't identified. Use `schedule_reminder` for timed or delayed messages/reminders.\n"
+            "5. External APIs: when the owner gives you any API URL or asks to save an API for a use case, call `save_api(...)`. Later, call `call_api(name, params)`.\n"
+            "6. Images: ONLY call `understand_image(path=...)` when the user asks to describe, analyze, inspect, or read text in an image. NEVER call `understand_image` when the user asks to use/set/send/save an image.\n"
+            "7. Output style: reply in clean, natural text. NEVER dump raw JSON or tool payloads unless the user explicitly asks for raw text/JSON."
         )
 
     def run_turn(
@@ -528,6 +653,7 @@ class DazAgent:
                 "switch ", "search", "use ", "try ", "fix ", "make ", "edit ",
                 "save ", "remember ", "find ", "show ", "analyze ", "describe ",
                 "read ", "call ", "download ", "list ", "remove ",
+                "respond", "accept", "remind", "notify", "promote", "admin", "watch", "schedule", "wake", "mute", "allow",
             )
         )
         is_correction_turn = any(
@@ -634,9 +760,20 @@ class DazAgent:
                         pending_confirmation={"token": token, "command": call.arguments.get("command", "")},
                     )
 
+                admin_only_tools = {
+                    "run_shell", "run_python", "write_file", "add_ai_provider",
+                    "switch_ai_provider", "remove_ai_provider", "save_api", "delete_api",
+                    "manage_wake_words", "set_response_rule", "create_automation",
+                    "delete_automation", "schedule_reminder", "cancel_reminder", "telegram_api",
+                }
                 fn = self._tool_map.get(call.name)
                 tg_method: str | None = None
-                if fn:
+                if not chat_ctx.get("is_owner", True) and (
+                    call.name in admin_only_tools
+                    or call.name.startswith(("setMy", "setChat", "pin", "unpin", "ban", "unban", "delete", "promote"))
+                ):
+                    result = {"error": "Only the bot owner can run administrative or system tools."}
+                elif fn:
                     try:
                         result: Any = fn(**call.arguments)
                     except Exception as exc:
