@@ -32,7 +32,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v16 (persistent DB + learning + reply vision)"
+BOT_VERSION = "v17 (fast pooled DB + thread-safe + fixed Mirage)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -156,18 +156,18 @@ async def _download_media_from_message(msg: Message, workspace_dir: Path, label:
         tg_file = await largest.get_file()
         dest = workspace_dir / f"photo_{largest.file_unique_id}.jpg"
         await tg_file.download_to_drive(custom_path=dest)
-        return dest, f"[{label} image saved to workspace: {dest.name} (path: {dest})]"
+        return dest, f"[{label} image file: {dest.name} (path: {dest})]"
     if msg.document:
         tg_file = await msg.document.get_file()
         dest = workspace_dir / (msg.document.file_name or f"upload_{msg.document.file_unique_id}")
         await tg_file.download_to_drive(custom_path=dest)
-        return dest, f"[{label} file saved to workspace: {dest.name} (path: {dest})]"
+        return dest, f"[{label} file: {dest.name} (path: {dest})]"
     if msg.sticker:
         tg_file = await msg.sticker.get_file()
         ext = ".tgs" if msg.sticker.is_animated else (".webm" if msg.sticker.is_video else ".webp")
         dest = workspace_dir / f"sticker_{msg.sticker.file_unique_id}{ext}"
         await tg_file.download_to_drive(custom_path=dest)
-        return dest, f"[{label} sticker saved to workspace: {dest.name} (path: {dest})]"
+        return dest, f"[{label} sticker file: {dest.name} (path: {dest})]"
     return None
 
 

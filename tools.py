@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -21,11 +22,30 @@ from config import Config
 from llm_client import probe_endpoint
 from memory import MemoryStore
 
-_HTTP = requests.Session()
-_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=16)
-_HTTP.mount("https://", _ADAPTER)
-_HTTP.mount("http://", _ADAPTER)
+_THREAD_LOCAL = threading.local()
 logger = logging.getLogger("Daz.tools")
+
+
+def _get_http() -> requests.Session:
+    sess = getattr(_THREAD_LOCAL, "http", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        _THREAD_LOCAL.http = sess
+    return sess
+
+
+def _reset_http() -> None:
+    sess = getattr(_THREAD_LOCAL, "http", None)
+    if sess is not None:
+        try:
+            sess.close()
+        except Exception:
+            pass
+        _THREAD_LOCAL.http = None
+
 
 DANGEROUS_PATTERNS = [
     r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive)\b",
@@ -84,15 +104,31 @@ class AgentToolbox:
     def __init__(self, config: Config, memory: MemoryStore) -> None:
         self.config = config
         self.memory = memory
-        self.pending_files: list[dict[str, str]] = []
-        self.restart_requested: bool = False
+        self._turn_state = threading.local()
         self._tg_api_html_cache: str | None = None
         self._tg_api_methods_cache: list[str] | None = None
         self._mirage: Any = None
+        self._mirage_lock = threading.Lock()
+
+    @property
+    def pending_files(self) -> list[dict[str, str]]:
+        files = getattr(self._turn_state, "pending_files", None)
+        if files is None:
+            files = []
+            self._turn_state.pending_files = files
+        return files
+
+    @property
+    def restart_requested(self) -> bool:
+        return bool(getattr(self._turn_state, "restart_requested", False))
+
+    @restart_requested.setter
+    def restart_requested(self, value: bool) -> None:
+        self._turn_state.restart_requested = value
 
     def reset_turn_state(self) -> None:
-        self.pending_files.clear()
-        self.restart_requested = False
+        self._turn_state.pending_files = []
+        self._turn_state.restart_requested = False
 
     def _resolve_path(self, raw_path: str) -> Path:
         p = Path(raw_path).expanduser()
@@ -111,9 +147,24 @@ class AgentToolbox:
             return ws_candidate
         return None
 
+    def _ensure_jpg_if_needed(self, fpath: Path) -> Path:
+        """Convert non-JPG image to JPG for Telegram APIs like setMyProfilePhoto that require .jpg."""
+        if fpath.suffix.lower() in {".jpg", ".jpeg"}:
+            return fpath
+        try:
+            from PIL import Image
+
+            out_path = fpath.with_suffix(".jpg")
+            with Image.open(fpath) as img:
+                img.convert("RGB").save(out_path, format="JPEG", quality=92)
+            return out_path
+        except Exception:
+            return fpath
+
     def _prepare_telegram_multipart(
         self,
         params: dict[str, Any],
+        require_jpg_images: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any], list[Any]]:
         """Detect local file paths anywhere in params and convert to Telegram multipart upload."""
         opened_handles: list[Any] = []
@@ -125,6 +176,8 @@ class AgentToolbox:
             if isinstance(val, str):
                 fpath = self._find_existing_file(val)
                 if fpath is not None:
+                    if require_jpg_images:
+                        fpath = self._ensure_jpg_if_needed(fpath)
                     fh = fpath.open("rb")
                     opened_handles.append(fh)
                     if top_key is not None:
@@ -160,7 +213,11 @@ class AgentToolbox:
     def _fetch_tg_api_docs(self) -> tuple[str, list[str]]:
         if self._tg_api_html_cache is not None and self._tg_api_methods_cache is not None:
             return self._tg_api_html_cache, self._tg_api_methods_cache
-        resp = _HTTP.get("https://core.telegram.org/bots/api", timeout=15, headers={"User-Agent": "DazAIAgent/1.0"})
+        resp = _get_http().get(
+            "https://core.telegram.org/bots/api",
+            timeout=6,
+            headers={"User-Agent": "DazAIAgent/1.0"},
+        )
         resp.raise_for_status()
         html = resp.text
         soup = BeautifulSoup(html, "html.parser")
@@ -208,6 +265,42 @@ class AgentToolbox:
                     break
         return {}
 
+    def _tg_post_with_retry(
+        self,
+        url: str,
+        raw_params: dict[str, Any],
+        require_jpg_images: bool = False,
+    ) -> dict[str, Any]:
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            opened_handles: list[Any] = []
+            try:
+                data, files, opened_handles = self._prepare_telegram_multipart(
+                    raw_params,
+                    require_jpg_images=require_jpg_images,
+                )
+                sess = _get_http()
+                if files:
+                    resp = sess.post(url, data=data, files=files, timeout=30).json()
+                else:
+                    resp = sess.post(url, json=raw_params, timeout=20).json()
+                return resp
+            except requests.ConnectionError as exc:
+                last_exc = exc
+                _reset_http()
+                if attempt == 0:
+                    continue
+                raise
+            finally:
+                for fh in opened_handles:
+                    try:
+                        fh.close()
+                    except Exception:
+                        pass
+        if last_exc:
+            raise last_exc
+        raise RuntimeError("Telegram request failed")
+
     def telegram_api(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Call ANY Telegram Bot API method (JSON or multipart file upload), verify resp['ok'] == True."""
         clean_method = method.strip().lstrip("/")
@@ -215,23 +308,14 @@ class AgentToolbox:
             return {"ok": False, "description": "Telegram API method name is required."}
         url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/{clean_method}"
         raw_params = params or {}
-        opened_handles: list[Any] = []
+        require_jpg = clean_method.lower() == "setmyprofilephoto"
+
         try:
-            data, files, opened_handles = self._prepare_telegram_multipart(raw_params)
-            if files:
-                resp = _HTTP.post(url, data=data, files=files, timeout=30).json()
-            else:
-                resp = _HTTP.post(url, json=raw_params, timeout=20).json()
+            resp = self._tg_post_with_retry(url, raw_params, require_jpg_images=require_jpg)
             logger.info("Telegram API %s response: %s", clean_method, json.dumps(resp, ensure_ascii=False))
         except Exception as exc:
             logger.exception("Telegram API %s request error", clean_method)
             return {"ok": False, "description": str(exc)}
-        finally:
-            for fh in opened_handles:
-                try:
-                    fh.close()
-                except Exception:
-                    pass
 
         if not isinstance(resp, dict) or resp.get("ok") is not True:
             err = dict(resp) if isinstance(resp, dict) else {"ok": False, "description": str(resp)}
@@ -245,7 +329,7 @@ class AgentToolbox:
         if clean_method.lower() == "setmyname":
             me_url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/getMe"
             try:
-                me_resp = _HTTP.post(me_url, timeout=20).json()
+                me_resp = self._tg_post_with_retry(me_url, {})
                 logger.info("Telegram API getMe (verify setMyName) response: %s", json.dumps(me_resp, ensure_ascii=False))
                 out["getMe_response"] = me_resp
                 if isinstance(me_resp, dict) and me_resp.get("ok") is True:
@@ -258,7 +342,7 @@ class AgentToolbox:
     def fetch_image(self, url: str, filename: str = "") -> dict[str, Any]:
         """Download an image from any URL in any format and save it to the workspace."""
         try:
-            resp = _HTTP.get(url, timeout=25, headers={"User-Agent": "DazAIAgent/1.0"}, stream=True)
+            resp = _get_http().get(url, timeout=20, headers={"User-Agent": "DazAIAgent/1.0"}, stream=True)
             resp.raise_for_status()
             content = resp.content
             content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
@@ -317,22 +401,42 @@ class AgentToolbox:
         except Exception as exc:
             return {"error": f"cactus-compute is not available: {exc}"}
 
+        img_input: Any = str(target)
         try:
-            if self._mirage is None:
-                self._mirage = cactus.Mirage()
-            if schema:
-                result = self._mirage.extract(str(target), schema)
-            else:
+            from PIL import Image
+
+            with Image.open(target) as pil_img:
+                img_input = pil_img.convert("RGB")
+        except Exception:
+            pass
+
+        with self._mirage_lock:
+            try:
+                if self._mirage is None:
+                    self._mirage = cactus.Mirage()
+
+                valid_schema = (
+                    isinstance(schema, dict)
+                    and bool(schema)
+                    and all(isinstance(v, dict) for v in schema.values())
+                )
+                if valid_schema:
+                    try:
+                        result = self._mirage.extract(img_input, schema)
+                        return {"status": "ok", "path": str(target), "mirage": result}
+                    except Exception as extract_exc:
+                        logger.warning("Mirage extract failed (%s), falling back to describe()", extract_exc)
+
                 kwargs: dict[str, Any] = {}
                 if sections:
                     kwargs["sections"] = sections
                 if language and language != "en":
                     kwargs["language"] = language
-                result = self._mirage.describe(str(target), **kwargs)
-            return {"status": "ok", "path": str(target), "mirage": result}
-        except Exception as exc:
-            logger.exception("Mirage image understanding error")
-            return {"error": f"Mirage failed on {target.name}: {exc}"}
+                result = self._mirage.describe(img_input, **kwargs)
+                return {"status": "ok", "path": str(target), "mirage": result}
+            except Exception as exc:
+                logger.exception("Mirage image understanding error")
+                return {"error": f"Mirage failed on {target.name}: {exc}"}
 
     def run_shell(self, command: str, timeout: int | None = None) -> dict[str, Any]:
         effective_timeout = min(timeout or self.config.command_timeout, 300)
@@ -425,7 +529,7 @@ class AgentToolbox:
 
     def web_fetch(self, url: str, max_chars: int = 10000) -> dict[str, Any]:
         try:
-            resp = _HTTP.get(url, timeout=15, headers={"User-Agent": "DazAIAgent/1.0"})
+            resp = _get_http().get(url, timeout=12, headers={"User-Agent": "DazAIAgent/1.0"})
             resp.raise_for_status()
             if "html" in resp.headers.get("content-type", "").lower():
                 soup = BeautifulSoup(resp.text, "html.parser")

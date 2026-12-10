@@ -1,6 +1,7 @@
 import ast
 import json
 import re
+import threading
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -9,10 +10,52 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 import requests
 from requests.adapters import HTTPAdapter
 
-_HTTP = requests.Session()
-_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=16)
-_HTTP.mount('https://', _ADAPTER)
-_HTTP.mount('http://', _ADAPTER)
+_THREAD_LOCAL = threading.local()
+
+
+def _get_http() -> requests.Session:
+    sess = getattr(_THREAD_LOCAL, "http", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        _THREAD_LOCAL.http = sess
+    return sess
+
+
+def _reset_http() -> None:
+    sess = getattr(_THREAD_LOCAL, "http", None)
+    if sess is not None:
+        try:
+            sess.close()
+        except Exception:
+            pass
+        _THREAD_LOCAL.http = None
+
+
+def _http_post_retry(url: str, **kwargs: Any) -> requests.Response:
+    for attempt in range(2):
+        try:
+            return _get_http().post(url, **kwargs)
+        except requests.ConnectionError:
+            _reset_http()
+            if attempt == 0:
+                continue
+            raise
+    raise RuntimeError("HTTP POST failed")
+
+
+def _http_get_retry(url: str, **kwargs: Any) -> requests.Response:
+    for attempt in range(2):
+        try:
+            return _get_http().get(url, **kwargs)
+        except requests.ConnectionError:
+            _reset_http()
+            if attempt == 0:
+                continue
+            raise
+    raise RuntimeError("HTTP GET failed")
 
 
 @dataclass
@@ -66,16 +109,16 @@ def _send_custom_prompt_request(
     base_url: str,
     prompt_text: str,
     headers: dict[str, str],
-    timeout: int = 60,
+    timeout: int = 45,
 ) -> requests.Response:
     """Send prompt via POST JSON first (avoids GET URL truncation), falling back to POST form or GET."""
     clean_url, payload = build_query_get_request(base_url, prompt_text)
-    resp = _HTTP.post(clean_url, json=payload, headers=headers, timeout=timeout)
+    resp = _http_post_retry(clean_url, json=payload, headers=headers, timeout=timeout)
     if resp.status_code in (400, 404, 405, 415, 422):
-        resp_form = _HTTP.post(clean_url, data=payload, headers=headers, timeout=timeout)
+        resp_form = _http_post_retry(clean_url, data=payload, headers=headers, timeout=timeout)
         if resp_form.ok:
             return resp_form
-        return _HTTP.get(clean_url, params=payload, headers=headers, timeout=timeout)
+        return _http_get_retry(clean_url, params=payload, headers=headers, timeout=timeout)
     return resp
 
 
@@ -173,7 +216,7 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
     discovered_models: list[str] = []
     models_url = normalize_models_url(base_url)
     try:
-        m_resp = _HTTP.get(models_url, headers=headers, timeout=10)
+        m_resp = _http_get_retry(models_url, headers=headers, timeout=10)
         if m_resp.ok:
             data = m_resp.json()
             if isinstance(data, dict) and isinstance(data.get("data"), list):
@@ -191,7 +234,7 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
         "max_tokens": 10,
     }
     try:
-        resp = _HTTP.post(chat_url, headers=headers, json=payload, timeout=20)
+        resp = _http_post_retry(chat_url, headers=headers, json=payload, timeout=20)
         resp.raise_for_status()
         extracted = extract_text_from_response(resp)
         if not extracted:
@@ -308,9 +351,10 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
             schema_map[t["name"]] = list(t.get("parameters", {}).get("properties", {}).keys())
 
     known_names = set(schema_map.keys()) | {
-        "inspect_environment", "telegram_api", "run_shell", "run_python",
-        "read_file", "write_file", "list_directory", "web_fetch", "send_file_to_chat",
-        "remember_fact", "recall_facts", "add_ai_provider", "list_ai_providers",
+        "inspect_environment", "telegram_api", "fetch_image", "understand_image",
+        "run_shell", "run_python", "read_file", "write_file", "list_directory",
+        "web_fetch", "send_file_to_chat", "remember_fact", "recall_facts",
+        "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers",
         "switch_ai_provider", "remove_ai_provider",
     }
     for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", text):
@@ -402,7 +446,10 @@ class UnifiedLLMClient:
         compact_prompt = (
             "You are Daz, a Telegram AI agent. Execute the user's request directly using your tools.\n"
             "To run a tool, reply ONLY with JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
-            "For Telegram bot actions, call telegram_api with official Bot API method names (e.g. setMyName, setMyDescription, getMe). Never fake tool outputs.\n"
+            "Rules:\n"
+            "- For Telegram actions (setMyName, setMyDescription, setMyProfilePhoto, sendPhoto, etc.), call telegram_api(method, params). Local workspace filenames in params auto-upload!\n"
+            "- Example pfp: {\"tool_call\":{\"name\":\"telegram_api\",\"arguments\":{\"method\":\"setMyProfilePhoto\",\"params\":{\"photo\":{\"type\":\"static\",\"photo\":\"file.jpg\"}}}}}\n"
+            "- NEVER call understand_image unless the user asks to describe/analyze/read an image. If they ask to use/set/send an image, use it directly! Use fetch_image(url) to download direct image URLs.\n"
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
         )
@@ -411,7 +458,7 @@ class UnifiedLLMClient:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        resp = _send_custom_prompt_request(provider["base_url"], compact_prompt, headers=headers, timeout=60)
+        resp = _send_custom_prompt_request(provider["base_url"], compact_prompt, headers=headers, timeout=45)
         resp.raise_for_status()
         text = extract_text_from_response(resp)
         tc = _parse_prompt_tool_call(text, tool_schemas)
@@ -561,7 +608,7 @@ class UnifiedLLMClient:
             "temperature": 0.3,
         }
 
-        resp = _HTTP.post(chat_url, headers=headers, json=payload, timeout=60)
+        resp = _http_post_retry(chat_url, headers=headers, json=payload, timeout=45)
 
         if resp.status_code in (400, 422) and "tool" in resp.text.lower():
             return self._call_prompt_tool_fallback(chat_url, headers, payload["model"], oai_messages, tool_schemas)
@@ -629,11 +676,11 @@ class UnifiedLLMClient:
             else:
                 clean_msgs.append({"role": m["role"], "content": m["content"] or ""})
 
-        resp = _HTTP.post(
+        resp = _http_post_retry(
             chat_url,
             headers=headers,
             json={"model": model, "messages": clean_msgs, "temperature": 0.3},
-            timeout=60,
+            timeout=45,
         )
         resp.raise_for_status()
         text = extract_text_from_response(resp)

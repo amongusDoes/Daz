@@ -1,10 +1,11 @@
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
 
 class MemoryStore:
-    """Persistent store (PostgreSQL via DATABASE_URL, or SQLite fallback) for chat history, facts, learnings, and AI providers."""
+    """Thread-safe persistent store (pooled PostgreSQL via DATABASE_URL, or SQLite fallback) with read-through cache."""
 
     def __init__(self, db_path: Path, database_url: str = "") -> None:
         self.db_path = db_path
@@ -12,45 +13,82 @@ class MemoryStore:
         if self.database_url.startswith("postgres://"):
             self.database_url = "postgresql://" + self.database_url[len("postgres://"):]
         self.is_postgres = self.database_url.startswith("postgresql://")
+        self._pg_pool: Any = None
+        self._lock = threading.Lock()
+        self._active_provider_cache: dict[str, Any] | None = None
+        self._active_provider_cached = False
+        self._facts_cache: dict[str, str] | None = None
+        self._learnings_cache: list[dict[str, Any]] | None = None
+        if self.is_postgres:
+            self._init_pg_pool()
         self._init_db()
 
-    def _connect(self) -> Any:
-        if self.is_postgres:
-            import psycopg2
-            import psycopg2.extras
+    def _init_pg_pool(self) -> None:
+        from psycopg2.extras import RealDictCursor
+        from psycopg2.pool import ThreadedConnectionPool
 
-            conn = psycopg2.connect(self.database_url, cursor_factory=psycopg2.extras.RealDictCursor)
-            return conn
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+        self._pg_pool = ThreadedConnectionPool(
+            minconn=1,
+            maxconn=6,
+            dsn=self.database_url,
+            cursor_factory=RealDictCursor,
+            connect_timeout=10,
+            keepalives=1,
+            keepalives_idle=30,
+            keepalives_interval=10,
+            keepalives_count=5,
+        )
 
     def _ph(self, sql: str) -> str:
         return sql.replace("?", "%s") if self.is_postgres else sql
 
     def _exec(self, sql: str, params: tuple[Any, ...] = (), fetch: str = "none") -> Any:
         q = self._ph(sql)
-        conn = self._connect()
+        if self.is_postgres:
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                conn = self._pg_pool.getconn()
+                broken = False
+                try:
+                    with conn:
+                        with conn.cursor() as cur:
+                            cur.execute(q, params)
+                            if fetch == "one":
+                                row = cur.fetchone()
+                                return dict(row) if row else None
+                            if fetch == "all":
+                                return [dict(r) for r in cur.fetchall()]
+                            return cur.rowcount
+                except Exception as exc:
+                    broken = True
+                    last_exc = exc
+                    if attempt == 0:
+                        try:
+                            self._pg_pool.putconn(conn, close=True)
+                        except Exception:
+                            pass
+                        continue
+                    raise
+                finally:
+                    if not broken:
+                        try:
+                            self._pg_pool.putconn(conn)
+                        except Exception:
+                            pass
+            if last_exc:
+                raise last_exc
+
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
         try:
-            if self.is_postgres:
-                with conn:
-                    with conn.cursor() as cur:
-                        cur.execute(q, params)
-                        if fetch == "one":
-                            row = cur.fetchone()
-                            return dict(row) if row else None
-                        if fetch == "all":
-                            return [dict(r) for r in cur.fetchall()]
-                        return cur.rowcount
-            else:
-                with conn:
-                    cur = conn.execute(q, params)
-                    if fetch == "one":
-                        row = cur.fetchone()
-                        return dict(row) if row else None
-                    if fetch == "all":
-                        return [dict(r) for r in cur.fetchall()]
-                    return cur.rowcount
+            with conn:
+                cur = conn.execute(q, params)
+                if fetch == "one":
+                    row = cur.fetchone()
+                    return dict(row) if row else None
+                if fetch == "all":
+                    return [dict(r) for r in cur.fetchall()]
+                return cur.rowcount
         finally:
             conn.close()
 
@@ -108,59 +146,63 @@ class MemoryStore:
             )
             return
 
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS chat_history (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    chat_id INTEGER NOT NULL,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS chat_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        chat_id INTEGER NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
                 )
-                """
-            )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_chat_history_chat_id
-                ON chat_history (chat_id, id)
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS facts (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_chat_history_chat_id
+                    ON chat_history (chat_id, id)
+                    """
                 )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS learnings (
-                    topic TEXT PRIMARY KEY,
-                    category TEXT NOT NULL DEFAULT 'general',
-                    lesson TEXT NOT NULL,
-                    use_count INTEGER NOT NULL DEFAULT 1,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS facts (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
                 )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS ai_providers (
-                    name TEXT PRIMARY KEY,
-                    provider_type TEXT NOT NULL,
-                    base_url TEXT NOT NULL DEFAULT '',
-                    api_key TEXT NOT NULL DEFAULT '',
-                    model TEXT NOT NULL DEFAULT '',
-                    is_active INTEGER NOT NULL DEFAULT 0,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS learnings (
+                        topic TEXT PRIMARY KEY,
+                        category TEXT NOT NULL DEFAULT 'general',
+                        lesson TEXT NOT NULL,
+                        use_count INTEGER NOT NULL DEFAULT 1,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
                 )
-                """
-            )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS ai_providers (
+                        name TEXT PRIMARY KEY,
+                        provider_type TEXT NOT NULL,
+                        base_url TEXT NOT NULL DEFAULT '',
+                        api_key TEXT NOT NULL DEFAULT '',
+                        model TEXT NOT NULL DEFAULT '',
+                        is_active INTEGER NOT NULL DEFAULT 0,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+        finally:
+            conn.close()
 
     def add_message(self, chat_id: int, role: str, content: str) -> None:
         self._exec(
@@ -198,6 +240,8 @@ class MemoryStore:
             """,
             (key.strip(), value.strip()),
         )
+        with self._lock:
+            self._facts_cache = None
 
     def recall(self, key: str | None = None) -> dict[str, Any]:
         if key:
@@ -207,14 +251,22 @@ class MemoryStore:
                 fetch="one",
             )
             return row or {}
+        with self._lock:
+            if self._facts_cache is not None:
+                return dict(self._facts_cache)
         rows = self._exec(
             "SELECT key, value, updated_at FROM facts ORDER BY updated_at DESC",
             fetch="all",
         )
-        return {row["key"]: row["value"] for row in rows}
+        facts = {row["key"]: row["value"] for row in rows}
+        with self._lock:
+            self._facts_cache = facts
+        return dict(facts)
 
     def forget(self, key: str) -> bool:
         count = self._exec("DELETE FROM facts WHERE key = ?", (key.strip(),))
+        with self._lock:
+            self._facts_cache = None
         return count > 0
 
     # --- Gradual Learning Store ---
@@ -232,6 +284,8 @@ class MemoryStore:
             """,
             (topic.strip(), category.strip() or "general", lesson.strip()),
         )
+        with self._lock:
+            self._learnings_cache = None
 
     def get_learnings(self, query: str = "", limit: int = 20) -> list[dict[str, Any]]:
         if query.strip():
@@ -247,19 +301,27 @@ class MemoryStore:
                 (like, like, like, limit),
                 fetch="all",
             )
-        return self._exec(
+        with self._lock:
+            if self._learnings_cache is not None and limit <= 20:
+                return list(self._learnings_cache[:limit])
+        rows = self._exec(
             """
             SELECT topic, category, lesson, use_count
             FROM learnings
             ORDER BY use_count DESC, updated_at DESC
             LIMIT ?
             """,
-            (limit,),
+            (max(limit, 20),),
             fetch="all",
         )
+        with self._lock:
+            self._learnings_cache = rows
+        return list(rows[:limit])
 
     def forget_learning(self, topic: str) -> bool:
         count = self._exec("DELETE FROM learnings WHERE topic = ?", (topic.strip(),))
+        with self._lock:
+            self._learnings_cache = None
         return count > 0
 
     # --- Dynamic AI Provider Registry ---
@@ -297,12 +359,21 @@ class MemoryStore:
                 1 if activate else 0,
             ),
         )
+        with self._lock:
+            self._active_provider_cached = False
 
     def get_active_provider(self) -> dict[str, Any] | None:
-        return self._exec(
+        with self._lock:
+            if self._active_provider_cached:
+                return dict(self._active_provider_cache) if self._active_provider_cache else None
+        row = self._exec(
             "SELECT name, provider_type, base_url, api_key, model, is_active FROM ai_providers WHERE is_active = 1 LIMIT 1",
             fetch="one",
         )
+        with self._lock:
+            self._active_provider_cache = row
+            self._active_provider_cached = True
+        return dict(row) if row else None
 
     def list_providers(self) -> list[dict[str, Any]]:
         rows = self._exec(
@@ -324,8 +395,12 @@ class MemoryStore:
             return False
         self._exec("UPDATE ai_providers SET is_active = 0")
         self._exec("UPDATE ai_providers SET is_active = 1 WHERE name = ?", (name.strip(),))
+        with self._lock:
+            self._active_provider_cached = False
         return True
 
     def delete_provider(self, name: str) -> bool:
         count = self._exec("DELETE FROM ai_providers WHERE name = ?", (name.strip(),))
+        with self._lock:
+            self._active_provider_cached = False
         return count > 0

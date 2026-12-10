@@ -49,7 +49,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "understand_image",
-        "description": "Analyze an image in the workspace using Cactus Mirage (scene description, object detection, OCR text, spatial relations, or structured extraction). ALWAYS use this tool to inspect images — NEVER use run_python.",
+        "description": "Analyze an image in the workspace using Cactus Mirage (scene, objects, OCR text). ONLY call this when the user asks to describe, analyze, or read an image—NEVER call it when the user asks to use/set/send an image (like setting profile photo).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -59,7 +59,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "items": {"type": "string"},
                     "description": "Optional Mirage sections, e.g. ['objects', 'text']",
                 },
-                "schema": {"type": "object", "description": "Optional structured extraction schema"},
                 "language": {"type": "string", "description": "Optional output language code (default 'en')"},
             },
             "required": ["path"],
@@ -303,15 +302,14 @@ class DazAgent:
             f"{learnings_line}"
             "Rules:\n"
             "1. Execute actions with tools immediately—never claim you ran a tool or changed anything unless a tool call returned success.\n"
-            "2. For Telegram bot actions (name, bio, profile photo, commands, pinning), call `telegram_api(method=..., params=...)` (local workspace filenames/paths in params are auto-uploaded).\n"
-            "3. For images: ALWAYS use `understand_image(path=...)` (Cactus Mirage) to see/read/analyze images—NEVER use `run_python` to inspect or base64-encode image bytes. Use `fetch_image(url=...)` to download images in any format and `send_file_to_chat(path=...)` to send them.\n"
-            "4. Learn gradually: whenever the owner corrects you, teaches a preference/workflow, or you find a working fix, call `learn_lesson(topic=..., lesson=..., category=...)` so you remember it permanently.\n"
+            "2. For Telegram bot actions (name, bio, profile photo, commands, pinning), call `telegram_api(method=..., params=...)` (local workspace filenames/paths in params auto-upload, e.g. `setMyProfilePhoto` with `params={'photo': {'type': 'static', 'photo': 'file.jpg'}}`).\n"
+            "3. Images: ONLY call `understand_image(path=...)` when the user explicitly asks to describe, analyze, inspect, or read text in an image. NEVER call `understand_image` when the user asks to use/set/send/save an image (follow their instruction directly), and NEVER use `run_python` to inspect image bytes. Use `fetch_image(url=...)` to download direct image URLs in any format.\n"
+            "4. Learn gradually: whenever the owner corrects you, teaches a preference/workflow, or you find a working fix, call `learn_lesson(topic=..., lesson=..., category=...)`.\n"
             "5. Keep replies concise and grounded in real tool outputs."
         )
 
     def run_turn(self, chat_id: int, user_message: str, chat_type: str = "private") -> AgentResponse:
         self.toolbox.reset_turn_state()
-        self.last_trace = []
         history = self.memory.get_history(chat_id, limit=self.config.max_history_turns)
         self.memory.add_message(chat_id, "user", user_message)
 
@@ -373,6 +371,7 @@ class DazAgent:
     ) -> AgentResponse:
         provider = self._get_active_provider()
         system_prompt = self._build_system_prompt(chat_type, provider)
+        turn_trace: list[dict[str, Any]] = []
         nudge_count = 0
         seen_calls: set[tuple[str, str]] = set()
         prior_failed_call: tuple[str, str] | None = None
@@ -393,7 +392,7 @@ class DazAgent:
 
             if not llm_resp.tool_calls:
                 final_text = llm_resp.text or "Done."
-                last_result = self.last_trace[-1].get("result") if self.last_trace else None
+                last_result = turn_trace[-1].get("result") if turn_trace else None
                 last_failed = isinstance(last_result, dict) and (
                     last_result.get("ok") is not True and (last_result.get("ok") is False or bool(last_result.get("error")))
                 )
@@ -401,8 +400,8 @@ class DazAgent:
                     w in final_text.lower()
                     for w in ("success", "done", "updated", "has been set", "new name", "changed", "i set ", "i've set ")
                 )
-                last_succeeded = bool(self.last_trace) and not last_failed
-                no_tool_fake_claim = (not self.last_trace) and claims_success and looks_like_action
+                last_succeeded = bool(turn_trace) and not last_failed
+                no_tool_fake_claim = (not turn_trace) and claims_success and looks_like_action
                 if not last_succeeded and nudge_count < 1 and (
                     self._looks_like_fake_tool_claim(final_text) or (last_failed and claims_success) or no_tool_fake_claim
                 ):
@@ -429,7 +428,8 @@ class DazAgent:
                 elif no_tool_fake_claim:
                     final_text = "Failed: the AI model replied without executing any tool."
 
-                self.last_trace.append({"final_text": final_text[:500]})
+                turn_trace.append({"final_text": final_text[:500]})
+                self.last_trace = turn_trace
                 self.memory.add_message(chat_id, "assistant", final_text)
                 return AgentResponse(
                     text=final_text,
@@ -489,7 +489,7 @@ class DazAgent:
                 else:
                     result = {"error": f"Unknown tool: {call.name}"}
 
-                self.last_trace.append({"tool": call.name, "args": call.arguments, "result": result})
+                turn_trace.append({"tool": call.name, "args": call.arguments, "result": result})
 
                 call_failed = isinstance(result, dict) and (
                     result.get("ok") is False or bool(result.get("error"))
@@ -509,7 +509,8 @@ class DazAgent:
                 if tg_method and len(llm_resp.tool_calls) == 1 and not is_multi_request and isinstance(result, dict):
                     if result.get("ok") is True or result.get("error_code") not in (400, 404):
                         verified_text = self._format_telegram_result(tg_method, result)
-                        self.last_trace.append({"final_text": verified_text[:500]})
+                        turn_trace.append({"final_text": verified_text[:500]})
+                        self.last_trace = turn_trace
                         self.memory.add_message(chat_id, "assistant", verified_text)
                         return AgentResponse(
                             text=verified_text,
@@ -530,8 +531,9 @@ class DazAgent:
                     system_prompt = self._build_system_prompt(chat_type, provider)
 
             if duplicate_detected:
-                last_res = self.last_trace[-1].get("result") if self.last_trace else {}
+                last_res = turn_trace[-1].get("result") if turn_trace else {}
                 msg = f"Stopped repeating the same tool call. Last result: {json.dumps(last_res, ensure_ascii=False)[:400]}"
+                self.last_trace = turn_trace
                 self.memory.add_message(chat_id, "assistant", msg)
                 return AgentResponse(
                     text=msg,
@@ -540,6 +542,7 @@ class DazAgent:
                 )
 
         fallback = "Reached max workflow steps. Tell me to continue if you want me to keep going."
+        self.last_trace = turn_trace
         self.memory.add_message(chat_id, "assistant", fallback)
         return AgentResponse(
             text=fallback,
