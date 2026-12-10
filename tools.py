@@ -524,22 +524,25 @@ class AgentToolbox:
         if isinstance(params, dict):
             merged_params.update(params)
 
-        used_in_url: set[str] = set()
+        used_keys: set[str] = set()
         for k, v in list(merged_params.items()):
             placeholder = f"{{{k}}}"
             if placeholder in target_url:
                 target_url = target_url.replace(placeholder, quote(str(v), safe=""))
-                used_in_url.add(k)
+                used_keys.add(k)
         final_params: dict[str, Any] = {}
         for k, v in merged_params.items():
-            if k in used_in_url:
+            if k in used_keys:
                 continue
             if isinstance(v, str) and v.startswith("{") and v.endswith("}"):
                 ref_key = v[1:-1]
                 if params and ref_key in params:
                     final_params[k] = params[ref_key]
+                    used_keys.add(ref_key)
                     continue
             final_params[k] = v
+        for rk in used_keys:
+            final_params.pop(rk, None)
 
         method = (api.get("http_method") or "GET").upper()
         try:
