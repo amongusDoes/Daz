@@ -1,4 +1,5 @@
 import asyncio
+import html
 import json
 import logging
 import os
@@ -9,7 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatAction, ChatType
+from telegram.constants import ChatAction, ChatType, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -30,7 +32,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v14 (clean polling + Render health)"
+BOT_VERSION = "v14.1 (clean polling + rich formatting)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 
@@ -62,6 +64,62 @@ def _start_health_server(port: int) -> None:
 
 def is_owner(user_id: int | None, config: Config) -> bool:
     return user_id is not None and user_id in config.owner_ids
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    """Convert standard Markdown to safe Telegram HTML without breaking snake_case or raw symbols."""
+    placeholders: list[str] = []
+
+    def _hold(rendered: str) -> str:
+        idx = len(placeholders)
+        placeholders.append(rendered)
+        return f"\x00PH{idx}\x00"
+
+    # 1. Protect fenced code blocks ```lang\n...\n```
+    def _fenced(m: re.Match[str]) -> str:
+        code = html.escape(m.group(1).strip("\n"))
+        return _hold(f"<pre><code>{code}</code></pre>")
+
+    text = re.sub(r"```(?:[a-zA-Z0-9_+-]*)\n?([\s\S]*?)```", _fenced, text)
+
+    # 2. Protect inline code `...`
+    def _inline_code(m: re.Match[str]) -> str:
+        return _hold(f"<code>{html.escape(m.group(1))}</code>")
+
+    text = re.sub(r"`([^`\n]+)`", _inline_code, text)
+
+    # 3. Escape remaining HTML special characters
+    text = html.escape(text)
+
+    # 4. Markdown links [label](https://...)
+    text = re.sub(
+        r"\[([^\]]+)\]\((https?://[^\s)]+)\)",
+        lambda m: _hold(f'<a href="{m.group(2)}">{m.group(1)}</a>'),
+        text,
+    )
+
+    # 5. Headings (# / ## / ###) -> bold line
+    text = re.sub(r"^#{1,6}\s+(.+)$", r"<b>\1</b>", text, flags=re.MULTILINE)
+
+    # 6. Bold (**text** or __text__)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text, flags=re.DOTALL)
+    text = re.sub(r"__(.+?)__", r"<b>\1</b>", text, flags=re.DOTALL)
+
+    # 7. Strikethrough (~~text~~)
+    text = re.sub(r"~~(.+?)~~", r"<s>\1</s>", text, flags=re.DOTALL)
+
+    # 8. Italic (*text* or _text_ — avoid breaking snake_case underscores)
+    text = re.sub(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)", r"<i>\1</i>", text)
+    text = re.sub(r"(?<![A-Za-z0-9_])_(?!\s)([^_\n]+?)(?<!\s)_(?![A-Za-z0-9_])", r"<i>\1</i>", text)
+
+    # 9. Clean bullet points (- item -> • item)
+    text = re.sub(r"^(\s*)[-*]\s+", r"\1• ", text, flags=re.MULTILINE)
+
+    # 10. Restore protected code/link blocks
+    for idx, rendered in enumerate(placeholders):
+        text = text.replace(f"\x00PH{idx}\x00", rendered)
+
+    return text
 
 
 def split_message(text: str, limit: int = TELEGRAM_MAX_LEN) -> list[str]:
@@ -130,12 +188,23 @@ async def send_agent_response(
     chunks = split_message(result.text)
     for idx, chunk in enumerate(chunks):
         markup = reply_markup if idx == len(chunks) - 1 else None
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=chunk,
-            reply_to_message_id=update.effective_message.message_id if update.effective_message and idx == 0 else None,
-            reply_markup=markup,
-        )
+        reply_to = update.effective_message.message_id if update.effective_message and idx == 0 else None
+        html_chunk = markdown_to_telegram_html(chunk)
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=html_chunk,
+                parse_mode=ParseMode.HTML,
+                reply_to_message_id=reply_to,
+                reply_markup=markup,
+            )
+        except BadRequest:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=chunk,
+                reply_to_message_id=reply_to,
+                reply_markup=markup,
+            )
 
     for attachment in result.attachments:
         file_path = Path(attachment["path"])
