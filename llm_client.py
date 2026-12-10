@@ -443,13 +443,21 @@ class UnifiedLLMClient:
             else:
                 convo_lines.append(f"{m['role'].title()}: {m.get('content', '')}")
 
+        # Include live chat/sender context and learned lessons from system_prompt
+        ctx_lines = [
+            line for line in system_prompt.splitlines()
+            if line.startswith(("Chat:", "Current Chat:", "Facts:", "Learned Lessons"))
+        ]
+        ctx_block = ("\n".join(ctx_lines) + "\n") if ctx_lines else ""
+
         compact_prompt = (
             "You are Daz, a Telegram AI agent. Execute the user's request directly using your tools.\n"
+            f"{ctx_block}"
             "To run a tool, reply ONLY with JSON: {\"tool_call\":{\"name\":\"<tool>\",\"arguments\":{...}}}\n"
             "Rules:\n"
-            "- For Telegram actions (setMyName, setMyDescription, setMyProfilePhoto, sendPhoto, etc.), call telegram_api(method, params). Local workspace filenames in params auto-upload!\n"
+            "- For bot actions use setMyName/setMyDescription/setMyProfilePhoto. For current group/chat actions (e.g. setChatDescription, setChatTitle, pinChatMessage), ALWAYS pass the exact current chat_id shown above!\n"
             "- Example pfp: {\"tool_call\":{\"name\":\"telegram_api\",\"arguments\":{\"method\":\"setMyProfilePhoto\",\"params\":{\"photo\":{\"type\":\"static\",\"photo\":\"file.jpg\"}}}}}\n"
-            "- NEVER call understand_image unless the user asks to describe/analyze/read an image. If they ask to use/set/send an image, use it directly! Use fetch_image(url) to download direct image URLs.\n"
+            "- NEVER call understand_image unless the user asks to describe/analyze/read an image. Omit optional `sections` unless needed.\n"
             f"Tools: {tool_guide}\n\n"
             + "\n".join(convo_lines)
         )

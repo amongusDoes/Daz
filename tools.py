@@ -388,7 +388,7 @@ class AgentToolbox:
     def understand_image(
         self,
         path: str,
-        sections: list[str] | None = None,
+        sections: list[str] | str | None = None,
         schema: dict[str, Any] | None = None,
         language: str = "en",
     ) -> dict[str, Any]:
@@ -428,11 +428,21 @@ class AgentToolbox:
                         logger.warning("Mirage extract failed (%s), falling back to describe()", extract_exc)
 
                 kwargs: dict[str, Any] = {}
-                if sections:
-                    kwargs["sections"] = sections
+                if isinstance(sections, str):
+                    sections = [s.strip() for s in sections.split(",") if s.strip()]
+                if isinstance(sections, list) and sections:
+                    kwargs["sections"] = [str(s) for s in sections]
                 if language and language != "en":
                     kwargs["language"] = language
-                result = self._mirage.describe(img_input, **kwargs)
+
+                try:
+                    result = self._mirage.describe(img_input, **kwargs)
+                except Exception as opt_exc:
+                    if kwargs:
+                        logger.warning("Mirage describe(%s) failed (%s), retrying with default options", kwargs, opt_exc)
+                        result = self._mirage.describe(img_input)
+                    else:
+                        raise
                 return {"status": "ok", "path": str(target), "mirage": result}
             except Exception as exc:
                 logger.exception("Mirage image understanding error")

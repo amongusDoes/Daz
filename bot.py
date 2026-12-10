@@ -32,7 +32,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v17 (fast pooled DB + thread-safe + fixed Mirage)"
+BOT_VERSION = "v18 (chat context + auto-learn + Mirage fix)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -470,10 +470,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     saved_upload_note = ("\n".join(saved_notes) + "\n") if saved_notes else ""
     full_prompt = f"{saved_upload_note}{prompt}"
+    chat_ctx = {
+        "chat_id": chat.id,
+        "chat_type": chat.type,
+        "chat_title": chat.title or chat.first_name or "Direct Message",
+        "sender_id": user.id,
+        "sender_name": user.full_name or user.first_name or "Owner",
+        "sender_username": user.username or "",
+    }
     asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
 
     try:
-        result = await asyncio.to_thread(agent.run_turn, chat.id, full_prompt, chat.type)
+        result = await asyncio.to_thread(agent.run_turn, chat.id, full_prompt, chat.type, chat_ctx)
         await send_agent_response(update, context, result)
     except Exception as exc:
         logger.exception("Error handling message")
