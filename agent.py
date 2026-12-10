@@ -25,7 +25,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "telegram_api",
-        "description": "Dynamically call ANY Telegram Bot API method (e.g. setMyDescription, setMyShortDescription, setMyName, setMyCommands, getMe, pinChatMessage). Use web_fetch on https://core.telegram.org/bots/api if you need to discover a method or its parameters.",
+        "description": "Dynamically call ANY Telegram Bot API method (e.g. setMyDescription, setMyName, setMyProfilePhoto, sendPhoto, getMe, pinChatMessage). Local workspace file paths in params are automatically uploaded as multipart files. Use web_fetch on https://core.telegram.org/bots/api if you need to discover a method or its parameters.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -33,6 +33,36 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "params": {"type": "object", "description": "JSON parameters for the method"},
             },
             "required": ["method"],
+        },
+    },
+    {
+        "name": "fetch_image",
+        "description": "Fetch/download an image from any HTTP/HTTPS URL in any format (PNG, JPG, WEBP, GIF, SVG, AVIF, etc.) and save it to the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Direct image URL"},
+                "filename": {"type": "string", "description": "Optional target filename"},
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "understand_image",
+        "description": "Analyze an image in the workspace using Cactus Mirage (scene description, object detection, OCR text, spatial relations, or structured extraction).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Image path or filename in workspace"},
+                "sections": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional Mirage sections, e.g. ['objects', 'text']",
+                },
+                "schema": {"type": "object", "description": "Optional structured extraction schema"},
+                "language": {"type": "string", "description": "Optional output language code (default 'en')"},
+            },
+            "required": ["path"],
         },
     },
     {
@@ -99,7 +129,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "send_file_to_chat",
-        "description": "Send a file from the workspace to the user in Telegram.",
+        "description": "Send an image or file from the workspace to the user in Telegram.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -186,6 +216,8 @@ class DazAgent:
         self._tool_map = {
             "inspect_environment": self.toolbox.inspect_environment,
             "telegram_api": self.toolbox.telegram_api,
+            "fetch_image": self.toolbox.fetch_image,
+            "understand_image": self.toolbox.understand_image,
             "run_shell": self.toolbox.run_shell,
             "run_python": self.toolbox.run_python,
             "read_file": self.toolbox.read_file,
@@ -242,9 +274,10 @@ class DazAgent:
             f"{facts_line}"
             "Rules:\n"
             "1. Execute actions with tools immediately—never claim you ran a tool or changed anything unless a tool call returned success.\n"
-            "2. For Telegram bot actions (name, bio, description, commands, pinning), call `telegram_api(method=..., params=...)` (e.g. setMyName, setMyDescription).\n"
-            "3. For Python/data tasks, use `run_python`. For AI URLs, call `add_ai_provider`.\n"
-            "4. Keep replies concise and grounded in real tool outputs."
+            "2. For Telegram bot actions (name, bio, profile photo, commands, pinning), call `telegram_api(method=..., params=...)` (local workspace filenames/paths in params are auto-uploaded).\n"
+            "3. For images: use `fetch_image(url=...)` to download images in any format, `understand_image(path=...)` (Cactus Mirage) to see/read/analyze them, and `send_file_to_chat(path=...)` to send them.\n"
+            "4. For Python/data tasks, use `run_python`. For AI URLs, call `add_ai_provider`.\n"
+            "5. Keep replies concise and grounded in real tool outputs."
         )
 
     def run_turn(self, chat_id: int, user_message: str, chat_type: str = "private") -> AgentResponse:

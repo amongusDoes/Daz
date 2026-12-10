@@ -1,6 +1,7 @@
 import difflib
 import json
 import logging
+import mimetypes
 import os
 import platform
 import re
@@ -10,21 +11,21 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import requests
-from requests.adapters import HTTPAdapter
-
-_HTTP = requests.Session()
-_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=16)
-_HTTP.mount('https://', _ADAPTER)
-_HTTP.mount('http://', _ADAPTER)
-logger = logging.getLogger("Daz.tools")
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
 
 from config import Config
 from llm_client import probe_endpoint
 from memory import MemoryStore
+
+_HTTP = requests.Session()
+_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+_HTTP.mount("https://", _ADAPTER)
+_HTTP.mount("http://", _ADAPTER)
+logger = logging.getLogger("Daz.tools")
 
 DANGEROUS_PATTERNS = [
     r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive)\b",
@@ -77,9 +78,8 @@ def get_environment_profile(workspace_dir: Path, base_dir: Path) -> dict[str, An
     }
 
 
-
 class AgentToolbox:
-    """Tools for Daz: code execution, dynamic Telegram Bot API, AI APIs, and self-editing."""
+    """Tools for Daz: code execution, dynamic Telegram Bot API, images, Cactus Mirage, and AI APIs."""
 
     def __init__(self, config: Config, memory: MemoryStore) -> None:
         self.config = config
@@ -88,6 +88,7 @@ class AgentToolbox:
         self.restart_requested: bool = False
         self._tg_api_html_cache: str | None = None
         self._tg_api_methods_cache: list[str] | None = None
+        self._mirage: Any = None
 
     def reset_turn_state(self) -> None:
         self.pending_files.clear()
@@ -98,6 +99,60 @@ class AgentToolbox:
         if not p.is_absolute():
             p = self.config.workspace_dir / p
         return p.resolve()
+
+    def _find_existing_file(self, value: str) -> Path | None:
+        if not value or len(value) > 512 or value.startswith(("http://", "https://", "attach://")):
+            return None
+        candidate = Path(value).expanduser()
+        if candidate.is_file():
+            return candidate.resolve()
+        ws_candidate = (self.config.workspace_dir / value).resolve()
+        if ws_candidate.is_file():
+            return ws_candidate
+        return None
+
+    def _prepare_telegram_multipart(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any], list[Any]]:
+        """Detect local file paths anywhere in params and convert to Telegram multipart upload."""
+        opened_handles: list[Any] = []
+        files: dict[str, Any] = {}
+        counter = 0
+
+        def _transform(val: Any, top_key: str | None = None) -> Any:
+            nonlocal counter
+            if isinstance(val, str):
+                fpath = self._find_existing_file(val)
+                if fpath is not None:
+                    fh = fpath.open("rb")
+                    opened_handles.append(fh)
+                    if top_key is not None:
+                        files[top_key] = (fpath.name, fh)
+                        return None
+                    attach_key = f"file_{counter}"
+                    counter += 1
+                    files[attach_key] = (fpath.name, fh)
+                    return f"attach://{attach_key}"
+                return val
+            if isinstance(val, dict):
+                return {k: _transform(v) for k, v in val.items()}
+            if isinstance(val, list):
+                return [_transform(item) for item in val]
+            return val
+
+        data: dict[str, Any] = {}
+        for k, v in params.items():
+            transformed = _transform(v, top_key=k if isinstance(v, str) else None)
+            if transformed is None:
+                continue
+            if isinstance(transformed, (dict, list)):
+                data[k] = json.dumps(transformed, ensure_ascii=False)
+            elif isinstance(transformed, bool):
+                data[k] = "true" if transformed else "false"
+            else:
+                data[k] = str(transformed)
+        return data, files, opened_handles
 
     def inspect_environment(self) -> dict[str, Any]:
         return get_environment_profile(self.config.workspace_dir, self.config.base_dir)
@@ -154,17 +209,29 @@ class AgentToolbox:
         return {}
 
     def telegram_api(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Call any Telegram Bot API method, log and verify resp['ok'] == True, and verify setMyName via getMe."""
+        """Call ANY Telegram Bot API method (JSON or multipart file upload), verify resp['ok'] == True."""
         clean_method = method.strip().lstrip("/")
         if not clean_method:
             return {"ok": False, "description": "Telegram API method name is required."}
         url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/{clean_method}"
+        raw_params = params or {}
+        opened_handles: list[Any] = []
         try:
-            resp = _HTTP.post(url, json=params or {}, timeout=20).json()
+            data, files, opened_handles = self._prepare_telegram_multipart(raw_params)
+            if files:
+                resp = _HTTP.post(url, data=data, files=files, timeout=30).json()
+            else:
+                resp = _HTTP.post(url, json=raw_params, timeout=20).json()
             logger.info("Telegram API %s response: %s", clean_method, json.dumps(resp, ensure_ascii=False))
         except Exception as exc:
             logger.exception("Telegram API %s request error", clean_method)
             return {"ok": False, "description": str(exc)}
+        finally:
+            for fh in opened_handles:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
 
         if not isinstance(resp, dict) or resp.get("ok") is not True:
             err = dict(resp) if isinstance(resp, dict) else {"ok": False, "description": str(resp)}
@@ -187,6 +254,85 @@ class AgentToolbox:
                 logger.exception("Telegram API getMe verification error")
                 out["getMe_error"] = str(exc)
         return out
+
+    def fetch_image(self, url: str, filename: str = "") -> dict[str, Any]:
+        """Download an image from any URL in any format and save it to the workspace."""
+        try:
+            resp = _HTTP.get(url, timeout=25, headers={"User-Agent": "DazAIAgent/1.0"}, stream=True)
+            resp.raise_for_status()
+            content = resp.content
+            content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+
+            chosen_name = filename.strip()
+            if not chosen_name:
+                cd = resp.headers.get("content-disposition", "")
+                cd_match = re.search(r'filename="?([^";]+)"?', cd)
+                if cd_match:
+                    chosen_name = cd_match.group(1).strip()
+                else:
+                    url_path = Path(unquote(urlparse(resp.url).path))
+                    chosen_name = url_path.name or "fetched_image"
+
+            if "." not in Path(chosen_name).name:
+                ext = mimetypes.guess_extension(content_type) if content_type else None
+                if ext == ".jpe":
+                    ext = ".jpg"
+                if not ext:
+                    try:
+                        import io
+                        from PIL import Image
+                        with Image.open(io.BytesIO(content)) as img:
+                            if img.format:
+                                ext = f".{img.format.lower()}"
+                    except Exception:
+                        ext = ".png"
+                chosen_name = f"{chosen_name}{ext or '.png'}"
+
+            target = self._resolve_path(Path(chosen_name).name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+            return {
+                "status": "saved",
+                "filename": target.name,
+                "path": str(target),
+                "content_type": content_type or "unknown",
+                "bytes": len(content),
+            }
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    def understand_image(
+        self,
+        path: str,
+        sections: list[str] | None = None,
+        schema: dict[str, Any] | None = None,
+        language: str = "en",
+    ) -> dict[str, Any]:
+        """Analyze an image locally using Cactus Mirage (scene, objects, OCR text, relations, or structured extract)."""
+        target = self._resolve_path(path)
+        if not target.exists() or not target.is_file():
+            return {"error": f"Image not found: {target}"}
+        try:
+            import cactus
+        except Exception as exc:
+            return {"error": f"cactus-compute is not available: {exc}"}
+
+        try:
+            if self._mirage is None:
+                self._mirage = cactus.Mirage()
+            if schema:
+                result = self._mirage.extract(str(target), schema)
+            else:
+                kwargs: dict[str, Any] = {}
+                if sections:
+                    kwargs["sections"] = sections
+                if language and language != "en":
+                    kwargs["language"] = language
+                result = self._mirage.describe(str(target), **kwargs)
+            return {"status": "ok", "path": str(target), "mirage": result}
+        except Exception as exc:
+            logger.exception("Mirage image understanding error")
+            return {"error": f"Mirage failed on {target.name}: {exc}"}
 
     def run_shell(self, command: str, timeout: int | None = None) -> dict[str, Any]:
         effective_timeout = min(timeout or self.config.command_timeout, 300)

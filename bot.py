@@ -32,9 +32,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v14.1 (clean polling + rich formatting)"
+BOT_VERSION = "v15 (images + Cactus Mirage)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
@@ -75,47 +76,30 @@ def markdown_to_telegram_html(text: str) -> str:
         placeholders.append(rendered)
         return f"\x00PH{idx}\x00"
 
-    # 1. Protect fenced code blocks ```lang\n...\n```
     def _fenced(m: re.Match[str]) -> str:
         code = html.escape(m.group(1).strip("\n"))
         return _hold(f"<pre><code>{code}</code></pre>")
 
     text = re.sub(r"```(?:[a-zA-Z0-9_+-]*)\n?([\s\S]*?)```", _fenced, text)
 
-    # 2. Protect inline code `...`
     def _inline_code(m: re.Match[str]) -> str:
         return _hold(f"<code>{html.escape(m.group(1))}</code>")
 
     text = re.sub(r"`([^`\n]+)`", _inline_code, text)
-
-    # 3. Escape remaining HTML special characters
     text = html.escape(text)
-
-    # 4. Markdown links [label](https://...)
     text = re.sub(
         r"\[([^\]]+)\]\((https?://[^\s)]+)\)",
         lambda m: _hold(f'<a href="{m.group(2)}">{m.group(1)}</a>'),
         text,
     )
-
-    # 5. Headings (# / ## / ###) -> bold line
     text = re.sub(r"^#{1,6}\s+(.+)$", r"<b>\1</b>", text, flags=re.MULTILINE)
-
-    # 6. Bold (**text** or __text__)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text, flags=re.DOTALL)
     text = re.sub(r"__(.+?)__", r"<b>\1</b>", text, flags=re.DOTALL)
-
-    # 7. Strikethrough (~~text~~)
     text = re.sub(r"~~(.+?)~~", r"<s>\1</s>", text, flags=re.DOTALL)
-
-    # 8. Italic (*text* or _text_ — avoid breaking snake_case underscores)
     text = re.sub(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)", r"<i>\1</i>", text)
     text = re.sub(r"(?<![A-Za-z0-9_])_(?!\s)([^_\n]+?)(?<!\s)_(?![A-Za-z0-9_])", r"<i>\1</i>", text)
-
-    # 9. Clean bullet points (- item -> • item)
     text = re.sub(r"^(\s*)[-*]\s+", r"\1• ", text, flags=re.MULTILINE)
 
-    # 10. Restore protected code/link blocks
     for idx, rendered in enumerate(placeholders):
         text = text.replace(f"\x00PH{idx}\x00", rendered)
 
@@ -198,7 +182,8 @@ async def send_agent_response(
                 reply_to_message_id=reply_to,
                 reply_markup=markup,
             )
-        except BadRequest:
+        except BadRequest as exc:
+            logger.warning("HTML parse fallback triggered: %s", exc)
             await context.bot.send_message(
                 chat_id=chat_id,
                 text=chunk,
@@ -209,12 +194,15 @@ async def send_agent_response(
     for attachment in result.attachments:
         file_path = Path(attachment["path"])
         if file_path.exists():
+            ext = file_path.suffix.lower()
+            caption = attachment.get("caption") or None
             with file_path.open("rb") as f:
-                await context.bot.send_document(
-                    chat_id=chat_id,
-                    document=f,
-                    caption=attachment.get("caption") or None,
-                )
+                if ext in IMAGE_EXTS:
+                    await context.bot.send_photo(chat_id=chat_id, photo=f, caption=caption)
+                elif ext == ".gif":
+                    await context.bot.send_animation(chat_id=chat_id, animation=f, caption=caption)
+                else:
+                    await context.bot.send_document(chat_id=chat_id, document=f, caption=caption)
 
     if result.restart_requested:
         await asyncio.sleep(1)
@@ -340,9 +328,11 @@ async def cmd_restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 def _should_respond_in_group(update: Update, bot_username: str, bot_id: int) -> tuple[bool, str]:
     msg = update.effective_message
-    if not msg or not msg.text:
+    if not msg:
         return False, ""
-    text = msg.text.strip()
+    text = (msg.text or msg.caption or "").strip()
+    if not text:
+        return False, ""
     mention = f"@{bot_username}" if bot_username else ""
 
     if mention and mention.lower() in text.lower():
@@ -372,18 +362,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     is_private = chat.type == ChatType.PRIVATE
     prompt = (msg.text or msg.caption or "").strip()
 
-    saved_upload_note = ""
-    if msg.document and is_private:
-        if not is_owner(user.id, config):
-            await msg.reply_text("⛔ Unauthorized: only my owner can send tasks or files.")
-            return
-        tg_file = await msg.document.get_file()
-        dest = config.workspace_dir / (msg.document.file_name or f"upload_{msg.document.file_unique_id}")
-        await tg_file.download_to_drive(custom_path=dest)
-        saved_upload_note = f"[Uploaded file saved to workspace: {dest.name}]\n"
-        if not prompt:
-            prompt = f"I uploaded {dest.name}. Inspect it and summarize what's inside."
-
     if not is_private:
         should_reply, cleaned = _should_respond_in_group(
             update,
@@ -393,6 +371,36 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if not should_reply:
             return
         prompt = cleaned
+
+    has_media = bool(msg.document or msg.photo or msg.sticker)
+    if has_media and not is_owner(user.id, config):
+        await msg.reply_text("⛔ Unauthorized: only my owner can send tasks or files.")
+        return
+
+    saved_upload_note = ""
+    if msg.photo:
+        largest = msg.photo[-1]
+        tg_file = await largest.get_file()
+        dest = config.workspace_dir / f"photo_{largest.file_unique_id}.jpg"
+        await tg_file.download_to_drive(custom_path=dest)
+        saved_upload_note = f"[Uploaded image saved to workspace: {dest.name} (path: {dest})]\n"
+        if not prompt:
+            prompt = f"I sent image {dest.name}. Analyze it with understand_image and tell me what's in it."
+    elif msg.document:
+        tg_file = await msg.document.get_file()
+        dest = config.workspace_dir / (msg.document.file_name or f"upload_{msg.document.file_unique_id}")
+        await tg_file.download_to_drive(custom_path=dest)
+        saved_upload_note = f"[Uploaded file saved to workspace: {dest.name} (path: {dest})]\n"
+        if not prompt:
+            prompt = f"I uploaded {dest.name}. Inspect it and summarize what's inside."
+    elif msg.sticker:
+        tg_file = await msg.sticker.get_file()
+        ext = ".tgs" if msg.sticker.is_animated else (".webm" if msg.sticker.is_video else ".webp")
+        dest = config.workspace_dir / f"sticker_{msg.sticker.file_unique_id}{ext}"
+        await tg_file.download_to_drive(custom_path=dest)
+        saved_upload_note = f"[Uploaded sticker saved to workspace: {dest.name} (path: {dest})]\n"
+        if not prompt:
+            prompt = f"I sent sticker {dest.name}. Inspect it."
 
     if not prompt:
         return
@@ -499,7 +507,12 @@ def main() -> None:
     app.add_handler(CommandHandler("restart", cmd_restart))
     app.add_handler(CommandHandler("ask", handle_message))
     app.add_handler(CallbackQueryHandler(handle_confirmation, pattern=r"^(approve|deny):"))
-    app.add_handler(MessageHandler((filters.TEXT | filters.Document.ALL) & ~filters.COMMAND, handle_message))
+    app.add_handler(
+        MessageHandler(
+            (filters.TEXT | filters.PHOTO | filters.Document.ALL | filters.Sticker.ALL) & ~filters.COMMAND,
+            handle_message,
+        )
+    )
 
     logger.info("Daz %s starting in concurrent polling mode...", BOT_VERSION)
     app.run_polling(
