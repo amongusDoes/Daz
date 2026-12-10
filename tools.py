@@ -929,6 +929,8 @@ class AgentToolbox:
         allow_group: bool | None = None,
         only_this_chat: bool = False,
         private_disabled: bool | None = None,
+        groups_disabled: bool | None = None,
+        always_reply: bool | None = None,
     ) -> dict[str, Any]:
         """Configure who Daz responds to and where (per-chat, per-user, global, or exclusive)."""
         sc = scope.strip().lower()
@@ -943,6 +945,24 @@ class AgentToolbox:
             self.memory.remember("_private_disabled", "1")
         elif private_disabled is False:
             self.memory.forget("_private_disabled")
+
+        if groups_disabled is True:
+            self.memory.remember("_groups_disabled", "1")
+        elif groups_disabled is False:
+            self.memory.forget("_groups_disabled")
+
+        if always_reply is True:
+            if sc == "chat" and chat_id:
+                self.memory.remember(f"_always_reply_chat_{int(chat_id)}", "1")
+            else:
+                self.memory.remember("_always_reply_all_groups", "1")
+        elif always_reply is False:
+            if sc == "chat" and chat_id:
+                self.memory.forget(f"_always_reply_chat_{int(chat_id)}")
+            else:
+                self.memory.forget("_always_reply_all_groups")
+                if chat_id:
+                    self.memory.forget(f"_always_reply_chat_{int(chat_id)}")
 
         if only_this_chat and chat_id:
             self.memory.remember("_only_chat_id", str(int(chat_id)))
