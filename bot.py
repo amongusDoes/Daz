@@ -35,7 +35,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v23 (Working group/private/always-reply rules)"
+BOT_VERSION = "v24 (pgvector + Dynamic Prompt/Tool Routing)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -407,7 +407,6 @@ def _should_respond_in_group(
             return True, text
 
     return False, ""
-
 
 
 async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
