@@ -1,9 +1,53 @@
+import hashlib
 import json
+import math
+import re
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+VECTOR_DIM = 256
+
+
+def _embed_text(text: str, dim: int = VECTOR_DIM) -> list[float]:
+    """Fast deterministic semantic hash embedding (words, bigrams, char-3grams) for pgvector."""
+    vec = [0.0] * dim
+    tokens = re.findall(r"[a-z0-9_]+", (text or "").lower())
+    if not tokens:
+        vec[0] = 1.0
+        return vec
+
+    features: list[tuple[str, float]] = []
+    for tok in tokens:
+        features.append((f"w:{tok}", 1.5))
+        if len(tok) >= 4:
+            for i in range(len(tok) - 2):
+                features.append((f"c:{tok[i:i+3]}", 0.5))
+    for i in range(len(tokens) - 1):
+        features.append((f"b:{tokens[i]}_{tokens[i+1]}", 1.2))
+
+    for feat, weight in features:
+        digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
+        h = int.from_bytes(digest, "little")
+        idx = h % dim
+        sign = 1.0 if ((h >> 8) & 1) == 0 else -1.0
+        vec[idx] += sign * weight
+
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm <= 1e-12:
+        vec[0] = 1.0
+        return vec
+    return [round(v / norm, 6) for v in vec]
+
+
+def _vector_literal(vec: list[float]) -> str:
+    return "[" + ",".join(f"{v:.6f}" for v in vec) + "]"
+
+
+def _cosine_sim(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
 
 
 class MemoryStore:
@@ -23,6 +67,7 @@ class MemoryStore:
         self._learnings_cache: list[dict[str, Any]] | None = None
         self._apis_cache: list[dict[str, Any]] | None = None
         self._wake_words_cache: list[str] | None = None
+        self.has_pgvector = False
         if self.is_postgres:
             self._init_pg_pool()
         self._init_db()
@@ -99,6 +144,12 @@ class MemoryStore:
 
     def _init_db(self) -> None:
         if self.is_postgres:
+            try:
+                self._exec("CREATE EXTENSION IF NOT EXISTS vector")
+                self.has_pgvector = True
+            except Exception:
+                self.has_pgvector = False
+            vec_col = f"vector({VECTOR_DIM})" if self.has_pgvector else "TEXT" 
             self._exec(
                 """
                 CREATE TABLE IF NOT EXISTS chat_history (
@@ -227,6 +278,41 @@ class MemoryStore:
                 )
                 """
             )
+            self._exec(
+                f"""
+                CREATE TABLE IF NOT EXISTS prompt_modules (
+                    module_key TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    content TEXT NOT NULL,
+                    embedding {vec_col},
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                f"""
+                CREATE TABLE IF NOT EXISTS chat_summaries (
+                    id SERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    summary TEXT NOT NULL,
+                    msg_count INTEGER NOT NULL DEFAULT 0,
+                    embedding {vec_col},
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE INDEX IF NOT EXISTS idx_chat_summaries_chat_id
+                ON chat_summaries (chat_id, id)
+                """
+            )
+            if self.has_pgvector:
+                try:
+                    self._exec(f"ALTER TABLE learnings ADD COLUMN IF NOT EXISTS embedding vector(256)")
+                except Exception:
+                    pass
             return
 
         conn = sqlite3.connect(self.db_path)
@@ -360,6 +446,36 @@ class MemoryStore:
                         active INTEGER NOT NULL DEFAULT 1,
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS prompt_modules (
+                        module_key TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        category TEXT NOT NULL DEFAULT 'general',
+                        content TEXT NOT NULL,
+                        embedding TEXT NOT NULL DEFAULT '[]',
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS chat_summaries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        chat_id INTEGER NOT NULL,
+                        summary TEXT NOT NULL,
+                        msg_count INTEGER NOT NULL DEFAULT 0,
+                        embedding TEXT NOT NULL DEFAULT '[]',
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_chat_summaries_chat_id
+                    ON chat_summaries (chat_id, id)
                     """
                 )
         finally:
@@ -819,18 +935,34 @@ class MemoryStore:
     # --- Gradual Learning Store ---
 
     def save_learning(self, topic: str, lesson: str, category: str = "general") -> None:
-        self._exec(
-            """
-            INSERT INTO learnings (topic, category, lesson, use_count, updated_at)
-            VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)
-            ON CONFLICT(topic) DO UPDATE SET
-                category = excluded.category,
-                lesson = excluded.lesson,
-                use_count = learnings.use_count + 1,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (topic.strip(), category.strip() or "general", lesson.strip()),
-        )
+        if self.has_pgvector:
+            emb = _vector_literal(_embed_text(f"{topic} {category} {lesson}"))
+            self._exec(
+                """
+                INSERT INTO learnings (topic, category, lesson, embedding, use_count, updated_at)
+                VALUES (?, ?, ?, ?::vector, 1, CURRENT_TIMESTAMP)
+                ON CONFLICT(topic) DO UPDATE SET
+                    category = excluded.category,
+                    lesson = excluded.lesson,
+                    embedding = excluded.embedding,
+                    use_count = learnings.use_count + 1,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (topic.strip(), category.strip() or "general", lesson.strip(), emb),
+            )
+        else:
+            self._exec(
+                """
+                INSERT INTO learnings (topic, category, lesson, use_count, updated_at)
+                VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)
+                ON CONFLICT(topic) DO UPDATE SET
+                    category = excluded.category,
+                    lesson = excluded.lesson,
+                    use_count = learnings.use_count + 1,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (topic.strip(), category.strip() or "general", lesson.strip()),
+            )
         with self._lock:
             self._learnings_cache = None
 
@@ -1052,3 +1184,221 @@ class MemoryStore:
         with self._lock:
             self._active_provider_cached = False
         return count > 0
+
+    # --- pgvector Prompt Modules, Sliding Window Compaction & Semantic Recall ---
+
+    def seed_prompt_modules(self, modules: list[dict[str, str]]) -> None:
+        for mod in modules:
+            key = mod["module_key"].strip()
+            title = mod["title"].strip()
+            category = mod.get("category", "general").strip()
+            content = mod["content"].strip()
+            emb_vec = _embed_text(f"{key} {title} {category} {content}")
+            if self.has_pgvector:
+                self._exec(
+                    """
+                    INSERT INTO prompt_modules (module_key, title, category, content, embedding, updated_at)
+                    VALUES (?, ?, ?, ?, ?::vector, CURRENT_TIMESTAMP)
+                    ON CONFLICT(module_key) DO UPDATE SET
+                        title = excluded.title,
+                        category = excluded.category,
+                        content = excluded.content,
+                        embedding = excluded.embedding,
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (key, title, category, content, _vector_literal(emb_vec)),
+                )
+            else:
+                self._exec(
+                    """
+                    INSERT INTO prompt_modules (module_key, title, category, content, embedding, updated_at)
+                    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(module_key) DO UPDATE SET
+                        title = excluded.title,
+                        category = excluded.category,
+                        content = excluded.content,
+                        embedding = excluded.embedding,
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (key, title, category, content, json.dumps(emb_vec)),
+                )
+
+    def search_prompt_modules(
+        self,
+        query: str,
+        intent_keys: list[str] | None = None,
+        limit: int = 2,
+    ) -> list[dict[str, Any]]:
+        selected: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        clean_intents = [k.strip() for k in (intent_keys or []) if k.strip()]
+        if clean_intents:
+            placeholders = ",".join("?" for _ in clean_intents)
+            rows = self._exec(
+                f"SELECT module_key, title, category, content FROM prompt_modules WHERE module_key IN ({placeholders})",
+                tuple(clean_intents),
+                fetch="all",
+            )
+            for r in rows:
+                if r["module_key"] not in seen:
+                    selected.append(r)
+                    seen.add(r["module_key"])
+                if len(selected) >= limit:
+                    return selected[:limit]
+
+        if not query.strip() or len(selected) >= limit:
+            return selected[:limit]
+
+        q_vec = _embed_text(query)
+        needed = limit - len(selected)
+        if self.has_pgvector:
+            q_lit = _vector_literal(q_vec)
+            rows = self._exec(
+                """
+                SELECT module_key, title, category, content, (1 - (embedding <=> ?::vector)) AS score
+                FROM prompt_modules
+                ORDER BY embedding <=> ?::vector ASC
+                LIMIT ?
+                """,
+                (q_lit, q_lit, limit + len(seen)),
+                fetch="all",
+            )
+            for r in rows:
+                if r["module_key"] not in seen and float(r.get("score") or 0.0) >= 0.12:
+                    selected.append(r)
+                    seen.add(r["module_key"])
+                    if len(selected) >= limit:
+                        break
+            return selected[:limit]
+
+        rows = self._exec("SELECT module_key, title, category, content, embedding FROM prompt_modules", fetch="all")
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for r in rows:
+            if r["module_key"] in seen:
+                continue
+            try:
+                emb = json.loads(r.get("embedding") or "[]")
+            except Exception:
+                emb = []
+            sim = _cosine_sim(q_vec, emb) if emb else 0.0
+            if sim >= 0.12:
+                scored.append((sim, r))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        for _, r in scored[:needed]:
+            selected.append(r)
+        return selected[:limit]
+
+    def compact_chat_history(self, chat_id: int, keep_last: int = 8, trigger_at: int = 12) -> int:
+        """Keep a sliding window of the last keep_last messages; summarize older turns into chat_summaries."""
+        count_row = self._exec(
+            "SELECT COUNT(*) AS cnt FROM chat_history WHERE chat_id = ?",
+            (chat_id,),
+            fetch="one",
+        )
+        total = int((count_row or {}).get("cnt") or 0)
+        if total < trigger_at:
+            return 0
+
+        to_compact = total - keep_last
+        if to_compact <= 0:
+            return 0
+
+        old_rows = self._exec(
+            """
+            SELECT id, role, content
+            FROM chat_history
+            WHERE chat_id = ?
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (chat_id, to_compact),
+            fetch="all",
+        )
+        if not old_rows:
+            return 0
+
+        snippets = []
+        max_id = old_rows[-1]["id"]
+        for r in old_rows:
+            who = "User" if r["role"] == "user" else "Daz"
+            txt = " ".join(str(r["content"]).split())[:140]
+            if txt:
+                snippets.append(f"{who}: {txt}")
+        summary_text = " | ".join(snippets)[:1200]
+        if summary_text:
+            emb_vec = _embed_text(summary_text)
+            if self.has_pgvector:
+                self._exec(
+                    "INSERT INTO chat_summaries (chat_id, summary, msg_count, embedding) VALUES (?, ?, ?, ?::vector)",
+                    (chat_id, summary_text, len(old_rows), _vector_literal(emb_vec)),
+                )
+            else:
+                self._exec(
+                    "INSERT INTO chat_summaries (chat_id, summary, msg_count, embedding) VALUES (?, ?, ?, ?)",
+                    (chat_id, summary_text, len(old_rows), json.dumps(emb_vec)),
+                )
+
+        self._exec(
+            "DELETE FROM chat_history WHERE chat_id = ? AND id <= ?",
+            (chat_id, max_id),
+        )
+        return len(old_rows)
+
+    def search_chat_memories(self, chat_id: int, query: str, limit: int = 2) -> list[str]:
+        if not query.strip():
+            return []
+        q_vec = _embed_text(query)
+        if self.has_pgvector:
+            q_lit = _vector_literal(q_vec)
+            rows = self._exec(
+                """
+                SELECT summary, (1 - (embedding <=> ?::vector)) AS score
+                FROM chat_summaries
+                WHERE chat_id = ? AND embedding IS NOT NULL
+                ORDER BY embedding <=> ?::vector ASC
+                LIMIT ?
+                """,
+                (q_lit, chat_id, q_lit, limit),
+                fetch="all",
+            )
+            return [r["summary"] for r in rows if float(r.get("score") or 0.0) >= 0.10]
+
+        rows = self._exec(
+            "SELECT summary, embedding FROM chat_summaries WHERE chat_id = ? ORDER BY id DESC LIMIT 30",
+            (chat_id,),
+            fetch="all",
+        )
+        scored: list[tuple[float, str]] = []
+        for r in rows:
+            try:
+                emb = json.loads(r.get("embedding") or "[]")
+            except Exception:
+                emb = []
+            sim = _cosine_sim(q_vec, emb) if emb else 0.0
+            if sim >= 0.10:
+                scored.append((sim, r["summary"]))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [s for _, s in scored[:limit]]
+
+    def search_learnings_semantic(self, query: str, limit: int = 3) -> list[dict[str, Any]]:
+        if not query.strip():
+            return self.get_learnings(limit=limit)
+        if self.has_pgvector:
+            q_lit = _vector_literal(_embed_text(query))
+            try:
+                rows = self._exec(
+                    """
+                    SELECT topic, category, lesson, use_count
+                    FROM learnings
+                    WHERE embedding IS NOT NULL
+                    ORDER BY embedding <=> ?::vector ASC
+                    LIMIT ?
+                    """,
+                    (q_lit, limit),
+                    fetch="all",
+                )
+                if rows:
+                    return rows
+            except Exception:
+                pass
+        return self.get_learnings(limit=limit)
