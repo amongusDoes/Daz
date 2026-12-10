@@ -279,7 +279,479 @@ async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_owner(update.effective_user.id if update.effective_user else None, config):
         await update.effective_message.reply_text("â›” Only my owner can reset chat history.")
         return
-
     memory: MemoryStore = context.bot_data["memory"]
     memory.clear_history(update.effective_chat.id)
-    await update.effective_message.reply_text("Cleared conversation history fmÈÑ¡¥Ì¡…Ð¸ˆ¤(()…Íå¹Œ‘•˜µ‘}•¹Ø¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€¥˜¹½Ð¥Í}½Ý¹•È¡ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È¹¥¥˜ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È•±Í”9½¹”°½¹™¥œ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ ‹ŠnPU¹…ÕÑ¡½É¥é•¸ˆ¤(€€€€€€€É•ÑÕÉ¸(€€€ÁÉ½™¥±”€ô•Ñ}•¹Ù¥É½¹µ•¹Ñ}ÁÉ½™¥±”¡½¹™¥œ¹Ý½É­ÍÁ…•}‘¥È°½¹™¥œ¹‰…Í•}‘¥È¤(€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ¡˜‰¹Ù¥É½¹µ•¹Ðéq¹í©Í½¸¹‘ÕµÁÌ¡ÁÉ½™¥±”°¥¹‘•¹ÐôÈ¥ôˆ¤(()…Íå¹Œ‘•˜µ‘}µ•µ½Éä¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€¥˜¹½Ð¥Í}½Ý¹•È¡ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È¹¥¥˜ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È•±Í”9½¹”°½¹™¥œ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ ‹ŠnPU¹…ÕÑ¡½É¥é•¸ˆ¤(€€€€€€€É•ÑÕÉ¸(€€€µ•µ½Éäè5•µ½ÉåMÑ½É”€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t(€€€™…ÑÌ€ôµ•µ½Éä¹É•…±° ¤(€€€Ñ•áÐ€ô©Í½¸¹‘ÕµÁÌ¡™…ÑÌ°¥¹‘•¹ÐôÈ°•¹ÍÕÉ•}…Í¥¤õ…±Í”¤¥˜™…ÑÌ•±Í”€‰9¼Í…Ù•™…ÑÌå•Ð¸ˆ(€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ¡˜‰M…Ù•…ÑÌéq¹íÑ•áÑôˆ¤(()…Íå¹Œ‘•˜µ‘}±•…É¹¥¹Ì¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€¥˜¹½Ð¥Í}½Ý¹•È¡ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È¹¥¥˜ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È•±Í”9½¹”°½¹™¥œ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ ‹ŠnPU¹…ÕÑ¡½É¥é•¸ˆ¤(€€€€€€€É•ÑÕÉ¸(€€€µ•µ½Éäè5•µ½ÉåMÑ½É”€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t(€€€¥Ñ•µÌ€ôµ•µ½Éä¹•Ñ}±•…É¹¥¹Ì¡±¥µ¥ÐôÌÀ¤(€€€Ñ•áÐ€ô©Í½¸¹‘ÕµÁÌ¡¥Ñ•µÌ°¥¹‘•¹ÐôÈ°•¹ÍÕÉ•}…Í¥¤õ…±Í”¤¥˜¥Ñ•µÌ•±Í”€‰9¼±•…É¹•±•ÍÍ½¹Ìå•Ð¸ˆ(€€€™½È¡Õ¹¬¥¸ÍÁ±¥Ñ}µ•ÍÍ…”¡˜‰1•…É¹•1•ÍÍ½¹Ìéq¹íÑ•áÑôˆ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ¡¡Õ¹¬¤(()…Íå¹Œ‘•˜µ‘}…Á¥Ì¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€¥˜¹½Ð¥Í}½Ý¹•È¡ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È¹¥¥˜ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È•±Í”9½¹”°½¹™¥œ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ ‹ŠnPU¹…ÕÑ¡½É¥é•¸ˆ¤(€€€€€€€É•ÑÕÉ¸((€€€µ•µ½Éäè5•µ½ÉåMÑ½É”€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t(€€€…Á¥Ì€ôµ•µ½Éä¹±¥ÍÑ}ÕÍÑ½µ}…Á¥Ì¡±¥µ¥ÐôÌÀ¤(€€€Ñ•áÐ€ô©Í½¸¹‘ÕµÁÌ¡…Á¥Ì°¥¹‘•¹ÐôÈ°•¹ÍÕÉ•}…Í¥¤õ…±Í”¤¥˜…Á¥Ì•±Í”€‰9¼Í…Ù••áÑ•É¹…°A%Ìå•Ð¸ˆ(€€€™½È¡Õ¹¬¥¸ÍÁ±¥Ñ}µ•ÍÍ…”¡˜‰M…Ù•A%Ìéq¹íÑ•áÑôˆ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ¡¡Õ¹¬¤(()…Íå¹Œ‘•˜µ‘}ÁÉ½Ù¥‘•ÉÌ¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€¥˜¹½Ð¥Í}½Ý¹•È¡ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È¹¥¥˜ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È•±Í”9½¹”°½¹™¥œ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ ‹ŠnPU¹…ÕÑ¡½É¥é•¸ˆ¤(€€€€€€€É•ÑÕÉ¸((€€€µ•µ½Éäè5•µ½ÉåMÑ½É”€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t(€€€ÁÉ½Ù¥‘•ÉÌ€ôµ•µ½Éä¹±¥ÍÑ}ÁÉ½Ù¥‘•ÉÌ ¤(€€€Ñ•áÐ€ô©Í½¸¹‘ÕµÁÌ¡ÁÉ½Ù¥‘•ÉÌ°¥¹‘•¹ÐôÈ°•¹ÍÕÉ•}…Í¥¤õ…±Í”¤¥˜ÁÉ½Ù¥‘•ÉÌ•±Í”€‰9¼$ÁÉ½Ù¥‘•ÉÌ½¹™¥ÕÉ•¸ˆ(€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ¡˜‰$AÉ½Ù¥‘•ÉÌéq¹íÑ•áÑôˆ¤(()…Íå¹Œ‘•˜µ‘}…‘‘…Á¤¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€…•¹Ðè…é•¹Ð€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰…•¹Ð‰t(€€€¥˜¹½Ð¥Í}½Ý¹•È¡ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È¹¥¥˜ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È•±Í”9½¹”°½¹™¥œ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ ‹ŠnPU¹…ÕÑ¡½É¥é•¸ˆ¤(€€€€€€€É•ÑÕÉ¸((€€€…ÉÌ€ô½¹Ñ•áÐ¹…ÉÌ½Èmt(€€€¥˜¹½Ð…ÉÌè(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ (€€€€€€€€€€€€‰UÍ…”è€½…‘‘…Á¤€ñ‰…Í•}ÕÉ°ømµ½‘•±tm…Á¥}­•åuq¸ˆ(€€€€€€€€€€€€‰=È©ÕÍÐÁ…ÍÑ”Ñ¡”UI0¥¸Á±…¥¸¹±¥Í „ˆ(€€€€€€€€¤(€€€€€€€É•ÑÕÉ¸(€€€‰…Í•}ÕÉ°€ô…ÉÍlÁt(€€€µ½‘•°€ô…ÉÍlÅt¥˜±•¸¡…ÉÌ¤€øô€È•±Í”€ˆˆ(€€€…Á¥}­•ä€ô…ÉÍlÉt¥˜±•¸¡…ÉÌ¤€øô€Ì•±Í”€ˆˆ(€€€…Íå¹¥¼¹É•…Ñ•}Ñ…Í¬¡½¹Ñ•áÐ¹‰½Ð¹Í•¹‘}¡…Ñ}…Ñ¥½¸¡¡…Ñ}¥õÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}¡…Ð¹¥°…Ñ¥½¸õ¡…ÑÑ¥½¸¹QeA%9¤¤(€€€É•Ì€ô…Ý…¥Ð…Íå¹¥¼¹Ñ½}Ñ¡É•… (€€€€€€€…•¹Ð¹Ñ½½±‰½à¹…‘‘}…¥}ÁÉ½Ù¥‘•È°(€€€€€€€‰…Í•}ÕÉ°õ‰…Í•}ÕÉ°°(€€€€€€€…Á¥}­•äõ…Á¥}­•ä°(€€€€€€€µ½‘•°õµ½‘•°°(€€€€€€€…Ñ¥Ù…Ñ”õQÉÕ”°(€€€€¤(€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ¡©Í½¸¹‘ÕµÁÌ¡É•Ì°¥¹‘•¹ÐôÈ¤¤(()…Íå¹Œ‘•˜µ‘}É•ÍÑ…ÉÐ¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€¥˜¹½Ð¥Í}½Ý¹•È¡ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È¹¥¥˜ÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È•±Í”9½¹”°½¹™¥œ¤è(€€€€€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ ‹ŠnPU¹…ÕÑ¡½É¥é•¸ˆ¤(€€€€€€€É•ÑÕÉ¸(€€€…Ý…¥ÐÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”¹É•Á±å}Ñ•áÐ ‹Â~RI•ÍÑ…ÉÑ¥¹œ…è¸¸¸ˆ¤(€€€…Ý…¥Ð…Íå¹¥¼¹Í±••À À¸Ô¤(€€€}Á•É™½Éµ}É•ÍÑ…ÉÐ ¤(()‘•˜}Í¡½Õ±‘}É•ÍÁ½¹‘}¥¹}É½ÕÀ (€€€ÕÁ‘…Ñ”èUÁ‘…Ñ”°(€€€‰½Ñ}ÕÍ•É¹…µ”èÍÑÈ°(€€€‰½Ñ}¥è¥¹Ð°(€€€Ý…­•}Ý½É‘Ìè±¥ÍÑmÍÑÉtð9½¹”€ô9½¹”°(¤€´øÑÕÁ±•m‰½½°°ÍÑÉtè(€€€µÍœ€ôÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”(€€€¥˜¹½ÐµÍœè(€€€€€€€É•ÑÕÉ¸…±Í”°€ˆˆ(€€€Ñ•áÐ€ô€¡µÍœ¹Ñ•áÐ½ÈµÍœ¹…ÁÑ¥½¸½È€ˆˆ¤¹ÍÑÉ¥À ¤(€€€¥˜¹½ÐÑ•áÐè(€€€€€€€É•ÑÕÉ¸…±Í”°€ˆˆ(€€€µ•¹Ñ¥½¸€ô˜‰í‰½Ñ}ÕÍ•É¹…µ•ôˆ¥˜‰½Ñ}ÕÍ•É¹…µ”•±Í”€ˆˆ((€€€¥˜µ•¹Ñ¥½¸…¹µ•¹Ñ¥½¸¹±½Ý•È ¤¥¸Ñ•áÐ¹±½Ý•È ¤è(€€€€€€€±•…¹•€ôÉ”¹ÍÕˆ¡É”¹•Í…Á”¡µ•¹Ñ¥½¸¤°€ˆˆ°Ñ•áÐ°™±…ÌõÉ”¹%9=IM¤¹ÍÑÉ¥À ¤(€€€€€€€É•ÑÕÉ¸QÉÕ”°±•…¹•½ÈÑ•áÐ((€€€¥˜µÍœ¹É•Á±å}Ñ½}µ•ÍÍ…”…¹µÍœ¹É•Á±å}Ñ½}µ•ÍÍ…”¹™É½µ}ÕÍ•Èè(€€€€€€€¥˜µÍœ¹É•Á±å}Ñ½}µ•ÍÍ…”¹™É½µ}ÕÍ•È¹¥€ôô‰½Ñ}¥è(€€€€€€€€€€€É•ÑÕÉ¸QÉÕ”°Ñ•áÐ((€€€¥˜Ñ•áÐ¹ÍÑ…ÉÑÍÝ¥Ñ  ˆ½…Í¬€ˆ¤è(€€€€€€€É•ÑÕÉ¸QÉÕ”°Ñ•áÑlÔét¹ÍÑÉ¥À ¤((€€€™½ÈÝ½É¥¸€¡Ý…­•}Ý½É‘Ì½Èl‰‘…èˆ°€‰‘…é…¤‰t¤è(€€€€€€€Ü€ôÝ½É¹ÍÑÉ¥À ¤(€€€€€€€¥˜Ü…¹É”¹Í•…É ¡É˜ˆ ý¤¤ üð…qÜ¥íÉ”¹•Í…Á”¡Ü¥ô ü…qÜ¤ˆ°Ñ•áÐ¤è(€€€€€€€€€€€É•ÑÕÉ¸QÉÕ”°Ñ•áÐ((€€€É•ÑÕÉ¸…±Í”°€ˆˆ((()‘•˜}¥Í}‰…É•}É••Ñ¥¹}Á¥¹œ¡Ñ•áÐèÍÑÈ°Ý…­•}Ý½É‘Ìè±¥ÍÑmÍÑÉt¤€´ø‰½½°è(€€€€ˆˆ‰I•ÑÕÉ¸QÉÕ”¥˜Ñ¡”µ•ÍÍ…”¥Ì½¹±ä„Ý…­”Ý½É…¹½½È„Í¡½ÉÐÉ••Ñ¥¹œ¸ˆˆˆ(€€€±•…¹•€ôÑ•áÐ¹ÍÑÉ¥À ¤(€€€™½ÈÜ¥¸Ý…­•}Ý½É‘Ìè(€€€€€€€ÝÜ€ôÜ¹ÍÑÉ¥À ¤(€€€€€€€¥˜ÝÜè(€€€€€€€€€€€±•…¹•€ôÉ”¹ÍÕˆ¡É˜ˆ ý¤¤ üð…qÜ¥íÉ”¹•Í…Á”¡ÝÜ¥ô ü…qÜ¤ˆ°€ˆ€ˆ°±•…¹•¤(€€€±•…¹•€ôÉ”¹ÍÕˆ¡È‰myqÝqÍtˆ°€ˆ€ˆ°±•…¹•¤¹ÍÑÉ¥À ¤¹±½Ý•È ¤(€€€¥˜¹½Ð±•…¹•è(€€€€€€€É•ÑÕÉ¸QÉÕ”(€€€É••Ñ¥¹Ì€ôì‰¡¤ˆ°€‰¡•±±¼ˆ°€‰¡•äˆ°€‰å¼ˆ°€‰ÍÕÀˆ°€‰¡½±„ˆ°€‰¡¥¤ˆ°€‰¡•åäˆ°€‰¡±¼ˆ°€‰‰É¼ˆ°€‰½¤‰ô(€€€Ñ½­•¹Ì€ômÐ™½ÈÐ¥¸±•…¹•¹ÍÁ±¥Ð ¤¥˜Ñt(€€€É•ÑÕÉ¸‰½½°¡Ñ½­•¹Ì¤…¹…±°¡Ð¥¸É••Ñ¥¹Ì™½ÈÐ¥¸Ñ½­•¹Ì¤…¹±•¸¡Ñ½­•¹Ì¤€ðô€Ì(()…Íå¹Œ‘•˜}¹½Ñ¥™å}½Ý¹•ÉÌ¡‰½Ð°½Ý¹•É}¥‘ÌèÍ•Ñm¥¹Ñt°µ•ÍÍ…”èÍÑÈ¤€´ø9½¹”è(€€€™½È½¥¥¸Í½ÉÑ•¡½Ý¹•É}¥‘Ì¤è(€€€€€€€ÑÉäè(€€€€€€€€€€€…Ý…¥Ð‰½Ð¹Í•¹‘}µ•ÍÍ…”¡¡…Ñ}¥õ½¥°Ñ•áÐõµ•ÍÍ…”¤(€€€€€€€•á•ÁÐá•ÁÑ¥½¸…Ì•áŒè(€€€€€€€€€€€±½•È¹Ý…É¹¥¹œ ‰…¥±•Ñ¼¹½Ñ¥™ä½Ý¹•È€•Ìè€•Ìˆ°½¥°•áŒ¤(()…Íå¹Œ‘•˜}ÁÉ½•ÍÍ}µ•ÍÍ…•}…ÕÑ½µ…Ñ¥½¹Ì (€€€ÕÁ‘…Ñ”èUÁ‘…Ñ”°(€€€½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA°(€€€µ•µ½Éäè5•µ½ÉåMÑ½É”°(€€€½¹™¥œè½¹™¥œ°(¤€´ø9½¹”è(€€€µÍœ€ôÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”(€€€¡…Ð€ôÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}¡…Ð(€€€ÕÍ•È€ôÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È(€€€¥˜¹½ÐµÍœ½È¹½Ð¡…Ð½È¹½ÐÕÍ•È½È¡…Ð¹ÑåÁ”€ôô¡…ÑQåÁ”¹AI%YQè(€€€€€€€É•ÑÕÉ¸(€€€µÍ}Ñ•áÐ€ô€¡µÍœ¹Ñ•áÐ½ÈµÍœ¹…ÁÑ¥½¸½È€ˆˆ¤¹ÍÑÉ¥À ¤(€€€ÉÕ±•Ì€ôµ•µ½Éä¹•Ñ}µ…Ñ¡¥¹}…ÕÑ½µ…Ñ¥½¹Ì ‰µ•ÍÍ…”ˆ°¡…Ð¹¥°ÕÍ•È¹¥°ÕÍ•È¹ÕÍ•É¹…µ”½È€ˆˆ¤(€€€¥˜¹½ÐÉÕ±•Ìè(€€€€€€€É•ÑÕÉ¸(€€€Í•¹‘•É}±…‰•°€ôÕÍ•È¹™Õ±±}¹…µ”½ÈÕÍ•È¹™¥ÉÍÑ}¹…µ”½ÈÍÑÈ¡ÕÍ•È¹¥¤(€€€¥˜ÕÍ•È¹ÕÍ•É¹…µ”è(€€€€€€€Í•¹‘•É}±…‰•°€¬ô˜ˆ€¡íÕÍ•È¹ÕÍ•É¹…µ•ô¤ˆ(€€€¡…Ñ}±…‰•°€ô¡…Ð¹Ñ¥Ñ±”½ÈÍÑÈ¡¡…Ð¹¥¤(€€€™½ÈÉÕ±”¥¸ÉÕ±•Ìè(€€€€€€€­Ü€ôÍÑÈ¡ÉÕ±”¹•Ð ‰­•åÝ½É‘}™¥±Ñ•Èˆ¤½È€ˆˆ¤¹ÍÑÉ¥À ¤(€€€€€€€¥˜­Ü…¹­Ü¹±½Ý•È ¤¹½Ð¥¸µÍ}Ñ•áÐ¹±½Ý•È ¤è(€€€€€€€€€€€½¹Ñ¥¹Õ”(€€€€€€€µ•µ½Éä¹µ…É­}…ÕÑ½µ…Ñ¥½¹}™¥É•¡ÉÕ±•l‰¥‰t°‘•…Ñ¥Ù…Ñ”õ‰½½°¡ÉÕ±”¹•Ð ‰½¹•}Í¡½Ðˆ¤¤¤(€€€€€€€¥˜ÉÕ±”¹•Ð ‰¹½Ñ¥™å}½Ý¹•Èˆ°€Ä¤è(€€€€€€€€€€€ÁÉ•Ù¥•Ü€ôµÍ}Ñ•áÐ½È€‰mµ•‘¥„½¹½¸µÑ•áÐµ•ÍÍ…•tˆ(€€€€€€€€€€€…Ý…¥Ð}¹½Ñ¥™å}½Ý¹•ÉÌ (€€€€€€€€€€€€€€€½¹Ñ•áÐ¹‰½Ð°(€€€€€€€€€€€€€€€½¹™¥œ¹½Ý¹•É}¥‘Ì°(€€€€€€€€€€€€€€€˜‹Â~RPUÁ‘…Ñ”™É½´í¡…Ñ}±…‰•±õq¹íÍ•¹‘•É}±…‰•±ô€¡¥õíÕÍ•È¹¥‘ô¤Ñ•áÑ•éq¹íÁÉ•Ù¥•Ýôˆ°(€€€€€€€€€€€€¤(()…Íå¹Œ‘•˜¡…¹‘±•}µ•ÍÍ…”¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€µ•µ½Éäè5•µ½ÉåMÑ½É”€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t(€€€…•¹Ðè…é•¹Ð€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰…•¹Ð‰t(€€€µÍœ€ôÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}µ•ÍÍ…”(€€€¡…Ð€ôÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}¡…Ð(€€€ÕÍ•È€ôÕÁ‘…Ñ”¹•™™•Ñ¥Ù•}ÕÍ•È(€€€¥˜¹½ÐµÍœ½È¹½Ð¡…Ð½È¹½ÐÕÍ•Èè(€€€€€€€É•ÑÕÉ¸((€€€¥Í}ÁÉ¥Ù…Ñ”€ô¡…Ð¹ÑåÁ”€ôô¡…ÑQåÁ”¹AI%YQ(€€€ÁÉ½µÁÐ€ô€¡µÍœ¹Ñ•áÐ½ÈµÍœ¹…ÁÑ¥½¸½È€ˆˆ¤¹ÍÑÉ¥À ¤((€€€¥˜¹½Ð¥Í}ÁÉ¥Ù…Ñ”è(€€€€€€€…Ý…¥Ð}ÁÉ½•ÍÍ}µ•ÍÍ…•}…ÕÑ½µ…Ñ¥½¹Ì¡ÕÁ‘…Ñ”°½¹Ñ•áÐ°µ•µ½Éä°½¹™¥œ¤(€€€€€€€Ý…­•}Ý½É‘Ì€ôµ•µ½Éä¹•Ñ}Ý…­•}Ý½É‘Ì ¤(€€€€€€€Í¡½Õ±‘}É•Á±ä°±•…¹•€ô}Í¡½Õ±‘}É•ÍÁ½¹‘}¥¹}É½ÕÀ (€€€€€€€€€€€ÕÁ‘…Ñ”°(€€€€€€€€€€€½¹Ñ•áÐ¹‰½Ð¹ÕÍ•É¹…µ”½È€ˆˆ°(€€€€€€€€€€€½¹Ñ•áÐ¹‰½Ð¹¥°(€€€€€€€€€€€Ý…­•}Ý½É‘ÌõÝ…­•}Ý½É‘Ì°(€€€€€€€€¤(€€€€€€€¥˜¹½ÐÍ¡½Õ±‘}É•Á±äè(€€€€€€€€€€€É•ÑÕÉ¸(€€€€€€€ÁÉ½µÁÐ€ô±•…¹•((€€€…±±½Ý•°¥Í}½Ý¸€ôµ•µ½Éä¹•Ù…±Õ…Ñ•}…•ÍÌ¡ÕÍ•È¹¥°¡…Ð¹¥°¡…Ð¹ÑåÁ”°½¹™¥œ¹½Ý¹•É}¥‘Ì¤(€€€¥˜¹½Ð…±±½Ý•è(€€€€€€€¥˜¥Í}ÁÉ¥Ù…Ñ”…¹¹½Ð¥Í}½Ý¸è(€€€€€€€€€€€…Ý…¥ÐµÍœ¹É•Á±å}Ñ•áÐ ‹ŠnPM½ÉÉä°$½¹±ä½‰•äµä½Ý¹•È¸ˆ¤(€€€€€€€É•ÑÕÉ¸((€€€É•Á±¥•€ôµÍœ¹É•Á±å}Ñ½}µ•ÍÍ…”(€€€¡…Í}‘¥É•Ñ}µ•‘¥„€ô‰½½°¡µÍœ¹‘½Õµ•¹Ð½ÈµÍœ¹Á¡½Ñ¼½ÈµÍœ¹ÍÑ¥­•È¤(€€€¡…Í}É•Á±¥•‘}µ•‘¥„€ô‰½½°¡É•Á±¥•…¹€¡É•Á±¥•¹‘½Õµ•¹Ð½ÈÉ•Á±¥•¹Á¡½Ñ¼½ÈÉ•Á±¥•¹ÍÑ¥­•È¤¤(€€€¥˜€¡¡…Í}‘¥É•Ñ}µ•‘¥„½È¡…Í}É•Á±¥•‘}µ•‘¥„¤…¹¹½Ð¥Í}½Ý¸è(€€€€€€€…Ý…¥ÐµÍœ¹É•Á±å}Ñ•áÐ ‹ŠnPU¹…ÕÑ¡½É¥é•è½¹±äµä½Ý¹•È…¸Í•¹Ñ…Í­Ì½È™¥±•Ì¸ˆ¤(€€€€€€€É•ÑÕÉ¸((€€€Í…Ù•‘}¹½Ñ•Ìè±¥ÍÑmÍÑÉt€ômt(€€€¥˜¡…Í}‘¥É•Ñ}µ•‘¥„è(€€€€€€€‘°€ô…Ý…¥Ð}‘½Ý¹±½…‘}µ•‘¥…}™É½µ}µ•ÍÍ…”¡µÍœ°½¹™¥œ¹Ý½É­ÍÁ…•}‘¥È°€‰UÁ±½…‘•ˆ¤(€€€€€€€¥˜‘°è(€€€€€€€€€€€‘•ÍÐ°¹½Ñ”€ô‘°(€€€€€€€€€€€Í…Ù•‘}¹½Ñ•Ì¹…ÁÁ•¹¡¹½Ñ”¤(€€€€€€€€€€€¥˜¹½ÐÁÉ½µÁÐè(€€€€€€€€€€€€€€€ÁÉ½µÁÐ€ô˜‰$Í•¹Ðí‘•ÍÐ¹¹…µ•ô¸¹…±åé”¥ÐÝ¥Ñ Õ¹‘•ÉÍÑ…¹‘}¥µ…”€¡¥˜¥ÐÌ…¸¥µ…”¤…¹Ñ•±°µ”Ý¡…ÐÌ¥¸¥Ð¸ˆ(€€€¥˜¡…Í}É•Á±¥•‘}µ•‘¥„…¹É•Á±¥•¥Ì¹½Ð9½¹”è(€€€€€€€‘±}É•À€ô…Ý…¥Ð}‘½Ý¹±½…‘}µ•‘¥…}™É½µ}µ•ÍÍ…”¡É•Á±¥•°½¹™¥œ¹Ý½É­ÍÁ…•}‘¥È°€‰I•Á±¥•ˆ¤(€€€€€€€¥˜‘±}É•Àè(€€€€€€€€€€€‘•ÍÑ}É•À°¹½Ñ•}É•À€ô‘±}É•À(€€€€€€€€€€€Í…Ù•‘}¹½Ñ•Ì¹…ÁÁ•¹¡¹½Ñ•}É•À¤(€€€€€€€€€€€¥˜¹½ÐÁÉ½µÁÐè(€€€€€€€€€€€€€€€ÁÉ½µÁÐ€ô˜‰$É•Á±¥•Ñ¼í‘•ÍÑ}É•À¹¹…µ•ô¸%¹ÍÁ•Ð¥Ð¸ˆ((€€€¥˜¹½ÐÁÉ½µÁÐè(€€€€€€€É•ÑÕÉ¸((€€€¥˜É•Á±¥•…¹É•Á±¥•¹™É½µ}ÕÍ•È…¹É•Á±¥•¹™É½µ}ÕÍ•È¹¥€„ô½¹Ñ•áÐ¹‰½Ð¹¥è(€€€€€€€ÉÔ€ôÉ•Á±¥•¹™É½µ}ÕÍ•È(€€€€€€€ÉÕ}¹…µ”€ôÉÔ¹™Õ±±}¹…µ”½ÈÉÔ¹™¥ÉÍÑ}¹…µ”½È€‰UÍ•Èˆ(€€€€€€€ÉÕ}Ñ…œ€ô˜‰íÉÔ¹ÕÍ•É¹…µ•ôˆ¥˜ÉÔ¹ÕÍ•É¹…µ”•±Í”€‰¹¼µÕÍ•É¹…µ”ˆ(€€€€€€€Í…Ù•‘}¹½Ñ•Ì¹…ÁÁ•¹¡˜‰mI•Á±å¥¹œÑ¼ÕÍ•ÈèíÉÕ}¹…µ•ô€¡íÉÕ}Ñ…ô°¥õíÉÔ¹¥‘ô¥tˆ¤((€€€¥˜µ•µ½Éä¹•Ñ}…Ñ¥Ù•}ÁÉ½Ù¥‘•È ¤¥Ì9½¹”è(€€€€€€€•áÑÉ…Ñ•€ô}•áÑÉ…Ñ}ÁÉ½Ù¥‘•É}™É½µ}Ñ•áÐ¡ÁÉ½µÁÐ¤(€€€€€€€¥˜•áÑÉ…Ñ•è(€€€€€€€€€€€‰…Í•}ÕÉ°°µ½‘•°°…Á¥}­•ä€ô•áÑÉ…Ñ•(€€€€€€€€€€€…Íå¹¥¼¹É•…Ñ•}Ñ…Í¬¡½¹Ñ•áÐ¹‰½Ð¹Í•¹‘}¡…Ñ}…Ñ¥½¸¡¡…Ñ}¥õ¡…Ð¹¥°…Ñ¥½¸õ¡…ÑÑ¥½¸¹QeA%9¤¤(€€€€€€€€€€€É•Ì€ô…Ý…¥Ð…Íå¹¥¼¹Ñ½}Ñ¡É•… (€€€€€€€€€€€€€€€…•¹Ð¹Ñ½½±‰½à¹…‘‘}…¥}ÁÉ½Ù¥‘•È°(€€€€€€€€€€€€€€€‰…Í•}ÕÉ°õ‰…Í•}ÕÉ°°(€€€€€€€€€€€€€€€…Á¥}­•äõ…Á¥}­•ä°(€€€€€€€€€€€€€€€µ½‘•°õµ½‘•°°(€€€€€€€€€€€€€€€…Ñ¥Ù…Ñ”õQÉÕ”°(€€€€€€€€€€€€¤(€€€€€€€€€€€¥˜É•Ì¹•Ð ‰ÍÑ…ÑÕÌˆ¤€ôô€‰Í…Ù•‘}…¹‘}…Ñ¥Ù…Ñ•ˆè(€€€€€€€€€€€€€€€…Ý…¥ÐµÍœ¹É•Á±å}Ñ•áÐ (€€€€€€€€€€€€€€€€€€€˜‹Šr½¹¹•Ñ•…¹…Ñ¥Ù…Ñ•$A$…q¸ˆ(€€€€€€€€€€€€€€€€€€€˜‰9…µ”èíÉ•Íl¹…µ”uõq¸ˆ(€€€€€€€€€€€€€€€€€€€˜‰5½‘•°èíÉ•Ílµ½‘•°uõq¸ˆ(€€€€€€€€€€€€€€€€€€€˜‰-•å±•ÍÌèíÉ•Íl­•å±•ÍÌuõq¹q¸ˆ(€€€€€€€€€€€€€€€€€€€€‰9½ÜÍ•¹µ”…¹äÑ…Í¬¥¸Á±…¥¸¹±¥Í „ˆ(€€€€€€€€€€€€€€€€¤(€€€€€€€€€€€•±Í”è(€€€€€€€€€€€€€€€…Ý…¥ÐµÍœ¹É•Á±å}Ñ•áÐ¡˜‹Šv0½Õ±¹½Ð½¹¹•ÐÑ¼Ñ¡…ÐA$éq¹í©Í½¸¹‘ÕµÁÌ¡É•Ì°¥¹‘•¹ÐôÈ¥ôˆ¤(€€€€€€€€€€€É•ÑÕÉ¸((€€€€€€€…Ý…¥ÐµÍœ¹É•Á±å}Ñ•áÐ (€€€€€€€€€€€€‰9¼$A$¥Ì½¹¹•Ñ•å•Ð¸)ÕÍÐÍ•¹µ”å½ÕÈA$UI0¡•É”¥¸¡…Ð€ˆ(€€€€€€€€€€€€ˆ¡”¹œ¸¡ÑÑÁÌè¼½å½ÕÈµ…Á¤¹½´½ØÅ€½È¡ÑÑÁÌè¼½å½ÕÈµ…Á¤¹½´½ØÄµ½‘•°±±…µ„Ì­•äÍ¬´¸¸¹€¤€ˆ(€€€€€€€€€€€€‰…¹$±°½¹¹•ÐÑ¼¥Ð…ÕÑ½µ…Ñ¥…±±ä„ˆ(€€€€€€€€¤(€€€€€€€É•ÑÕÉ¸((€€€¥˜¹½ÐÍ…Ù•‘}¹½Ñ•Ì…¹}¥Í}‰…É•}É••Ñ¥¹}Á¥¹œ¡ÁÉ½µÁÐ°µ•µ½Éä¹•Ñ}Ý…­•}Ý½É‘Ì ¤¤è(€€€€€€€…Ý…¥ÐµÍœ¹É•Á±å}Ñ•áÐ ‰!•ä„]¡…Ð‘¼å½Ô¹••üˆ¤(€€€€€€€É•ÑÕÉ¸((€€€Í…Ù•‘}ÕÁ±½…‘}¹½Ñ”€ô€ ‰q¸ˆ¹©½¥¸¡Í…Ù•‘}¹½Ñ•Ì¤€¬€‰q¸ˆ¤¥˜Í…Ù•‘}¹½Ñ•Ì•±Í”€ˆˆ(€€€™Õ±±}ÁÉ½µÁÐ€ô˜‰íÍ…Ù•‘}ÕÁ±½…‘}¹½Ñ•õíÁÉ½µÁÑôˆ(€€€¡…Ñ}Ñà€ôì(€€€€€€€€‰¡…Ñ}¥ˆè¡…Ð¹¥°(€€€€€€€€‰¡…Ñ}ÑåÁ”ˆè¡…Ð¹ÑåÁ”°(€€€€€€€€‰¡…Ñ}Ñ¥Ñ±”ˆè¡…Ð¹Ñ¥Ñ±”½È¡…Ð¹™¥ÉÍÑ}¹…µ”½È€‰¥É•Ð5•ÍÍ…”ˆ°(€€€€€€€€‰Í•¹‘•É}¥ˆèÕÍ•È¹¥°(€€€€€€€€‰Í•¹‘•É}¹…µ”ˆèÕÍ•È¹™Õ±±}¹…µ”½ÈÕÍ•È¹™¥ÉÍÑ}¹…µ”½È€‰=Ý¹•Èˆ°(€€€€€€€€‰Í•¹‘•É}ÕÍ•É¹…µ”ˆèÕÍ•È¹ÕÍ•É¹…µ”½È€ˆˆ°(€€€€€€€€‰¥Í}½Ý¹•Èˆè¥Í}½Ý¸°(€€€ô(€€€…Íå¹¥¼¹É•…Ñ•}Ñ…Í¬¡½¹Ñ•áÐ¹‰½Ð¹Í•¹‘}¡…Ñ}…Ñ¥½¸¡¡…Ñ}¥õ¡…Ð¹¥°…Ñ¥½¸õ¡…ÑÑ¥½¸¹QeA%9¤¤((€€€ÑÉäè(€€€€€€€É•ÍÕ±Ð€ô…Ý…¥Ð…Íå¹¥¼¹Ñ½}Ñ¡É•…¡…•¹Ð¹ÉÕ¹}ÑÕÉ¸°¡…Ð¹¥°™Õ±±}ÁÉ½µÁÐ°¡…Ð¹ÑåÁ”°¡…Ñ}Ñà¤(€€€€€€€…Ý…¥ÐÍ•¹‘}…•¹Ñ}É•ÍÁ½¹Í”¡ÕÁ‘…Ñ”°½¹Ñ•áÐ°É•ÍÕ±Ð¤(€€€•á•ÁÐá•ÁÑ¥½¸…Ì•áŒè(€€€€€€€±½•È¹•á•ÁÑ¥½¸ ‰ÉÉ½È¡…¹‘±¥¹œµ•ÍÍ…”ˆ¤(€€€€€€€…Ý…¥ÐµÍœ¹É•Á±å}Ñ•áÐ¡˜‹Šv0ÉÉ½Èèí•áôˆ¤(()…Íå¹Œ‘•˜¡…¹‘±•}½¹™¥Éµ…Ñ¥½¸¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€ÅÕ•Éä€ôÕÁ‘…Ñ”¹…±±‰…­}ÅÕ•Éä(€€€¥˜¹½ÐÅÕ•Éä½È¹½ÐÅÕ•Éä¹‘…Ñ„è(€€€€€€€É•ÑÕÉ¸((€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€…•¹Ðè…é•¹Ð€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰…•¹Ð‰t((€€€¥˜¹½Ð¥Í}½Ý¹•È¡ÅÕ•Éä¹™É½µ}ÕÍ•È¹¥°½¹™¥œ¤è(€€€€€€€…Ý…¥ÐÅÕ•Éä¹…¹ÍÝ•È ‰=¹±äÑ¡”½Ý¹•È…¸…ÁÁÉ½Ù”½È…¹•°½µµ…¹‘Ì¸ˆ°Í¡½Ý}…±•ÉÐõQÉÕ”¤(€€€€€€€É•ÑÕÉ¸((€€€…Ý…¥ÐÅÕ•Éä¹…¹ÍÝ•È ¤(€€€…Ñ¥½¸°Ñ½­•¸€ôÅÕ•Éä¹‘…Ñ„¹ÍÁ±¥Ð ˆèˆ°€Ä¤(€€€…ÁÁÉ½Ù•€ô…Ñ¥½¸€ôô€‰…ÁÁÉ½Ù”ˆ(€€€…Ý…¥ÐÅÕ•Éä¹•‘¥Ñ}µ•ÍÍ…•}Ñ•áÐ (€€€€€€€˜‰ì£ŠrÁÁÉ½Ù•œ¥˜…ÁÁÉ½Ù••±Í”€ŸŠv0…¹•±±•ô‰ä½Ý¹•È¸½¹Ñ¥¹Õ¥¹œ¸¸¸ˆ(€€€€¤((€€€É•ÍÕ±Ð€ô…Ý…¥Ð…Íå¹¥¼¹Ñ½}Ñ¡É•…¡…•¹Ð¹É•ÍÕµ•}…ÁÁÉ½Ù•‘}½µµ…¹°Ñ½­•¸°…ÁÁÉ½Ù•¤(€€€…Ý…¥ÐÍ•¹‘}…•¹Ñ}É•ÍÁ½¹Í”¡ÕÁ‘…Ñ”°½¹Ñ•áÐ°É•ÍÕ±Ð¤(()…Íå¹Œ‘•˜¡…¹‘±•}¡…Ñ}©½¥¹}É•ÅÕ•ÍÐ¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€É•Ä€ôÕÁ‘…Ñ”¹¡…Ñ}©½¥¹}É•ÅÕ•ÍÐ(€€€¥˜¹½ÐÉ•Äè(€€€€€€€É•ÑÕÉ¸(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€µ•µ½Éäè5•µ½ÉåMÑ½É”€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t(€€€Ô€ôÉ•Ä¹™É½µ}ÕÍ•È(€€€ÉÕ±•Ì€ôµ•µ½Éä¹•Ñ}µ…Ñ¡¥¹}…ÕÑ½µ…Ñ¥½¹Ì ‰©½¥¹}É•ÅÕ•ÍÐˆ°É•Ä¹¡…Ð¹¥°Ô¹¥°Ô¹ÕÍ•É¹…µ”½È€ˆˆ¤(€€€™½ÈÉÕ±”¥¸ÉÕ±•Ìè(€€€€€€€¥˜ÉÕ±”¹•Ð ‰…Ñ¥½¹}ÑåÁ”ˆ¤€ôô€‰…ÁÁÉ½Ù•}©½¥¹}É•ÅÕ•ÍÐˆè(€€€€€€€€€€€ÑÉäè(€€€€€€€€€€€€€€€…Ý…¥Ð½¹Ñ•áÐ¹‰½Ð¹…ÁÁÉ½Ù•}¡…Ñ}©½¥¹}É•ÅÕ•ÍÐ¡¡…Ñ}¥õÉ•Ä¹¡…Ð¹¥°ÕÍ•É}¥õÔ¹¥¤(€€€€€€€€€€€€€€€µ•µ½Éä¹µ…É­}…ÕÑ½µ…Ñ¥½¹}™¥É•¡ÉÕ±•l‰¥‰t°‘•…Ñ¥Ù…Ñ”õ‰½½°¡ÉÕ±”¹•Ð ‰½¹•}Í¡½Ðˆ¤¤¤(€€€€€€€€€€€€€€€¥˜ÉÕ±”¹•Ð ‰¹½Ñ¥™å}½Ý¹•Èˆ°€Ä¤è(€€€€€€€€€€€€€€€€€€€Ý¡¼€ô˜‰íÔ¹™Õ±±}¹…µ”½ÈÔ¹™¥ÉÍÑ}¹…µ•ô€¡íÔ¹ÕÍ•É¹…µ•ô¤ˆ¥˜Ô¹ÕÍ•É¹…µ”•±Í”˜‰íÔ¹™Õ±±}¹…µ”½ÈÔ¹™¥ÉÍÑ}¹…µ•ô€¡¥õíÔ¹¥‘ô¤ˆ(€€€€€€€€€€€€€€€€€€€…Ý…¥Ð}¹½Ñ¥™å}½Ý¹•ÉÌ (€€€€€€€€€€€€€€€€€€€€€€€½¹Ñ•áÐ¹‰½Ð°(€€€€€€€€€€€€€€€€€€€€€€€½¹™¥œ¹½Ý¹•É}¥‘Ì°(€€€€€€€€€€€€€€€€€€€€€€€˜‹ŠyÈÁÁÉ½Ù•©½¥¸É•ÅÕ•ÍÐ™É½´íÝ¡½ô¥¸íÉ•Ä¹¡…Ð¹Ñ¥Ñ±”½ÈÉ•Ä¹¡…Ð¹¥‘ô¸ˆ°(€€€€€€€€€€€€€€€€€€€€¤(€€€€€€€€€€€•á•ÁÐá•ÁÑ¥½¸…Ì•áŒè(€€€€€€€€€€€€€€€±½•È¹Ý…É¹¥¹œ ‰…¥±•Ñ¼…ÁÁÉ½Ù”©½¥¸É•ÅÕ•ÍÐ¥¸€•Ìè€•Ìˆ°É•Ä¹¡…Ð¹¥°•áŒ¤(€€€€€€€€€€€€€€€¥˜ÉÕ±”¹•Ð ‰¹½Ñ¥™å}½Ý¹•Èˆ°€Ä¤è(€€€€€€€€€€€€€€€€€€€…Ý…¥Ð}¹½Ñ¥™å}½Ý¹•ÉÌ (€€€€€€€€€€€€€€€€€€€€€€€½¹Ñ•áÐ¹‰½Ð°(€€€€€€€€€€€€€€€€€€€€€€€½¹™¥œ¹½Ý¹•É}¥‘Ì°(€€€€€€€€€€€€€€€€€€€€€€€˜‹Šjƒ¾â<…¥±•Ñ¼…ÁÁÉ½Ù”©½¥¸É•ÅÕ•ÍÐ™½ÈíÔ¹¥‘ô¥¸íÉ•Ä¹¡…Ð¹Ñ¥Ñ±”½ÈÉ•Ä¹¡…Ð¹¥‘ôèí•áôˆ°(€€€€€€€€€€€€€€€€€€€€¤(€€€€€€€€€€€‰É•…¬(()…Íå¹Œ‘•˜¡…¹‘±•}¡…Ñ}µ•µ‰•È¡ÕÁ‘…Ñ”èUÁ‘…Ñ”°½¹Ñ•áÐè½¹Ñ•áÑQåÁ•Ì¹U1Q}QeA¤€´ø9½¹”è(€€€´€ôÕÁ‘…Ñ”¹¡…Ñ}µ•µ‰•È(€€€¥˜¹½Ð´è(€€€€€€€É•ÑÕÉ¸(€€€½±‘}ÍÑ…ÑÕÌ€ô´¹½±‘}¡…Ñ}µ•µ‰•È¹ÍÑ…ÑÕÌ(€€€¹•Ý}ÍÑ…ÑÕÌ€ô´¹¹•Ý}¡…Ñ}µ•µ‰•È¹ÍÑ…ÑÕÌ(€€€¥˜¹½Ð€¡½±‘}ÍÑ…ÑÕÌ¥¸ì‰±•™Ðˆ°€‰­¥­•ˆ°€‰É•ÍÑÉ¥Ñ•‰ô…¹¹•Ý}ÍÑ…ÑÕÌ€ôô€‰µ•µ‰•Èˆ¤è(€€€€€€€É•ÑÕÉ¸(€€€½¹™¥œè½¹™¥œ€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t(€€€µ•µ½Éäè5•µ½ÉåMÑ½É”€ô½¹Ñ•áÐ¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t(€€€Ô€ô´¹¹•Ý}¡…Ñ}µ•µ‰•È¹ÕÍ•È(€€€ÉÕ±•Ì€ôµ•µ½Éä¹•Ñ}µ…Ñ¡¥¹}…ÕÑ½µ…Ñ¥½¹Ì ‰µ•µ‰•É}©½¥¸ˆ°´¹¡…Ð¹¥°Ô¹¥°Ô¹ÕÍ•É¹…µ”½È€ˆˆ¤(€€€™½ÈÉÕ±”¥¸ÉÕ±•Ìè(€€€€€€€¥˜ÉÕ±”¹•Ð ‰…Ñ¥½¹}ÑåÁ”ˆ¤€ôô€‰ÁÉ½µ½Ñ•}…‘µ¥¸ˆè(€€€€€€€€€€€ÑÉäè(€€€€€€€€€€€€€€€Á…É…µÌ€ô©Í½¸¹±½…‘Ì¡ÉÕ±”¹•Ð ‰Á…É…µÍ}©Í½¸ˆ¤½È€‰íôˆ¤(€€€€€€€€€€€€€€€É¥¡ÑÌ€ôÁ…É…µÌ¹•Ð ‰É¥¡ÑÌˆ¤½Èì‰…¹}µ…¹…•}¡…ÐˆèQÉÕ•ô(€€€€€€€€€€€€€€€…Ý…¥Ð½¹Ñ•áÐ¹‰½Ð¹ÁÉ½µ½Ñ•}¡…Ñ}µ•µ‰•È¡¡…Ñ}¥õ´¹¡…Ð¹¥°ÕÍ•É}¥õÔ¹¥°€¨©É¥¡ÑÌ¤(€€€€€€€€€€€€€€€µ•µ½Éä¹µ…É­}…ÕÑ½µ…Ñ¥½¹}™¥É•¡ÉÕ±•l‰¥‰t°‘•…Ñ¥Ù…Ñ”õ‰½½°¡ÉÕ±”¹•Ð ‰½¹•}Í¡½Ðˆ¤¤¤(€€€€€€€€€€€€€€€¥˜ÉÕ±”¹•Ð ‰¹½Ñ¥™å}½Ý¹•Èˆ°€Ä¤è(€€€€€€€€€€€€€€€€€€€Ý¡¼€ô˜‰íÔ¹™Õ±±}¹…µ”½ÈÔ¹™¥ÉÍÑ}¹…µ•ô€¡íÔ¹ÕÍ•É¹…µ•ô¤ˆ¥˜Ô¹ÕÍ•É¹…µ”•±Í”˜‰íÔ¹™Õ±±}¹…µ”½ÈÔ¹™¥ÉÍÑ}¹…µ•ô€¡¥õíÔ¹¥‘ô¤ˆ(€€€€€€€€€€€€€€€€€€€…Ý…¥Ð}¹½Ñ¥™å}½Ý¹•ÉÌ (€€€€€€€€€€€€€€€€€€€€€€€½¹Ñ•áÐ¹‰½Ð°(€€€€€€€€€€€€€€€€€€€€€€€½¹™¥œ¹½Ý¹•É}¥‘Ì°(€€€€€€€€€€€€€€€€€€€€€€€˜‹Â~FDAÉ½µ½Ñ•íÝ¡½ôÑ¼…‘µ¥¸¥¸í´¹¡…Ð¹Ñ¥Ñ±”½È´¹¡…Ð¹¥‘ô¸ˆ°(€€€€€€€€€€€€€€€€€€€€¤(€€€€€€€€€€€•á•ÁÐá•ÁÑ¥½¸…Ì•áŒè(€€€€€€€€€€€€€€€±½•È¹Ý…É¹¥¹œ ‰…¥±•Ñ¼ÁÉ½µ½Ñ”€•Ì¥¸€•Ìè€•Ìˆ°Ô¹¥°´¹¡…Ð¹¥°•áŒ¤(€€€€€€€€€€€€€€€¥˜ÉÕ±”¹•Ð ‰¹½Ñ¥™å}½Ý¹•Èˆ°€Ä¤è(€€€€€€€€€€€€€€€€€€€…Ý…¥Ð}¹½Ñ¥™å}½Ý¹•ÉÌ (€€€€€€€€€€€€€€€€€€€€€€€½¹Ñ•áÐ¹‰½Ð°(€€€€€€€€€€€€€€€€€€€€€€€½¹™¥œ¹½Ý¹•É}¥‘Ì°(€€€€€€€€€€€€€€€€€€€€€€€˜‹Šjƒ¾â<…¥±•Ñ¼ÁÉ½µ½Ñ”íÔ¹¥‘ô¥¸í´¹¡…Ð¹Ñ¥Ñ±”½È´¹¡…Ð¹¥‘ôèí•áôˆ°(€€€€€€€€€€€€€€€€€€€€¤(()…Íå¹Œ‘•˜}É•µ¥¹‘•É}Ý½É­•È¡…ÁÁ±¥…Ñ¥½¸èÁÁ±¥…Ñ¥½¸¤€´ø9½¹”è(€€€µ•µ½Éäè5•µ½ÉåMÑ½É”€ô…ÁÁ±¥…Ñ¥½¸¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t(€€€Ý¡¥±”QÉÕ”è(€€€€€€€ÑÉäè(€€€€€€€€€€€¹½Ý}ÑÌ€ôÑ¥µ”¹Ñ¥µ” ¤(€€€€€€€€€€€‘Õ”€ôµ•µ½Éä¹•Ñ}‘Õ•}Ñ…Í­Ì¡¹½Ý}ÑÌ¤(€€€€€€€€€€€™½ÈÑ…Í¬¥¸‘Õ”è(€€€€€€€€€€€€€€€ÑÉäè(€€€€€€€€€€€€€€€€€€€…Ý…¥Ð…ÁÁ±¥…Ñ¥½¸¹‰½Ð¹Í•¹‘}µ•ÍÍ…” (€€€€€€€€€€€€€€€€€€€€€€€¡…Ñ}¥õ¥¹Ð¡Ñ…Í­l‰Ñ…É•Ñ}¡…Ñ}¥‰t¤°(€€€€€€€€€€€€€€€€€€€€€€€Ñ•áÐõ˜‹Š>ÀíÑ…Í­lµ•ÍÍ…”uôˆ°(€€€€€€€€€€€€€€€€€€€€¤(€€€€€€€€€€€€€€€•á•ÁÐá•ÁÑ¥½¸…ÌÍ•¹‘}•áŒè(€€€€€€€€€€€€€€€€€€€±½•È¹Ý…É¹¥¹œ ‰I•µ¥¹‘•È€•ÌÍ•¹™…¥±•è€•Ìˆ°Ñ…Í­l‰¥‰t°Í•¹‘}•áŒ¤(€€€€€€€€€€€€€€€É•Á•…Ð€ô¥¹Ð¡Ñ…Í¬¹•Ð ‰É•Á•…Ñ}¥¹Ñ•ÉÙ…±}Í•Œˆ¤½È€À¤(€€€€€€€€€€€€€€€¹•áÑ}ÉÕ¸€ô€¡¹½Ý}ÑÌ€¬É•Á•…Ð¤¥˜É•Á•…Ð€ø€À•±Í”9½¹”(€€€€€€€€€€€€€€€µ•µ½Éä¹µ…É­}Ñ…Í­}‘½¹”¡¥¹Ð¡Ñ…Í­l‰¥‰t¤°¹•áÑ}ÉÕ¹}…Ðõ¹•áÑ}ÉÕ¸¤(€€€€€€€•á•ÁÐá•ÁÑ¥½¸…Ì•áŒè(€€€€€€€€€€€±½•È¹Ý…É¹¥¹œ ‰I•µ¥¹‘•ÈÝ½É­•È•ÉÉ½Èè€•Ìˆ°•áŒ¤(€€€€€€€…Ý…¥Ð…Íå¹¥¼¹Í±••À È¤(()…Íå¹Œ‘•˜}Á½ÍÑ}¥¹¥Ð¡…ÁÁ±¥…Ñ¥½¸èÁÁ±¥…Ñ¥½¸¤€´ø9½¹”è(€€€…Ý…¥Ð…ÁÁ±¥…Ñ¥½¸¹‰½Ð¹‘•±•Ñ•}Ý•‰¡½½¬¡‘É½Á}Á•¹‘¥¹}ÕÁ‘…Ñ•ÌõQÉÕ”¤(€€€…Íå¹¥¼¹É•…Ñ•}Ñ…Í¬¡}É•µ¥¹‘•É}Ý½É­•È¡…ÁÁ±¥…Ñ¥½¸¤¤(€€€±½•È¹¥¹™¼ ‰±•…É•…¹ä•á¥ÍÑ¥¹œQ•±•É…´Ý•‰¡½½¬…¹ÍÑ…ÉÑ•É•µ¥¹‘•ÈÝ½É­•È¸ˆ¤(()‘•˜µ…¥¸ ¤€´ø9½¹”è(€€€½¹™¥œ€ô½¹™¥œ ¤(€€€½¹™¥œ¹Ù…±¥‘…Ñ” ¤(€€€}ÍÑ…ÉÑ}¡•…±Ñ¡}Í•ÉÙ•È¡½¹™¥œ¹Á½ÉÐ¤(€€€µ•µ½Éä€ô5•µ½ÉåMÑ½É”¡½¹™¥œ¹‘‰}Á…Ñ °‘…Ñ…‰…Í•}ÕÉ°õ½¹™¥œ¹‘…Ñ…‰…Í•}ÕÉ°¤(€€€…•¹Ð€ô…é•¹Ð¡½¹™¥œ°µ•µ½Éä¤(€€€Ñ¡É•…‘¥¹œ¹Q¡É•…¡Ñ…É•Ðõ…•¹Ð¹Ñ½½±‰½à¹Ý…ÉµÕÁ}µ¥É…”°‘…•µ½¸õQÉÕ”¤¹ÍÑ…ÉÐ ¤((€€€…ÁÀ€ô€ (€€€€€€€ÁÁ±¥…Ñ¥½¸¹‰Õ¥±‘•È ¤(€€€€€€€€¹Ñ½­•¸¡½¹™¥œ¹Ñ•±•É…µ}‰½Ñ}Ñ½­•¸¤(€€€€€€€€¹½¹ÕÉÉ•¹Ñ}ÕÁ‘…Ñ•Ì¡QÉÕ”¤(€€€€€€€€¹Á½ÍÑ}¥¹¥Ð¡}Á½ÍÑ}¥¹¥Ð¤(€€€€€€€€¹‰Õ¥± ¤(€€€€¤(€€€…ÁÀ¹‰½Ñ}‘…Ñ…l‰½¹™¥œ‰t€ô½¹™¥œ(€€€…ÁÀ¹‰½Ñ}‘…Ñ…l‰µ•µ½Éä‰t€ôµ•µ½Éä(€€€…ÁÀ¹‰½Ñ}‘…Ñ…l‰…•¹Ð‰t€ô…•¹Ð((€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰ÍÑ…ÉÐˆ°µ‘}ÍÑ…ÉÐ¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰Ý¡½…µ¤ˆ°µ‘}Ý¡½…µ¤¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰‘•‰Õœˆ°µ‘}‘•‰Õœ¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰É•Í•Ðˆ°µ‘}É•Í•Ð¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰•¹Øˆ°µ‘}•¹Ø¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰µ•µ½Éäˆ°µ‘}µ•µ½Éä¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰±•…É¹¥¹Ìˆ°µ‘}±•…É¹¥¹Ì¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰…Á¥Ìˆ°µ‘}…Á¥Ì¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ˆÁÉ½Ù¥‘•ÉÌˆ°µ‘}ÁÉ½Ù¥‘•ÉÌ¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰…‘‘…Á¤ˆ°µ‘}…‘‘…Á¤¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰É•ÍÑ…ÉÐˆ°µ‘}É•ÍÑ…ÉÐ¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡½µµ…¹‘!…¹‘±•È ‰…Í¬ˆ°¡…¹‘±•}µ•ÍÍ…”¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡¡…Ñ)½¥¹I•ÅÕ•ÍÑ!…¹‘±•È¡¡…¹‘±•}¡…Ñ}©½¥¹}É•ÅÕ•ÍÐ¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡¡…Ñ5•µ‰•É!…¹‘±•È¡¡…¹‘±•}¡…Ñ}µ•µ‰•È°¡…Ñ5•µ‰•É!…¹‘±•È¹!Q}55	H¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È¡…±±‰…­EÕ•Éå!…¹‘±•È¡¡…¹‘±•}½¹™¥Éµ…Ñ¥½¸°Á…ÑÑ•É¸õÈ‰x¡…ÁÁÉ½Ù•ñ‘•¹ä¤èˆ¤¤(€€€…ÁÀ¹…‘‘}¡…¹‘±•È (€€€€€€€5•ÍÍ…•!…¹‘±•È (€€€€€€€€€€€€¡™¥±Ñ•ÉÌ¹QaPð™¥±Ñ•ÉÌ¹A!=Q<ð™¥±Ñ•ÉÌ¹½Õµ•¹Ð¹10ð™¥±Ñ•ÉÌ¹MÑ¥­•È¹10¤€˜ù™¥±Ñ•ÉÌ¹=559°(€€€€€€€€€€€¡…¹‘±•}µ•ÍÍ…”°(€€€€€€€€¤(€€€€¤((€€€±½•È¹¥¹™¼ ‰…è€•ÌÍÑ…ÉÑ¥¹œ¥¸½¹ÕÉÉ•¹ÐÁ½±±¥¹œµ½‘”¸¸¸ˆ°	=Q}YIM%=8¤(€€€…ÁÀ¹ÉÕ¹}Á½±±¥¹œ (€€€€€€€Á½±±}¥¹Ñ•ÉÙ…°ôÀ¸À°(€€€€€€€Ñ¥µ•½ÕÐôÄÀ°(€€€€€€€‘É½Á}Á•¹‘¥¹}ÕÁ‘…Ñ•ÌõQÉÕ”°(€€€€€€€…±±½Ý•‘}ÕÁ‘…Ñ•ÌõUÁ‘…Ñ”¹11}QeAL°(€€€€€€¤
+    await update.effective_message.reply_text("Cleared conversation history for this chat.")
+
+
+async def cmd_env(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("â›” Unauthorized.")
+        return
+    profile = get_environment_profile(config.workspace_dir, config.base_dir)
+    await update.effective_message.reply_text(f"Environment:\n{json.dumps(profile, indent=2)}")
+
+
+async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("â›” Unauthorized.")
+        return
+    memory: MemoryStore = context.bot_data["memory"]
+    facts = memory.recall()
+    text = json.dumps(facts, indent=2, ensure_ascii=False) if facts else "No saved facts yet."
+    await update.effective_message.reply_text(f"Saved Facts:\n{text}")
+
+
+async def cmd_learnings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("â›” Unauthorized.")
+        return
+    memory: MemoryStore = context.bot_data["memory"]
+    items = memory.get_learnings(limit=30)
+    text = json.dumps(items, indent=2, ensure_ascii=False) if items else "No learned lessons yet."
+    for chunk in split_message(f"Learned Lessons:\n{text}"):
+        await update.effective_message.reply_text(chunk)
+
+
+async def cmd_apis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("â›” Unauthorized.")
+        return
+    memory: MemoryStore = context.bot_data["memory"]
+    apis = memory.list_custom_apis(limit=30)
+    text = json.dumps(apis, indent=2, ensure_ascii=False) if apis else "No saved external APIs yet."
+    for chunk in split_message(f"Saved APIs:\n{text}"):
+        await update.effective_message.reply_text(chunk)
+
+
+async def cmd_providers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("â›” Unauthorized.")
+        return
+    memory: MemoryStore = context.bot_data["memory"]
+    providers = memory.list_providers()
+    text = json.dumps(providers, indent=2, ensure_ascii=False) if providers else "No AI providers configured."
+    await update.effective_message.reply_text(f"AI Providers:\n{text}")
+
+
+async def cmd_addapi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    agent: DazAgent = context.bot_data["agent"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("â›” Unauthorized.")
+        return
+    args = context.args or []
+    if not args:
+        await update.effective_message.reply_text(
+            "Usage: /addapi <base_url> [model] [api_key]\n"
+            "Or just paste the URL in plain English!"
+        )
+        return
+    base_url = args[0]
+    model = args[1] if len(args) >= 2 else ""
+    api_key = args[2] if len(args) >= 3 else ""
+    asyncio.create_task(context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING))
+    res = await asyncio.to_thread(
+        agent.toolbox.add_ai_provider,
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        activate=True,
+    )
+    await update.effective_message.reply_text(json.dumps(res, indent=2))
+
+
+async def cmd_restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("â›” Unauthorized.")
+        return
+    await update.effective_message.reply_text("ðŸ”„ Restarting Daz...")
+    await asyncio.sleep(0.5)
+    _perform_restart()
+
+
+def _should_respond_in_group(
+    update: Update,
+    bot_username: str,
+    bot_id: int,
+    wake_words: list[str] | None = None,
+) -> tuple[bool, str]:
+    msg = update.effective_message
+    if not msg:
+        return False, ""
+    text = (msg.text or msg.caption or "").strip()
+    if not text:
+        return False, ""
+    mention = f"@{bot_username}" if bot_username else ""
+
+    if mention and mention.lower() in text.lower():
+        cleaned = re.sub(re.escape(mention), "", text, flags=re.IGNORECASE).strip()
+        return True, cleaned or text
+
+    if msg.reply_to_message and msg.reply_to_message.from_user:
+        if msg.reply_to_message.from_user.id == bot_id:
+            return True, text
+
+    if text.startswith("/ask "):
+        return True, text[5:].strip()
+
+    for word in (wake_words or ["daz", "dazai"]):
+        w = word.strip()
+        if w and re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", text):
+            return True, text
+
+    return False, ""
+
+
+
+def _is_bare_greeting_ping(text: str, wake_words: list[str]) -> bool:
+    """Return True if the message is only a wake word and/or a short greeting."""
+    cleaned = text.strip()
+    for w in wake_words:
+        ww = w.strip()
+        if ww:
+            cleaned = re.sub(rf"(?i)(?<!\w){re.escape(ww)}(?!\w)", " ", cleaned)
+    cleaned = re.sub(r"[^\w\s]", " ", cleaned).strip().lower()
+    if not cleaned:
+        return True
+    greetings = {"hi", "hello", "hey", "yo", "sup", "hola", "hii", "heyy", "hlo", "bro", "oi"}
+    tokens = [t for t in cleaned.split() if t]
+    return bool(tokens) and all(t in greetings for t in tokens) and len(tokens) <= 3
+
+
+async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
+    for oid in sorted(owner_ids):
+        try:
+            await bot.send_message(chat_id=oid, text=message)
+        except Exception as exc:
+            logger.warning("Failed to notify owner %s: %s", oid, exc)
+
+
+async def _process_message_automations(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    memory: MemoryStore,
+    config: Config,
+) -> None:
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or not user or chat.type == ChatType.PRIVATE:
+        return
+    msg_text = (msg.text or msg.caption or "").strip()
+    rules = memory.get_matching_automations("message", chat.id, user.id, user.username or "")
+    if not rules:
+        return
+    sender_label = user.full_name or user.first_name or str(user.id)
+    if user.username:
+        sender_label += f" (@{user.username})"
+    chat_label = chat.title or str(chat.id)
+    for rule in rules:
+        kw = str(rule.get("keyword_filter") or "").strip()
+        if kw and kw.lower() not in msg_text.lower():
+            continue
+        memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+        if rule.get("notify_owner", 1):
+            preview = msg_text or "[media/non-text message]"
+            await _notify_owners(
+                context.bot,
+                config.owner_ids,
+                f"ðŸ”” Update from {chat_label}\n{sender_label} (id={user.id}) texted:\n{preview}",
+            )
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
+    agent: DazAgent = context.bot_data["agent"]
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or not user:
+        return
+
+    is_private = chat.type == ChatType.PRIVATE
+    prompt = (msg.text or msg.caption or "").strip()
+
+    if not is_private:
+        await _process_message_automations(update, context, memory, config)
+        wake_words = memory.get_wake_words()
+        should_reply, cleaned = _should_respond_in_group(
+            update,
+            context.bot.username or "",
+            context.bot.id,
+            wake_words=wake_words,
+        )
+        if not should_reply:
+            return
+        prompt = cleaned
+
+    allowed, is_own = memory.evaluate_access(user.id, chat.id, chat.type, config.owner_ids)
+    if not allowed:
+        if is_private and not is_own:
+            await msg.reply_text("â›” Sorry, I only obey my owner.")
+        return
+
+    replied = msg.reply_to_message
+    has_direct_media = bool(msg.document or msg.photo or msg.sticker)
+    has_replied_media = bool(replied and (replied.document or replied.photo or replied.sticker))
+    if (has_direct_media or has_replied_media) and not is_own:
+        await msg.reply_text("â›” Unauthorized: only my owner can send tasks or files.")
+        return
+
+    saved_notes: list[str] = []
+    if has_direct_media:
+        dl = await _download_media_from_message(msg, config.workspace_dir, "Uploaded")
+        if dl:
+            dest, note = dl
+            saved_notes.append(note)
+            if not prompt:
+                prompt = f"I sent {dest.name}. Analyze it with understand_image (if it's an image) and tell me what's in it."
+    if has_replied_media and replied is not None:
+        dl_rep = await _download_media_from_message(replied, config.workspace_dir, "Replied")
+        if dl_rep:
+            dest_rep, note_rep = dl_rep
+            saved_notes.append(note_rep)
+            if not prompt:
+                prompt = f"I replied to {dest_rep.name}. Inspect it."
+
+    if not prompt:
+        return
+
+    if replied and replied.from_user and replied.from_user.id != context.bot.id:
+        ru = replied.from_user
+        ru_name = ru.full_name or ru.first_name or "User"
+        ru_tag = f"@{ru.username}" if ru.username else "no-username"
+        saved_notes.append(f"[Replying to user: {ru_name} ({ru_tag}, id={ru.id})]")
+
+    if memory.get_active_provider() is None:
+        extracted = _extract_provider_from_text(prompt)
+        if extracted:
+            base_url, model, api_key = extracted
+            asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
+            res = await asyncio.to_thread(
+                agent.toolbox.add_ai_provider,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                activate=True,
+            )
+            if res.get("status") == "saved_and_activated":
+                await msg.reply_text(
+                    f"âœ… Connected and activated AI API!\n"
+                    f"Name: {res['name']}\n"
+                    f"Model: {res['model']}\n"
+                    f"Keyless: {res['keyless']}\n\n"
+                    "Now send me any task in plain English!"
+                )
+            else:
+                await msg.reply_text(f"âŒ Could not connect to that API:\n{json.dumps(res, indent=2)}")
+            return
+
+        await msg.reply_text(
+            "No AI API is connected yet. Just send me your API URL here in chat "
+            "(e.g. `https://your-api.com/v1` or `https://your-api.com/v1 model llama3 key sk-...`) "
+            "and I'll connect to it automatically!"
+        )
+        return
+
+    if not saved_notes and _is_bare_greeting_ping(prompt, memory.get_wake_words()):
+        await msg.reply_text("Hey! What do you need?")
+        return
+
+    saved_upload_note = ("\n".join(saved_notes) + "\n") if saved_notes else ""
+    full_prompt = f"{saved_upload_note}{prompt}"
+    chat_ctx = {
+        "chat_id": chat.id,
+        "chat_type": chat.type,
+        "chat_title": chat.title or chat.first_name or "Direct Message",
+        "sender_id": user.id,
+        "sender_name": user.full_name or user.first_name or "Owner",
+        "sender_username": user.username or "",
+        "is_owner": is_own,
+    }
+    asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
+
+    try:
+        result = await asyncio.to_thread(agent.run_turn, chat.id, full_prompt, chat.type, chat_ctx)
+        await send_agent_response(update, context, result)
+    except Exception as exc:
+        logger.exception("Error handling message")
+        await msg.reply_text(f"âŒ Error: {exc}")
+
+
+async def handle_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    config: Config = context.bot_data["config"]
+    agent: DazAgent = context.bot_data["agent"]
+
+    if not is_owner(query.from_user.id, config):
+        await query.answer("Only the owner can approve or cancel commands.", show_alert=True)
+        return
+
+    await query.answer()
+    action, token = query.data.split(":", 1)
+    approved = action == "approve"
+    await query.edit_message_text(
+        f"{'âœ… Approved' if approved else 'âŒ Cancelled'} by owner. Continuing..."
+    )
+
+    result = await asyncio.to_thread(agent.resume_approved_command, token, approved)
+    await send_agent_response(update, context, result)
+
+
+async def handle_chat_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    req = update.chat_join_request
+    if not req:
+        return
+    config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
+    u = req.from_user
+    rules = memory.get_matching_automations("join_request", req.chat.id, u.id, u.username or "")
+    for rule in rules:
+        if rule.get("action_type") == "approve_join_request":
+            try:
+                await context.bot.approve_chat_join_request(chat_id=req.chat.id, user_id=u.id)
+                memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+                if rule.get("notify_owner", 1):
+                    who = f"{u.full_name or u.first_name} (@{u.username})" if u.username else f"{u.full_name or u.first_name} (id={u.id})"
+                    await _notify_owners(
+                        context.bot,
+                        config.owner_ids,
+                        f"âœ… Approved join request from {who} in {req.chat.title or req.chat.id}.",
+                    )
+            except Exception as exc:
+                logger.warning("Failed to approve join request in %s: %s", req.chat.id, exc)
+                if rule.get("notify_owner", 1):
+                    await _notify_owners(
+                        context.bot,
+                        config.owner_ids,
+                        f"âš ï¸ Failed to approve join request for {u.id} in {req.chat.title or req.chat.id}: {exc}",
+                    )
+            break
+
+
+async def handle_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cm = update.chat_member
+    if not cm:
+        return
+    old_status = cm.old_chat_member.status
+    new_status = cm.new_chat_member.status
+    if not (old_status in {"left", "kicked", "restricted"} and new_status == "member"):
+        return
+    config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
+    u = cm.new_chat_member.user
+    rules = memory.get_matching_automations("member_join", cm.chat.id, u.id, u.username or "")
+    for rule in rules:
+        if rule.get("action_type") == "promote_admin":
+            try:
+                params = json.loads(rule.get("params_json") or "{}")
+                rights = params.get("rights") or {"can_manage_chat": True}
+                await context.bot.promote_chat_member(chat_id=cm.chat.id, user_id=u.id, **rights)
+                memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+                if rule.get("notify_owner", 1):
+                    who = f"{u.full_name or u.first_name} (@{u.username})" if u.username else f"{u.full_name or u.first_name} (id={u.id})"
+                    await _notify_owners(
+                        context.bot,
+                        config.owner_ids,
+                        f"ðŸ‘‘ Promoted {who} to admin in {cm.chat.title or cm.chat.id}.",
+                    )
+            except Exception as exc:
+                logger.warning("Failed to promote %s in %s: %s", u.id, cm.chat.id, exc)
+                if rule.get("notify_owner", 1):
+                    await _notify_owners(
+                        context.bot,
+                        config.owner_ids,
+                        f"âš ï¸ Failed to promote {u.id} in {cm.chat.title or cm.chat.id}: {exc}",
+                    )
+
+
+async def _reminder_worker(application: Application) -> None:
+    memory: MemoryStore = application.bot_data["memory"]
+    while True:
+        try:
+            now_ts = time.time()
+            due = memory.get_due_tasks(now_ts)
+            for task in due:
+                try:
+                    await application.bot.send_message(
+                        chat_id=int(task["target_chat_id"]),
+                        text=f"â° {task['message']}",
+                    )
+                except Exception as send_exc:
+                    logger.warning("Reminder %s send failed: %s", task["id"], send_exc)
+                repeat = int(task.get("repeat_interval_sec") or 0)
+                next_run = (now_ts + repeat) if repeat > 0 else None
+                memory.mark_task_done(int(task["id"]), next_run_at=next_run)
+        except Exception as exc:
+            logger.warning("Reminder worker error: %s", exc)
+        await asyncio.sleep(2)
+
+
+async def _post_init(application: Application) -> None:
+    await application.bot.delete_webhook(drop_pending_updates=True)
+    asyncio.create_task(_reminder_worker(application))
+    logger.info("Cleared any existing Telegram webhook and started reminder worker.")
+
+
+def main() -> None:
+    config = Config()
+    config.validate()
+    _start_health_server(config.port)
+    memory = MemoryStore(config.db_path, database_url=config.database_url)
+    agent = DazAgent(config, memory)
+    threading.Thread(target=agent.toolbox.warmup_mirage, daemon=True).start()
+
+    app = (
+        Application.builder()
+        .token(config.telegram_bot_token)
+        .concurrent_updates(True)
+        .post_init(_post_init)
+        .build()
+    )
+    app.bot_data["config"] = config
+    app.bot_data["memory"] = memory
+    app.bot_data["agent"] = agent
+
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("whoami", cmd_whoami))
+    app.add_handler(CommandHandler("debug", cmd_debug))
+    app.add_handler(CommandHandler("reset", cmd_reset))
+    app.add_handler(CommandHandler("env", cmd_env))
+    app.add_handler(CommandHandler("memory", cmd_memory))
+    app.add_handler(CommandHandler("learnings", cmd_learnings))
+    app.add_handler(CommandHandler("apis", cmd_apis))
+    app.add_handler(CommandHandler("providers", cmd_providers))
+    app.add_handler(CommandHandler("addapi", cmd_addapi))
+    app.add_handler(CommandHandler("restart", cmd_restart))
+    app.add_handler(CommandHandler("ask", handle_message))
+    app.add_handler(ChatJoinRequestHandler(handle_chat_join_request))
+    app.add_handler(ChatMemberHandler(handle_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(CallbackQueryHandler(handle_confirmation, pattern=r"^(approve|deny):"))
+    app.add_handler(
+        MessageHandler(
+            (filters.TEXT | filters.PHOTO | filters.Document.ALL | filters.Sticker.ALL) & ~filters.COMMAND,
+            handle_message,
+        )
+    )
+
+    logger.info("Daz %s starting in concurrent polling mode...", BOT_VERSION)
+    app.run_polling(
+        poll_interval=0.0,
+        timeout=10,
+        drop_pending_updates=True,
+        allowed_updates=Update.ALL_TYPES,
+    )
+
+
+if __name__ == "__main__":
+    main()

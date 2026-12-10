@@ -88,7 +88,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "description": "List all saved external APIs and their use cases.",
         "parameters": {
             "type": "object",
-          "properties": {"query": {"type": "string", "description": "Optional keyword filter"}},
+            "properties": {"query": {"type": "string", "description": "Optional keyword filter"}},
         },
     },
     {
@@ -246,10 +246,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "list_ai_providers",
         "description": "List all saved custom AI APIs and show which one is currently active.",
-        "parameters": {
-            "type": "object",
-            "properties": {},
-        },
+        "parameters": {"type": "object", "properties": {}},
     },
     {
         "name": "switch_ai_provider",
@@ -336,7 +333,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "description": "Delete an automation rule by rule_id.",
         "parameters": {
             "type": "object",
-          "properties": {"rule_id": {"type": "integer", "description": "Automation rule ID"}},
+            "properties": {"rule_id": {"type": "integer", "description": "Automation rule ID"}},
             "required": ["rule_id"],
         },
     },
@@ -382,7 +379,7 @@ class DazAgent:
         self.toolbox = AgentToolbox(config, memory)
         self.pending_approvals: dict[str, dict[str, Any]] = {}
         self.last_trace: list[dict[str, Any]] = []
-        self._last_action_by_chat: dict[int, tuple[src, str, bool]] = {}
+        self._last_action_by_chat: dict[int, tuple[str, str, bool]] = {}
         self._env_profile = get_environment_profile(self.config.workspace_dir, self.config.base_dir)
         self._seed_default_provider()
 
@@ -443,7 +440,7 @@ class DazAgent:
             )
 
     def _get_active_provider(self) -> dict[str, Any]:
-        active = self.memory.get_active_providen()
+        active = self.memory.get_active_provider()
         if active:
             return active
         raise RuntimeError(
@@ -468,13 +465,13 @@ class DazAgent:
         if saved_apis:
             api_items = "; ".join(
                 f"{a['name']} [{a['use_case']}] -> {a['http_method']} {a['base_url']}"
-                + (f" (hint: {+a['response_hint']})" if a.get("response_hint") else "")
+                + (f" (hint: {a['response_hint']})" if a.get("response_hint") else "")
                 for a in saved_apis
             )
             apis_line = f"Saved APIs (call with `call_api`): {api_items}\n"
         learnings_line = ""
         if learnings:
-            formatted = "; ".join(f"[{l['category']}] {l['topic']}: {+l['lesson']}" for l in learnings)
+            formatted = "; ".join(f"[{l['category']}] {l['topic']}: {l['lesson']}" for l in learnings)
             learnings_line = f"Learned Lessons (apply these!): {formatted}\n"
 
         chat_id = chat_ctx.get("chat_id")
