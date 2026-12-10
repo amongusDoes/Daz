@@ -35,7 +35,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v22.2 (Natural AI replies for all messages)"
+BOT_VERSION = "v23 (Working group/private/always-reply rules)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -409,6 +409,7 @@ def _should_respond_in_group(
     return False, ""
 
 
+
 async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
     for oid in sorted(owner_ids):
         try:
@@ -465,16 +466,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     if not is_private:
         await _process_message_automations(update, context, memory, config)
-        wake_words = memory.get_wake_words()
-        should_reply, cleaned = _should_respond_in_group(
-            update,
-            context.bot.username or "",
-            context.bot.id,
-            wake_words=wake_words,
-        )
-        if not should_reply:
-            return
-        prompt = cleaned
+        if memory.should_require_wake_word(chat.id):
+            wake_words = memory.get_wake_words()
+            should_reply, cleaned = _should_respond_in_group(
+                update,
+                context.bot.username or "",
+                context.bot.id,
+                wake_words=wake_words,
+            )
+            if not should_reply:
+                return
+            prompt = cleaned
 
     allowed, is_own = memory.evaluate_access(user.id, chat.id, chat.type, config.owner_ids)
     if not allowed:
