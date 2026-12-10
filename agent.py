@@ -1,4 +1,5 @@
 import json
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -371,6 +372,142 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+
+SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
+    {
+        "module_key": "telegram_admin",
+        "title": "Telegram Bot & Group Admin",
+        "category": "telegram",
+        "content": (
+            "Call telegram_api(method, params). "
+            "Bot profile: setMyName, setMyDescription, setMyProfilePhoto. "
+            "Group chat: setChatDescription, setChatTitle, setChatPhoto, pinChatMessage using the exact chat_id from <context>. "
+            "Never call sendMessage just to reply."
+        ),
+    },
+    {
+        "module_key": "response_rules",
+        "title": "Wake Words & Response Scope",
+        "category": "access",
+        "content": (
+            "MUST call set_response_rule (never just say Got it) for group/private/reply/mute/always-reply rules: "
+            "groups_disabled=True/False, private_disabled=True/False, always_reply=True/False, only_this_chat=True/False, mode='owner_only'|'everyone'|'muted'. "
+            "Use manage_wake_words(action='add'|'remove'|'set'|'list', words=[...]) for trigger names. "
+            "If 'this person' has no user_id/reply, ask to reply to them or send their ID."
+        ),
+    },
+    {
+        "module_key": "automations",
+        "title": "Automations & Reminders",
+        "category": "automation",
+        "content": (
+            "Use create_automation for join_request->approve_join_request, message->notify_owner, member_join->promote_admin. "
+            "Ask for reply or user ID if target person is unspecified. "
+            "Use schedule_reminder(message, delay_seconds/run_at_iso, target_chat_id) for timed messages."
+        ),
+    },
+    {
+        "module_key": "external_apis",
+        "title": "External HTTP APIs & Media Fetch",
+        "category": "api",
+        "content": (
+            "Save user-provided APIs with save_api(name, use_case, base_url, http_method, params_template, response_hint). "
+            "Execute saved APIs via call_api(name, params). Download image URLs with fetch_image(url) and send via send_file_to_chat(path)."
+        ),
+    },
+    {
+        "module_key": "images",
+        "title": "Image Analysis (Cactus Mirage)",
+        "category": "vision",
+        "content": (
+            "Call understand_image(path) ONLY when asked to describe, analyze, or OCR an image. "
+            "Never call understand_image when asked to set/use/send an image."
+        ),
+    },
+    {
+        "module_key": "system_code",
+        "title": "Shell, Python, Files & Web",
+        "category": "system",
+        "content": (
+            "Use run_shell, run_python, read_file, write_file, list_directory, inspect_environment, or web_fetch for code, files, or web docs."
+        ),
+    },
+    {
+        "module_key": "memory",
+        "title": "Facts, Learnings & AI Providers",
+        "category": "memory",
+        "content": (
+            "Use remember_fact/recall_facts for facts, learn_lesson/recall_learnings for workflow fixes, "
+            "and add_ai_provider/list_ai_providers/switch_ai_provider/remove_ai_provider for LLM endpoints."
+        ),
+    },
+]
+
+INTENT_TOOL_GROUPS: dict[str, set[str]] = {
+    "telegram_admin": {"telegram_api", "fetch_image", "send_file_to_chat"},
+    "response_rules": {"set_response_rule", "manage_wake_words"},
+    "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder"},
+    "external_apis": {"save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat", "web_fetch"},
+    "images": {"understand_image", "fetch_image", "send_file_to_chat", "telegram_api"},
+    "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_fetch", "send_file_to_chat"},
+    "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
+    "general": {"telegram_api", "call_api", "web_fetch", "remember_fact", "learn_lesson", "set_response_rule"},
+}
+
+STATIC_CORE_PROMPT = (
+    "<identity>You are Daz, an autonomous Telegram AI agent.</identity>\n"
+    "<core_rules>\n"
+    "1. Never claim an action succeeded unless a tool call actually ran and succeeded.\n"
+    "2. Never call telegram_api(sendMessage) just to reply—your text reply is sent automatically.\n"
+    "3. Output clean, natural text; never dump raw JSON unless explicitly asked.\n"
+    "4. Reply in 1-2 short, direct sentences. Never list capabilities unless asked.\n"
+    "</core_rules>"
+)
+
+
+def classify_intents(user_message: str) -> set[str]:
+    low = (user_message or "").strip().lower()
+    cleaned = re.sub(r"[^a-z0-9\s]", "", low).strip()
+    greetings = {
+        "hi", "hello", "hey", "yo", "sup", "wassup", "whatsup", "whats up",
+        "daz", "dazai", "hi daz", "hello daz", "hey daz", "yo daz",
+        "good morning", "good evening", "good night", "gm", "gn", "k", "ok", "okay",
+    }
+    if cleaned in greetings and "[" not in low and "http" not in low:
+        return {"greeting"}
+
+    intents: set[str] = set()
+    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "profile", "photo", "pin", "unpin", "bot name", "setmy", "setchat", "telegram")):
+        intents.add("telegram_admin")
+    if any(k in low for k in ("reply", "respond", "wake", "mute", "allow", "private", "privately", "groups", "every message", "without your name", "without my name", "only to me")):
+        intents.add("response_rules")
+    if any(k in low for k in ("join request", "accept", "remind", "reminder", "notify", "promote", "admin", "schedule", "every ", "after ", "when ", "automate")):
+        intents.add("automations")
+    if any(k in low for k in ("http://", "https://", "api", "endpoint", "pinterest", "search ", "fetch ", "call ")):
+        intents.add("external_apis")
+    if any(k in low for k in ("image", "photo", "picture", "sticker", "analyze", "describe", "ocr", "read text", "mirage", "[uploaded", "[replied")):
+        intents.add("images")
+    if any(k in low for k in ("shell", "bash", "python", "code", "script", "file", "dir", "folder", "env", "read ", "write ", "run ", "exec")):
+        intents.add("system_code")
+    if any(k in low for k in ("remember", "recall", "forget", "learn", "lesson", "provider", "model", "fact")):
+        intents.add("memory")
+
+    if not intents:
+        intents.add("general")
+    return intents
+
+
+def select_tools_for_intents(intents: set[str], all_schemas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if intents == {"greeting"}:
+        return []
+    allowed_names: set[str] = set()
+    for intent in intents:
+        allowed_names |= INTENT_TOOL_GROUPS.get(intent, set())
+    if not allowed_names:
+        allowed_names = INTENT_TOOL_GROUPS["general"]
+    return [t for t in all_schemas if t["name"] in allowed_names]
+
+
 class DazAgent:
     """Autonomous Telegram AI Agent named Daz."""
 
@@ -384,6 +521,7 @@ class DazAgent:
         self._last_action_by_chat: dict[int, tuple[str, str, bool]] = {}
         self._env_profile = get_environment_profile(self.config.workspace_dir, self.config.base_dir)
         self._seed_default_provider()
+        self.memory.seed_prompt_modules(SPECIALIZED_PROMPT_MODULES)
 
         self._tool_map = {
             "inspect_environment": self.toolbox.inspect_environment,
@@ -453,29 +591,10 @@ class DazAgent:
         self,
         chat_ctx: dict[str, Any],
         active_provider: dict[str, Any],
+        intents: set[str] | None = None,
+        user_query: str = "",
     ) -> str:
-        env = self._env_profile
-        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        wake_words = self.memory.get_wake_words()
-        access_summary = self.memory.get_access_summary()
-        automations = self.memory.list_automation_rules(active_only=True)
-        facts = self.memory.recall()
-        learnings = self.memory.get_learnings(limit=15)
-        saved_apis = self.memory.list_custom_apis(limit=15)
-        facts_line = f"Facts: {json.dumps(facts, ensure_ascii=False)}\n" if facts else ""
-        apis_line = ""
-        if saved_apis:
-            api_items = "; ".join(
-                f"{a['name']} [{a['use_case']}] -> {a['http_method']} {a['base_url']}"
-                + (f" (hint: {a['response_hint']})" if a.get("response_hint") else "")
-                for a in saved_apis
-            )
-            apis_line = f"Saved APIs (call with `call_api`): {api_items}\n"
-        learnings_line = ""
-        if learnings:
-            formatted = "; ".join(f"[{l['category']}] {l['topic']}: {l['lesson']}" for l in learnings)
-            learnings_line = f"Learned Lessons (apply these!): {formatted}\n"
-
+        active_intents = intents or {"general"}
         chat_id = chat_ctx.get("chat_id")
         chat_type = chat_ctx.get("chat_type", "private")
         chat_title = chat_ctx.get("chat_title") or "Direct Message"
@@ -484,34 +603,57 @@ class DazAgent:
         sender_id = chat_ctx.get("sender_id")
         sender_tag = f"@{sender_username}" if sender_username else f"id={sender_id}"
         is_owner = bool(chat_ctx.get("is_owner", True))
-        auto_line = (
-            f"Active Automations: {json.dumps(automations[:10], ensure_ascii=False)}\n"
-            if automations else ""
-        )
 
-        return (
-            "You are Daz, an autonomous Telegram AI agent.\n"
-            f"Current Time: {now_utc} (epoch={int(time.time())})\n"
-            f"Current Chat: id={chat_id}, type={chat_type}, title={json.dumps(chat_title, ensure_ascii=False)} | "
-            f"Sender: {sender_name} ({sender_tag}, id={sender_id}, is_owner={is_owner})\n"
-            f"Wake Words: {', '.join(wake_words)}\n"
-            f"Response Rules: {json.dumps(access_summary, ensure_ascii=False)}\n"
-            f"{auto_line}"
-            f"AI: {active_provider.get('name')} ({active_provider.get('model')}) | "
-            f"Host: {env.get('os')} Python {env.get('python_version')} | Workspace: {env.get('workspace_dir')}\n"
-            f"{facts_line}"
-            f"{apis_line}"
-            f"{learnings_line}"
-            "Rules:\n"
-            "1. NEVER hallucinate or claim you saved, searched, found, sent, or updated anything unless a tool call actually ran and succeeded.\n"
-            f"2. Telegram Bot API: call `telegram_api(method=..., params=...)`. For bot profile actions use `setMyName`/`setMyDescription`/`setMyProfilePhoto`. For actions in THIS chat/group (e.g. `setChatDescription`, `setChatTitle`, `setChatPhoto`, `pinChatMessage`), ALWAYS use `chat_id={chat_id}`. Do NOT call `sendMessage` just to reply to the user—your normal text response is already sent.\n"
-            "3. Wake Words & Response Scope: use `manage_wake_words` to add/remove/list trigger names. Use `set_response_rule` to control who/where you respond (chat, user, global, only_this_chat, private_disabled, groups_disabled, always_reply). If the owner says 'this person' without replying to someone or providing a user ID, ask them to reply to that person's message or send their user ID.\n"
-            "4. Automations & Reminders: use `create_automation` for event rules (join_request -> approve_join_request, message -> notify_owner, member_join -> promote_admin). Ask for user ID/reply if 'this person' isn't identified. Use `schedule_reminder` for timed or delayed messages/reminders.\n"
-            "5. External APIs: when the owner gives you any API URL or asks to save an API for a use case, call `save_api(...)`. Later, call `call_api(name, params)`.\n"
-            "6. Images: ONLY call `understand_image(path=...)` when the user asks to describe, analyze, inspect, or read text in an image. NEVER call `understand_image` when the user asks to use/set/send/save an image.\n"
-            "7. Output style: reply in clean, natural text. NEVER dump raw JSON or tool payloads unless the user explicitly asks for raw text/JSON.\n"
-            "8. Be brief and direct: reply in 1-2 short, clear sentences directly relevant to the user's message. NEVER list capabilities or example commands unless the user asks what you can do."
-        )
+        if active_intents == {"greeting"}:
+            return (
+                f"{STATIC_CORE_PROMPT}\n"
+                "<context>\n"
+                f"Chat: id={chat_id}, type={chat_type}, title={json.dumps(chat_title, ensure_ascii=False)} | Sender: {sender_name}\n"
+                "</context>"
+            )
+
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        env = self._env_profile
+        intent_keys = [k for k in active_intents if k not in {"greeting", "general"}]
+        modules = self.memory.search_prompt_modules(user_query, intent_keys=intent_keys, limit=2)
+        mod_block = ""
+        if modules:
+            mod_lines = [f"- {m['title']}: {m['content']}" for m in modules]
+            mod_block = "<instructions>\n" + "\n".join(mod_lines) + "\n</instructions>\n"
+
+        ctx_parts = [
+            f"Current Time: {now_utc} (epoch={int(time.time())})",
+            f"Current Chat: id={chat_id}, type={chat_type}, title={json.dumps(chat_title, ensure_ascii=False)} | Sender: {sender_name} ({sender_tag}, id={sender_id}, is_owner={is_owner})",
+        ]
+        if "response_rules" in active_intents or "telegram_admin" in active_intents:
+            ctx_parts.append(f"Wake Words: {', '.join(self.memory.get_wake_words())}")
+            ctx_parts.append(f"Response Rules: {json.dumps(self.memory.get_access_summary(), ensure_ascii=False)}")
+        if "automations" in active_intents:
+            automations = self.memory.list_automation_rules(active_only=True)
+            if automations:
+                ctx_parts.append(f"Active Automations: {json.dumps(automations[:8], ensure_ascii=False)}")
+        if "system_code" in active_intents:
+            ctx_parts.append(f"Host: {env.get('os')} Python {env.get('python_version')} | Workspace: {env.get('workspace_dir')}")
+        if "memory" in active_intents or "general" in active_intents:
+            facts = self.memory.recall()
+            if facts:
+                ctx_parts.append(f"Facts: {json.dumps(facts, ensure_ascii=False)}")
+        if "external_apis" in active_intents or "general" in active_intents:
+            saved_apis = self.memory.list_custom_apis(limit=10)
+            if saved_apis:
+                api_items = "; ".join(f"{a['name']} [{a['use_case']}] -> {a['http_method']} {a['base_url']}" for a in saved_apis)
+                ctx_parts.append(f"Saved APIs: {api_items}")
+
+        learnings = self.memory.search_learnings_semantic(user_query, limit=3)
+        if learnings:
+            ctx_parts.append("Learned Lessons: " + "; ".join(f"[{l['category']}] {l['topic']}: {l['lesson']}" for l in learnings))
+
+        if isinstance(chat_id, int) and user_query.strip():
+            past_mems = self.memory.search_chat_memories(chat_id, user_query, limit=2)
+            if past_mems:
+                ctx_parts.append("Past Context Summaries: " + " || ".join(past_mems))
+
+        return f"{STATIC_CORE_PROMPT}\n{mod_block}<context>\n" + "\n".join(ctx_parts) + "\n</context>" 
 
     def run_turn(
         self,
@@ -524,6 +666,7 @@ class DazAgent:
         ctx = dict(chat_ctx or {})
         ctx.setdefault("chat_id", chat_id)
         ctx.setdefault("chat_type", chat_type)
+        self.memory.compact_chat_history(chat_id, keep_last=self.config.max_history_turns, trigger_at=12)
         history = self.memory.get_history(chat_id, limit=self.config.max_history_turns)
         self.memory.add_message(chat_id, "user", user_message)
 
@@ -642,7 +785,10 @@ class DazAgent:
     ) -> AgentResponse:
         chat_type = str(chat_ctx.get("chat_type", "private"))
         provider = self._get_active_provider()
-        system_prompt = self._build_system_prompt(chat_ctx, provider)
+        user_query = str(messages[-1].get("content", "")) if messages else ""
+        intents = classify_intents(user_query)
+        active_tools = select_tools_for_intents(intents, TOOL_SCHEMAS)
+        system_prompt = self._build_system_prompt(chat_ctx, provider, intents=intents, user_query=user_query)
         turn_trace: list[dict[str, Any]] = []
         nudge_count = 0
         seen_calls: set[tuple[str, str]] = set()
@@ -683,7 +829,7 @@ class DazAgent:
                 provider=provider,
                 system_prompt=system_prompt,
                 messages=messages,
-                tool_schemas=TOOL_SCHEMAS,
+                tool_schemas=active_tools,
             )
 
             if not llm_resp.tool_calls:
@@ -720,6 +866,8 @@ class DazAgent:
                     self._looks_like_fake_tool_claim(final_text) or (last_failed and claims_success) or no_tool_fake_claim
                 ):
                     nudge_count += 1
+                    if not active_tools:
+                        active_tools = select_tools_for_intents({"general", "response_rules"}, TOOL_SCHEMAS)
                     messages.append({"role": "assistant", "content": final_text})
                     if last_failed:
                         err_msg = json.dumps(last_result, ensure_ascii=False)
@@ -859,7 +1007,7 @@ class DazAgent:
                 )
                 if call.name in {"add_ai_provider", "switch_ai_provider", "save_api", "delete_api"}:
                     provider = self._get_active_provider()
-                    system_prompt = self._build_system_prompt(chat_ctx, provider)
+                    system_prompt = self._build_system_prompt(chat_ctx, provider, intents=intents, user_query=user_query)
 
             if duplicate_detected:
                 msg = "I couldn't complete that — I kept trying the same action without new progress. Try rephrasing what you need."
