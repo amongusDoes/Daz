@@ -298,6 +298,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "allow_group": {"type": "boolean", "description": "Allow this user in group chat"},
                 "only_this_chat": {"type": "boolean", "description": "If true, respond ONLY in chat_id and ignore other chats"},
                 "private_disabled": {"type": "boolean", "description": "If true, disable private chat responses; if false, re-enable"},
+                "groups_disabled": {"type": "boolean", "description": "If true, disable responses in ALL groups; if false, re-enable"},
+                "always_reply": {"type": "boolean", "description": "If true, reply to every message in the group/groups even without wake word or mention; if false, require wake word"},
             },
             "required": ["scope"],
         },
@@ -503,7 +505,7 @@ class DazAgent:
             "Rules:\n"
             "1. NEVER hallucinate or claim you saved, searched, found, sent, or updated anything unless a tool call actually ran and succeeded.\n"
             f"2. Telegram Bot API: call `telegram_api(method=..., params=...)`. For bot profile actions use `setMyName`/`setMyDescription`/`setMyProfilePhoto`. For actions in THIS chat/group (e.g. `setChatDescription`, `setChatTitle`, `setChatPhoto`, `pinChatMessage`), ALWAYS use `chat_id={chat_id}`. Do NOT call `sendMessage` just to reply to the user—your normal text response is already sent.\n"
-            "3. Wake Words & Response Scope: use `manage_wake_words` to add/remove/list trigger names. Use `set_response_rule` to control who/where you respond (chat, user, global, only_this_chat, private_disabled). If the owner says 'this person' without replying to someone or providing a user ID, ask them to reply to that person's message or send their user ID.\n"
+            "3. Wake Words & Response Scope: use `manage_wake_words` to add/remove/list trigger names. Use `set_response_rule` to control who/where you respond (chat, user, global, only_this_chat, private_disabled, groups_disabled, always_reply). If the owner says 'this person' without replying to someone or providing a user ID, ask them to reply to that person's message or send their user ID.\n"
             "4. Automations & Reminders: use `create_automation` for event rules (join_request -> approve_join_request, message -> notify_owner, member_join -> promote_admin). Ask for user ID/reply if 'this person' isn't identified. Use `schedule_reminder` for timed or delayed messages/reminders.\n"
             "5. External APIs: when the owner gives you any API URL or asks to save an API for a use case, call `save_api(...)`. Later, call `call_api(name, params)`.\n"
             "6. Images: ONLY call `understand_image(path=...)` when the user asks to describe, analyze, inspect, or read text in an image. NEVER call `understand_image` when the user asks to use/set/send/save an image.\n"
@@ -654,7 +656,8 @@ class DazAgent:
                 "switch ", "search", "use ", "try ", "fix ", "make ", "edit ",
                 "save ", "remember ", "find ", "show ", "analyze ", "describe ",
                 "read ", "call ", "download ", "list ", "remove ",
-                "respond", "accept", "remind", "notify", "promote", "admin", "watch", "schedule", "wake", "mute", "allow",
+                "respond", "reply", "don't reply", "dont reply", "only reply", "every message", "without your name", "without my name", "groups", "privately",
+                "accept", "remind", "notify", "promote", "admin", "watch", "schedule", "wake", "mute", "allow",
             )
         )
         is_correction_turn = any(
@@ -708,6 +711,7 @@ class DazAgent:
                         "new name", "changed", "i set ", "i've set ", "saved",
                         "i've saved", "i saved", "found a", "i've found", "i found",
                         "sent", "i've sent", "i sent", "pinned", "deleted", "removed",
+                        "got it", "understood", "i'll only", "i'll reply", "won't reply", "will only reply", "from now on",
                     )
                 )
                 last_succeeded = bool(turn_trace) and not last_failed
