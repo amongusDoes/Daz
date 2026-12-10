@@ -4,6 +4,8 @@ import logging
 import os
 import re
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -28,9 +30,34 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v13 (webhook-ready + instant actions)"
+BOT_VERSION = "v14 (clean polling + Render health)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        payload = json.dumps({"status": "ok", "bot": "Daz", "version": BOT_VERSION}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_HEAD(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def _start_health_server(port: int) -> None:
+    server = ThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    logger.info("Health server listening on 0.0.0.0:%s", port)
 
 
 def is_owner(user_id: int | None, config: Config) -> bool:
@@ -137,7 +164,6 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"Hey, I'm Daz {BOT_VERSION} — your autonomous AI agent.\n"
         f"Your User ID: {uid}\n"
         f"Status: {status}\n"
-        f"Mode: {'Webhook' if config.webhook_url else 'Polling (concurrent)'}\n"
         f"AI API: {api_status}\n\n"
         "Talk to me in plain English in private chat, or @mention/reply to me in groups."
     )
@@ -222,7 +248,7 @@ async def cmd_addapi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     base_url = args[0]
     model = args[1] if len(args) >= 2 else ""
     api_key = args[2] if len(args) >= 3 else ""
-    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+    asyncio.create_task(context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING))
     res = await asyncio.to_thread(
         agent.toolbox.add_ai_provider,
         base_url=base_url,
@@ -370,13 +396,25 @@ async def handle_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE
     await send_agent_response(update, context, result)
 
 
+async def _post_init(application: Application) -> None:
+    await application.bot.delete_webhook(drop_pending_updates=True)
+    logger.info("Cleared any existing Telegram webhook.")
+
+
 def main() -> None:
     config = Config()
     config.validate()
+    _start_health_server(config.port)
     memory = MemoryStore(config.db_path)
     agent = DazAgent(config, memory)
 
-    app = Application.builder().token(config.telegram_bot_token).concurrent_updates(True).build()
+    app = (
+        Application.builder()
+        .token(config.telegram_bot_token)
+        .concurrent_updates(True)
+        .post_init(_post_init)
+        .build()
+    )
     app.bot_data["config"] = config
     app.bot_data["memory"] = memory
     app.bot_data["agent"] = agent
@@ -394,32 +432,13 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(handle_confirmation, pattern=r"^(approve|deny):"))
     app.add_handler(MessageHandler((filters.TEXT | filters.Document.ALL) & ~filters.COMMAND, handle_message))
 
-    if config.webhook_url:
-        full_webhook_url = f"{config.webhook_url}/{config.webhook_path}"
-        logger.info(
-            "Daz %s starting in WEBHOOK mode on %s:%s -> %s",
-            BOT_VERSION,
-            config.webhook_listen,
-            config.webhook_port,
-            full_webhook_url,
-        )
-        app.run_webhook(
-            listen=config.webhook_listen,
-            port=config.webhook_port,
-            url_path=config.webhook_path,
-            webhook_url=full_webhook_url,
-            secret_token=config.webhook_secret or None,
-            drop_pending_updates=True,
-            allowed_updates=Update.ALL_TYPES,
-        )
-    else:
-        logger.info("Daz %s starting in concurrent POLLING mode (set WEBHOOK_URL for webhooks)...", BOT_VERSION)
-        app.run_polling(
-            poll_interval=0.0,
-            timeout=10,
-            drop_pending_updates=True,
-            allowed_updates=Update.ALL_TYPES,
-        )
+    logger.info("Daz %s starting in concurrent polling mode...", BOT_VERSION)
+    app.run_polling(
+        poll_interval=0.0,
+        timeout=10,
+        drop_pending_updates=True,
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":
