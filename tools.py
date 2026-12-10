@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
@@ -400,6 +401,134 @@ class AgentToolbox:
         except Exception as exc:
             return {"error": str(exc)}
 
+    def warmup_mirage(self) -> None:
+        """Pre-load Cactus Mirage weights in the background so first image call is fast."""
+        with self._mirage_lock:
+            if self._mirage is not None:
+                return
+            try:
+                t0 = time.perf_counter()
+                import cactus
+
+                self._mirage = cactus.Mirage()
+                logger.info("Cactus Mirage warmed up in %.1f ms", (time.perf_counter() - t0) * 1000)
+            except Exception as exc:
+                logger.warning("Mirage background warmup skipped: %s", exc)
+
+    def _format_mirage_output(self, raw: Any, runtime_ms: float) -> dict[str, Any]:
+        """Distill Mirage's structured JSON into a compact, AI-ready record without heavy masks/bboxes."""
+        if not isinstance(raw, dict):
+            text = str(raw).strip()
+            return {
+                "status": "ok",
+                "runtime_ms": runtime_ms,
+                "summary": text,
+                "scene": text,
+                "objects": [],
+                "text_ocr": [],
+                "relations": [],
+                "events": [],
+            }
+
+        scene = str(
+            raw.get("description")
+            or raw.get("scene")
+            or raw.get("caption")
+            or ""
+        ).strip()
+
+        id_to_name: dict[Any, str] = {}
+        clean_objects: list[str] = []
+        raw_objects = raw.get("objects") or []
+        if isinstance(raw_objects, list):
+            for obj in raw_objects[:25]:
+                if isinstance(obj, str):
+                    clean_objects.append(obj.strip())
+                elif isinstance(obj, dict):
+                    name = str(obj.get("name") or obj.get("label") or obj.get("class") or "object").strip()
+                    oid = obj.get("id")
+                    if oid is not None and oid not in id_to_name:
+                        id_to_name[oid] = name
+                    attrs = obj.get("attributes") or obj.get("properties") or []
+                    if isinstance(attrs, list):
+                        attr_str = ", ".join(str(a).strip() for a in attrs if str(a).strip())
+                    elif isinstance(attrs, str):
+                        attr_str = attrs.strip()
+                    else:
+                        attr_str = ""
+                    entry = f"{name} ({attr_str})" if attr_str else name
+                    if entry not in clean_objects:
+                        clean_objects.append(entry)
+
+        text_lines: list[str] = []
+        raw_text = raw.get("text") or raw.get("ocr") or []
+        if isinstance(raw_text, str) and raw_text.strip():
+            text_lines.append(raw_text.strip())
+        elif isinstance(raw_text, list):
+            dict_items = [t for t in raw_text if isinstance(t, dict)]
+            if dict_items and all(isinstance(t.get("bbox"), (list, tuple)) and len(t["bbox"]) >= 2 for t in dict_items):
+                dict_items.sort(key=lambda t: (round(float(t["bbox"][1]) / 40.0), float(t["bbox"][0])))
+                for t in dict_items:
+                    s = str(t.get("string") or t.get("text") or "").strip()
+                    if s and s not in text_lines:
+                        text_lines.append(s)
+            else:
+                for t in raw_text:
+                    s = str(t.get("string") or t.get("text") or "").strip() if isinstance(t, dict) else str(t).strip()
+                    if s and s not in text_lines:
+                        text_lines.append(s)
+
+        def _clean_rel_list(items: Any) -> list[str]:
+            out: list[str] = []
+            if not isinstance(items, list):
+                return out
+            for it in items[:15]:
+                if isinstance(it, str) and it.strip():
+                    out.append(it.strip())
+                elif isinstance(it, dict):
+                    parts = []
+                    for k in ("subject", "relation", "predicate", "object", "description", "text", "event"):
+                        v = it.get(k)
+                        if v is not None:
+                            if v in id_to_name:
+                                v = id_to_name[v]
+                            parts.append(str(v).strip())
+                    joined = " ".join(p for p in parts if p)
+                    if joined:
+                        out.append(joined)
+            return out
+
+        clean_relations = _clean_rel_list(raw.get("relations"))
+        clean_events = _clean_rel_list(raw.get("events"))
+        reasoning = str(raw.get("reasoning") or "").strip()
+
+        summary_parts: list[str] = []
+        if scene:
+            summary_parts.append(f"Scene: {scene}")
+        if clean_objects:
+            summary_parts.append("Objects: " + ", ".join(clean_objects))
+        if text_lines:
+            summary_parts.append("Text (OCR): " + " | ".join(text_lines))
+        if clean_relations:
+            summary_parts.append("Relations: " + "; ".join(clean_relations))
+        if clean_events:
+            summary_parts.append("Events: " + "; ".join(clean_events))
+        if reasoning and not scene:
+            summary_parts.append(f"Notes: {reasoning}")
+        if not summary_parts:
+            summary_parts.append(json.dumps(raw, ensure_ascii=False)[:1200])
+
+        return {
+            "status": "ok",
+            "runtime_ms": runtime_ms,
+            "summary": "\n".join(summary_parts),
+            "scene": scene,
+            "objects": clean_objects,
+            "text_ocr": text_lines,
+            "relations": clean_relations,
+            "events": clean_events,
+        }
+
     def understand_image(
         self,
         path: str,
@@ -421,15 +550,21 @@ class AgentToolbox:
             from PIL import Image
 
             with Image.open(target) as pil_img:
-                img_input = pil_img.convert("RGB")
+                rgb = pil_img.convert("RGB")
+                if max(rgb.size) > 1024:
+                    rgb.thumbnail((1024, 1024))
+                img_input = rgb
         except Exception:
             pass
+
+        valid_sections = {"description", "objects", "text", "relations", "events"}
 
         with self._mirage_lock:
             try:
                 if self._mirage is None:
                     self._mirage = cactus.Mirage()
 
+                t0 = time.perf_counter()
                 valid_schema = (
                     isinstance(schema, dict)
                     and bool(schema)
@@ -438,15 +573,19 @@ class AgentToolbox:
                 if valid_schema:
                     try:
                         result = self._mirage.extract(img_input, schema)
-                        return {"status": "ok", "path": str(target), "mirage": result}
+                        runtime_ms = round((time.perf_counter() - t0) * 1000, 1)
+                        logger.info("Mirage extract on %s took %.1f ms", target.name, runtime_ms)
+                        return {"status": "ok", "path": str(target), "runtime_ms": runtime_ms, "extracted": result}
                     except Exception as extract_exc:
                         logger.warning("Mirage extract failed (%s), falling back to describe()", extract_exc)
 
                 kwargs: dict[str, Any] = {}
                 if isinstance(sections, str):
                     sections = [s.strip() for s in sections.split(",") if s.strip()]
-                if isinstance(sections, list) and sections:
-                    kwargs["sections"] = [str(s) for s in sections]
+                if isinstance(sections, list):
+                    filtered = [str(s).strip().lower() for s in sections if str(s).strip().lower() in valid_sections]
+                    if filtered:
+                        kwargs["sections"] = filtered
                 if language and language != "en":
                     kwargs["language"] = language
 
@@ -458,7 +597,12 @@ class AgentToolbox:
                         result = self._mirage.describe(img_input)
                     else:
                         raise
-                return {"status": "ok", "path": str(target), "mirage": result}
+
+                runtime_ms = round((time.perf_counter() - t0) * 1000, 1)
+                logger.info("Mirage describe on %s took %.1f ms", target.name, runtime_ms)
+                formatted = self._format_mirage_output(result, runtime_ms)
+                formatted["path"] = str(target)
+                return formatted
             except Exception as exc:
                 logger.exception("Mirage image understanding error")
                 return {"error": f"Mirage failed on {target.name}: {exc}"}

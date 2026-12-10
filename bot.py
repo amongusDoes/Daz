@@ -32,7 +32,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Daz")
 
-BOT_VERSION = "v19 (saved APIs + no raw text + anti-hallucination)"
+BOT_VERSION = "v20 (Mirage output + warmup + AI formatting)"
 TELEGRAM_MAX_LEN = 4000
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
@@ -533,6 +533,7 @@ def main() -> None:
     _start_health_server(config.port)
     memory = MemoryStore(config.db_path, database_url=config.database_url)
     agent = DazAgent(config, memory)
+    threading.Thread(target=agent.toolbox.warmup_mirage, daemon=True).start()
 
     app = (
         Application.builder()

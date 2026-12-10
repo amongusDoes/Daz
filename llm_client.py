@@ -438,7 +438,11 @@ class UnifiedLLMClient:
         convo_lines = []
         for m in recent:
             if m["role"] == "tool":
-                convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1200]}")
+                if m["name"] == "understand_image" and isinstance(m["content"], dict) and m["content"].get("summary"):
+                    ms = m["content"].get("runtime_ms", "?")
+                    convo_lines.append(f"Tool(understand_image, {ms}ms):\n{m['content']['summary'][:2000]}")
+                else:
+                    convo_lines.append(f"Tool({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1200]}")
             elif m["role"] == "assistant" and m.get("tool_calls"):
                 convo_lines.append(f"Assistant called: {m['tool_calls'][0].name}")
             else:
