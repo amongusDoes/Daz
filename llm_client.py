@@ -331,13 +331,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
             try:
                 parsed_args[p_key] = json.loads(p_val)
             except Exception:
-                if p_val[0] in "{[('\"":
-                    try:
-                        parsed_args[p_key] = ast.literal_eval(p_val)
-                        continue
-                    except Exception:
-                        pass
-                elif p_val in ("True", "False", "None"):
+                if p_val[0] in "{[('\"" or p_val in ("True", "False", "None"):
                     try:
                         parsed_args[p_key] = ast.literal_eval(p_val)
                         continue
@@ -349,6 +343,89 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
             name=fn_name,
             arguments=parsed_args,
         )
+
+
+    # 0b. XML-attribute style: <telegram_api method="sendPhoto" params={...}> or <send_file_to_chat path="..."/>
+    schema_names = {t["name"] for t in (tool_schemas or [])} | {
+        "telegram_api", "send_file_to_chat", "fetch_image", "understand_image",
+        "save_api", "list_apis", "call_api", "delete_api", "run_shell", "run_python",
+        "read_file", "write_file", "list_directory", "web_fetch", "remember_fact",
+        "recall_facts", "learn_lesson", "recall_learnings", "add_ai_provider",
+        "list_ai_providers", "switch_ai_provider", "remove_ai_provider",
+        "manage_wake_words", "set_response_rule", "create_automation",
+        "list_automations", "delete_automation", "schedule_reminder",
+        "list_reminders", "cancel_reminder", "inspect_environment",
+    }
+    attr_tag = re.search(r"<([A-Za-z_][A-Za-z0-9_]*)\s+([^<>]{3,})/?>", text, re.DOTALL)
+    if attr_tag and attr_tag.group(1) in schema_names:
+        fn_name = attr_tag.group(1)
+        attr_str = attr_tag.group(2).strip()
+        parsed_args: dict[str, Any] = {}
+        idx = 0
+        n = len(attr_str)
+        while idx < n:
+            while idx < n and attr_str[idx].isspace():
+                idx += 1
+            if idx >= n:
+                break
+            km = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*", attr_str[idx:])
+            if not km:
+                break
+            k = km.group(1)
+            idx += km.end()
+            if idx >= n:
+                break
+            ch = attr_str[idx]
+            if ch in ('"', "'"):
+                q = ch
+                idx += 1
+                start = idx
+                while idx < n and attr_str[idx] != q:
+                    if attr_str[idx] == "\\" and idx + 1 < n:
+                        idx += 2
+                    else:
+                        idx += 1
+                raw_v = attr_str[start:idx]
+                idx += 1
+                try:
+                    parsed_args[k] = json.loads(raw_v)
+                except Exception:
+                    if raw_v.startswith(("{", "[")):
+                        try:
+                            parsed_args[k] = ast.literal_eval(raw_v)
+                            continue
+                        except Exception:
+                            pass
+                    parsed_args[k] = raw_v
+            elif ch == "{":
+                bal = _extract_balanced_braces(attr_str, idx)
+                if bal:
+                    idx += len(bal)
+                    try:
+                        parsed_args[k] = json.loads(bal)
+                    except Exception:
+                        try:
+                            parsed_args[k] = ast.literal_eval(bal)
+                        except Exception:
+                            parsed_args[k] = bal
+                else:
+                    break
+            else:
+                vm = re.match(r"([^\s]+)", attr_str[idx:])
+                if not vm:
+                    break
+                raw_v = vm.group(1)
+                idx += len(raw_v)
+                try:
+                    parsed_args[k] = json.loads(raw_v)
+                except Exception:
+                    parsed_args[k] = raw_v
+        if parsed_args:
+            return ToolCallRequest(
+                id=uuid.uuid4().hex[:10],
+                name=fn_name,
+                arguments=parsed_args,
+            )
 
     decoder = json.JSONDecoder()
     for match in re.finditer(r"""\{\s*['"](?:tool_call|name)['"]\s*:""", text):
