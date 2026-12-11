@@ -99,6 +99,21 @@ def get_environment_profile(workspace_dir: Path, base_dir: Path) -> dict[str, An
     }
 
 
+def _to_unicode_bold(text: str) -> str:
+    out = []
+    for ch in text:
+        o = ord(ch)
+        if 65 <= o <= 90:
+            out.append(chr(0x1D400 + (o - 65)))
+        elif 97 <= o <= 122:
+            out.append(chr(0x1D41A + (o - 97)))
+        elif 48 <= o <= 57:
+            out.append(chr(0x1D7CE + (o - 48)))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 class AgentToolbox:
     """Tools for Daz: code execution, dynamic Telegram Bot API, images, Cactus Mirage, saved APIs, learning, and AI APIs."""
 
@@ -311,6 +326,10 @@ class AgentToolbox:
         raw_params = dict(params or {})
         ml = clean_method.lower()
         require_jpg = ml == "setmyprofilephoto"
+        if ml in {"setchattitle", "setmyname"}:
+            tkey = "title" if ml == "setchattitle" else "name"
+            if isinstance(raw_params.get(tkey), str) and "**" in raw_params[tkey]:
+                raw_params[tkey] = re.sub(r"\*\*(.+?)\*\*", lambda m: _to_unicode_bold(m.group(1)), raw_params[tkey])
 
         media_key_map = {
             "sendphoto": "photo",
@@ -370,7 +389,7 @@ class AgentToolbox:
                 err.update(extra)
             return err
 
-        out: dict[str, Any] = {"ok": True, "method": clean_method, "telegram_response": resp}
+        out: dict[str, Any] = {"ok": True, "method": clean_method}
         if clean_method.lower() == "setmyname":
             me_url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/getMe"
             try:
@@ -406,6 +425,7 @@ class AgentToolbox:
                     out["filename"] = target.name
                 except Exception as exc:
                     out["download_error"] = str(exc)
+        out["telegram_response"] = resp
         return out
 
     def fetch_image(self, url: str, filename: str = "") -> dict[str, Any]:
@@ -857,6 +877,39 @@ class AgentToolbox:
             for item in sorted(target.iterdir())
         ]
         return {"path": str(target), "entries": entries[:200]}
+
+    def web_search(self, query: str, max_results: int = 5) -> dict[str, Any]:
+        """Search the web via DuckDuckGo HTML/Lite without requiring an API key."""
+        q = (query or "").strip()
+        if not q:
+            return {"error": "Search query is required."}
+        headers = {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+        }
+        results: list[dict[str, str]] = []
+        try:
+            resp = _get_http().post(
+                "https://html.duckduckgo.com/html/",
+                data={"q": q},
+                headers=headers,
+                timeout=15,
+            )
+            resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "html.parser")
+            for item in soup.select(".result")[: max(1, min(max_results, 10))]:
+                a = item.select_one(".result__a")
+                snip = item.select_one(".result__snippet")
+                if a:
+                    results.append({
+                        "title": a.get_text(" ", strip=True),
+                        "url": a.get("href", ""),
+                        "snippet": snip.get_text(" ", strip=True) if snip else "",
+                    })
+        except Exception as exc:
+            return {"error": f"Web search failed: {exc}"}
+        if not results:
+            return {"query": q, "results": [], "note": "No search results parsed."}
+        return {"query": q, "results": results}
 
     def web_fetch(self, url: str, max_chars: int = 10000) -> dict[str, Any]:
         try:
