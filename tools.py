@@ -352,6 +352,15 @@ class AgentToolbox:
             except Exception as exc:
                 logger.exception("Telegram API getMe verification error")
                 out["getMe_error"] = str(exc)
+        elif clean_method.lower() == "getchat":
+            photo_obj = (resp.get("result") or {}).get("photo")
+            if isinstance(photo_obj, dict):
+                fid = photo_obj.get("big_file_id") or photo_obj.get("small_file_id")
+                if isinstance(fid, str) and fid:
+                    dl = self.telegram_api("getFile", {"file_id": fid})
+                    if dl.get("ok") and dl.get("local_path"):
+                        out["photo_local_path"] = dl["local_path"]
+                        out["photo_filename"] = dl.get("filename", "")
         elif clean_method.lower() == "getfile":
             file_path = (resp.get("result") or {}).get("file_path")
             if file_path:
@@ -837,7 +846,12 @@ class AgentToolbox:
     def send_file_to_chat(self, path: str, caption: str = "") -> dict[str, str]:
         target = self._resolve_path(path)
         if not target.exists() or not target.is_file():
-            return {"error": f"File not found: {target}"}
+            return {
+                "error": (
+                    f"File not found: {target}. Never guess filenames—if sending a Telegram chat/group photo, "
+                    "call telegram_api('getChat', {'chat_id': ...}) first and use its returned photo_local_path."
+                )
+            }
         self.pending_files.append({"path": str(target), "caption": caption})
         return {"status": "queued", "path": str(target)}
 
