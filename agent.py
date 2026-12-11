@@ -390,10 +390,12 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
         "title": "Wake Words & Response Scope",
         "category": "access",
         "content": (
-            "MUST call set_response_rule (never just say Got it) for group/private/reply/mute/always-reply rules: "
-            "groups_disabled=True/False, private_disabled=True/False, always_reply=True/False, only_this_chat=True/False, mode='owner_only'|'everyone'|'muted'. "
-            "Use manage_wake_words(action='add'|'remove'|'set'|'list', words=[...]) for trigger names. "
-            "If 'this person' has no user_id/reply, ask to reply to them or send their ID."
+            "MUST call set_response_rule for group/private/reply/mute/always-reply rules. "
+            "Only in private: scope='global', groups_disabled=True, private_disabled=False, only_this_chat=False. "
+            "Unlock private: scope='global', private_disabled=False, only_this_chat=False. "
+            "Group wake-word only: scope='chat', chat_id=<id>, mode='owner_only', always_reply=False, only_this_chat=False. "
+            "Set only_this_chat=True ONLY if told to respond exclusively in that single chat. "
+            "Use manage_wake_words for trigger names. If 'this person' has no user_id/reply, ask for reply or ID."
         ),
     },
     {
