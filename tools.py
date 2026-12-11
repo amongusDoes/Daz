@@ -701,6 +701,69 @@ class AgentToolbox:
                 logger.exception("Mirage image understanding error")
                 return {"error": f"Mirage failed on {target.name}: {exc}"}
 
+    def understand_audio(
+        self,
+        path: str = "",
+        prompt: str = "Transcribe this audio accurately and summarize what is being asked or said.",
+    ) -> dict[str, Any]:
+        """Transcribe and understand a voice note or audio file using Gemini multimodal audio."""
+        raw_path = (path or "").strip() or self._turn_media_path
+        if not raw_path:
+            return {"error": "No audio file path provided."}
+        target = self._resolve_path(raw_path)
+        if not target.exists() or not target.is_file():
+            return {"error": f"Audio file not found: {target}"}
+
+        ext = target.suffix.lower()
+        mime_map = {
+            ".ogg": "audio/ogg",
+            ".oga": "audio/ogg",
+            ".mp3": "audio/mp3",
+            ".wav": "audio/wav",
+            ".m4a": "audio/mp4",
+            ".aac": "audio/aac",
+            ".flac": "audio/flac",
+        }
+        mime_type = mime_map.get(ext) or mimetypes.guess_type(str(target))[0] or "audio/ogg"
+
+        api_key = self.config.gemini_api_key
+        model = self.config.gemini_model or "gemini-2.5-flash"
+        if not api_key:
+            active = self.memory.get_active_provider()
+            if active and active.get("provider_type") == "gemini" and active.get("api_key"):
+                api_key = str(active["api_key"])
+                if active.get("model"):
+                    model = str(active["model"])
+
+        if not api_key:
+            return {
+                "error": "Audio/voice transcription requires GEMINI_API_KEY (or an active Gemini provider)."
+            }
+
+        try:
+            from google import genai
+            from google.genai import types
+
+            audio_bytes = target.read_bytes()
+            client = genai.Client(api_key=api_key)
+            resp = client.models.generate_content(
+                model=model,
+                contents=[
+                    prompt,
+                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+                ],
+            )
+            transcript = (getattr(resp, "text", None) or "").strip()
+            return {
+                "status": "ok",
+                "path": str(target),
+                "mime_type": mime_type,
+                "transcript": transcript,
+            }
+        except Exception as exc:
+            logger.exception("Audio understanding failed")
+            return {"error": f"Audio transcription failed on {target.name}: {exc}"}
+
     # --- Generic Saved External APIs ---
 
     def save_api(
