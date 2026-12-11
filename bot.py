@@ -464,7 +464,6 @@ def _should_respond_in_group(
     return False, ""
 
 
-
 async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
     for oid in sorted(owner_ids):
         try:
@@ -513,7 +512,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     msg = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if not msg or not chat or not user:
+    if not msg or not chat or not user or user.is_bot:
         return
 
     is_private = chat.type == ChatType.PRIVATE
@@ -756,12 +755,129 @@ async def _reminder_worker(application: Application) -> None:
         await asyncio.sleep(2)
 
 
+async def handle_trainer_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    trainer: TrainerBot = context.bot_data["trainer"]
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or not user or user.is_bot:
+        return
+    if not is_owner(user.id, config):
+        if chat.type == ChatType.PRIVATE:
+            await msg.reply_text("⛔ Sorry, I only obey my owner.")
+        return
+
+    prompt = (msg.text or msg.caption or "").strip()
+    is_private = chat.type == ChatType.PRIVATE
+    if not is_private:
+        bot_username = context.bot.username or ""
+        mention = f"@{bot_username}" if bot_username else ""
+        replied_to_me = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
+        mentioned = bool(mention and mention.lower() in prompt.lower())
+        called_by_name = bool(re.search(r"(?i)(?<!\w)(trainer|agent one|coach)(?!\w)", prompt))
+        if not (replied_to_me or mentioned or called_by_name):
+            return
+        if mentioned and mention:
+            prompt = re.sub(re.escape(mention), "", prompt, flags=re.IGNORECASE).strip() or prompt
+
+    saved_notes: list[str] = []
+    latest_media_path = ""
+    replied = msg.reply_to_message
+    if msg.document or msg.photo or msg.sticker or msg.voice or msg.audio:
+        dl = await _download_media_from_message(msg, config.workspace_dir, "Uploaded")
+        if dl:
+            dest, note = dl
+            latest_media_path = str(dest)
+            saved_notes.append(note)
+            if not prompt:
+                prompt = f"I sent {dest.name}."
+    if replied and (replied.document or replied.photo or replied.sticker or replied.voice or replied.audio):
+        dl_rep = await _download_media_from_message(replied, config.workspace_dir, "Replied")
+        if dl_rep:
+            dest_rep, note_rep = dl_rep
+            if not latest_media_path:
+                latest_media_path = str(dest_rep)
+            saved_notes.append(note_rep)
+            if not prompt:
+                prompt = f"I replied to {dest_rep.name}."
+
+    if not prompt:
+        return
+
+    if replied and (replied.text or replied.caption):
+        saved_notes.append(f"[Replying to: {(replied.text or replied.caption)[:600]}]")
+
+    full_prompt = (("\n".join(saved_notes) + "\n") if saved_notes else "") + prompt
+    chat_ctx = {
+        "chat_id": chat.id,
+        "chat_type": chat.type,
+        "chat_title": chat.title or chat.first_name or "Direct Message",
+        "sender_id": user.id,
+        "sender_name": user.full_name or user.first_name or "Owner",
+        "sender_username": user.username or "",
+        "is_owner": True,
+        "latest_media_path": latest_media_path,
+    }
+    asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
+    try:
+        result = await asyncio.to_thread(trainer.handle_trainer_turn, chat.id, full_prompt, chat.type, chat_ctx)
+        await send_agent_response(update, context, result)
+    except Exception as exc:
+        logger.exception("Error handling trainer message")
+        await msg.reply_text(f"❌ Trainer error: {exc}")
+
+
 async def _post_init(application: Application) -> None:
     await application.bot.delete_webhook(drop_pending_updates=True)
     asyncio.create_task(_reminder_worker(application))
     trainer: TrainerBot = application.bot_data["trainer"]
     asyncio.create_task(trainer.worker_loop())
     logger.info("Cleared any existing Telegram webhook, started reminder worker and trainer loop.")
+
+
+async def _run_apps(daz_app: Application, trainer_app: Application | None) -> None:
+    async with daz_app:
+        await daz_app.start()
+        assert daz_app.updater is not None
+        await daz_app.updater.start_polling(
+            poll_interval=0.0,
+            timeout=10,
+            drop_pending_updates=True,
+            allowed_updates=Update.ALL_TYPES,
+        )
+        if trainer_app is not None:
+            try:
+                await trainer_app.initialize()
+                await trainer_app.bot.delete_webhook(drop_pending_updates=True)
+                await trainer_app.start()
+                assert trainer_app.updater is not None
+                await trainer_app.updater.start_polling(
+                    poll_interval=0.0,
+                    timeout=10,
+                    drop_pending_updates=True,
+                    allowed_updates=Update.ALL_TYPES,
+                )
+                logger.info("Trainer bot (%s) polling started concurrently.", trainer_app.bot.username)
+            except Exception as exc:
+                logger.warning("Trainer bot polling failed to start: %s", exc)
+                trainer_app = None
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if trainer_app is not None:
+                try:
+                    if trainer_app.updater and trainer_app.updater.running:
+                        await trainer_app.updater.stop()
+                    if trainer_app.running:
+                        await trainer_app.stop()
+                    await trainer_app.shutdown()
+                except Exception:
+                    pass
+            if daz_app.updater and daz_app.updater.running:
+                await daz_app.updater.stop()
+            if daz_app.running:
+                await daz_app.stop()
 
 
 def main() -> None:
@@ -813,13 +929,27 @@ def main() -> None:
         )
     )
 
-    logger.info("Daz %s starting in concurrent polling mode...", BOT_VERSION)
-    app.run_polling(
-        poll_interval=0.0,
-        timeout=10,
-        drop_pending_updates=True,
-        allowed_updates=Update.ALL_TYPES,
-    )
+    trainer_app: Application | None = None
+    trainer_token = trainer.get_trainer_token()
+    if trainer_token:
+        trainer_app = (
+            Application.builder()
+            .token(trainer_token)
+            .concurrent_updates(True)
+            .build()
+        )
+        trainer_app.bot_data["config"] = config
+        trainer_app.bot_data["memory"] = memory
+        trainer_app.bot_data["trainer"] = trainer
+        trainer_app.add_handler(
+            MessageHandler(
+                (filters.TEXT | filters.PHOTO | filters.VOICE | filters.AUDIO | filters.Document.ALL | filters.Sticker.ALL),
+                handle_trainer_message,
+            )
+        )
+
+    logger.info("Daz %s starting in dual-bot concurrent polling mode...", BOT_VERSION)
+    asyncio.run(_run_apps(app, trainer_app))
 
 
 if __name__ == "__main__":
