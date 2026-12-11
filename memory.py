@@ -308,6 +308,38 @@ class MemoryStore:
                 ON chat_summaries (chat_id, id)
                 """
             )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS group_observations (
+                    id SERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    sender TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE INDEX IF NOT EXISTS idx_group_obs_chat_id
+                ON group_observations (chat_id, id)
+                """
+            )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS training_episodes (
+                    id SERIAL PRIMARY KEY,
+                    category TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    daz_reply TEXT NOT NULL,
+                    score INTEGER NOT NULL DEFAULT 5,
+                    passed INTEGER NOT NULL DEFAULT 1,
+                    feedback TEXT NOT NULL DEFAULT '',
+                    lesson_topic TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
             if self.has_pgvector:
                 try:
                     self._exec(f"ALTER TABLE learnings ADD COLUMN IF NOT EXISTS embedding vector(256)")
@@ -476,6 +508,38 @@ class MemoryStore:
                     """
                     CREATE INDEX IF NOT EXISTS idx_chat_summaries_chat_id
                     ON chat_summaries (chat_id, id)
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS group_observations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        chat_id INTEGER NOT NULL,
+                        sender TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_group_obs_chat_id
+                    ON group_observations (chat_id, id)
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS training_episodes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        category TEXT NOT NULL,
+                        prompt TEXT NOT NULL,
+                        daz_reply TEXT NOT NULL,
+                        score INTEGER NOT NULL DEFAULT 5,
+                        passed INTEGER NOT NULL DEFAULT 1,
+                        feedback TEXT NOT NULL DEFAULT '',
+                        lesson_topic TEXT NOT NULL DEFAULT '',
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
                     """
                 )
         finally:
@@ -1187,6 +1251,7 @@ class MemoryStore:
             self._active_provider_cached = False
         return count > 0
 
+
     # --- pgvector Prompt Modules, Sliding Window Compaction & Semantic Recall ---
 
     def seed_prompt_modules(self, modules: list[dict[str, str]]) -> None:
@@ -1404,3 +1469,110 @@ class MemoryStore:
             except Exception:
                 pass
         return self.get_learnings(limit=limit)
+
+    # --- Silent Group Observer ---
+
+    def observe_group_message(self, chat_id: int, sender: str, content: str, max_keep: int = 20) -> None:
+        clean = content.strip()
+        if not clean:
+            return
+        self._exec(
+            "INSERT INTO group_observations (chat_id, sender, content) VALUES (?, ?, ?)",
+            (int(chat_id), sender.strip()[:80] or "User", clean[:500]),
+        )
+        rows = self._exec(
+            "SELECT id FROM group_observations WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
+            (int(chat_id), max_keep),
+            fetch="all",
+        )
+        if len(rows) >= max_keep:
+            cutoff_id = int(rows[-1]["id"])
+            self._exec(
+                "DELETE FROM group_observations WHERE chat_id = ? AND id < ?",
+                (int(chat_id), cutoff_id),
+            )
+
+    def get_recent_group_context(self, chat_id: int, limit: int = 8) -> list[dict[str, str]]:
+        rows = self._exec(
+            "SELECT sender, content FROM group_observations WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
+            (int(chat_id), limit),
+            fetch="all",
+        )
+        rows.reverse()
+        return [{"sender": str(r["sender"]), "content": str(r["content"])} for r in rows]
+
+    # --- Autonomous Training Episodes ---
+
+    def record_training_episode(
+        self,
+        category: str,
+        prompt: str,
+        daz_reply: str,
+        score: int,
+        passed: bool,
+        feedback: str = "",
+        lesson_topic: str = "",
+    ) -> None:
+        self._exec(
+            """
+            INSERT INTO training_episodes (category, prompt, daz_reply, score, passed, feedback, lesson_topic)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                category.strip()[:60],
+                prompt.strip()[:1200],
+                daz_reply.strip()[:2000],
+                max(1, min(10, int(score))),
+                1 if passed else 0,
+                feedback.strip()[:1000],
+                lesson_topic.strip()[:120],
+            ),
+        )
+
+    def get_training_stats(self) -> dict[str, Any]:
+        rows = self._exec(
+            """
+            SELECT category,
+                   COUNT(*) AS total,
+                   AVG(score) AS avg_score,
+                   SUM(passed) AS passed_count
+            FROM training_episodes
+            GROUP BY category
+            ORDER BY avg_score ASC
+            """,
+            fetch="all",
+        )
+        by_category: dict[str, dict[str, Any]] = {}
+        total_eps = 0
+        total_passed = 0
+        weighted_sum = 0.0
+        for r in rows:
+            cnt = int(r["total"] or 0)
+            avg = round(float(r["avg_score"] or 0.0), 2)
+            ps = int(r["passed_count"] or 0)
+            by_category[str(r["category"])] = {
+                "total": cnt,
+                "avg_score": avg,
+                "passed": ps,
+            }
+            total_eps += cnt
+            total_passed += ps
+            weighted_sum += avg * cnt
+        return {
+            "total_episodes": total_eps,
+            "total_passed": total_passed,
+            "overall_avg_score": round(weighted_sum / total_eps, 2) if total_eps else 0.0,
+            "by_category": by_category,
+        }
+
+    def get_recent_training_episodes(self, limit: int = 8) -> list[dict[str, Any]]:
+        return self._exec(
+            """
+            SELECT id, category, prompt, score, passed, feedback, lesson_topic, created_at
+            FROM training_episodes
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+            fetch="all",
+        )
