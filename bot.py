@@ -493,10 +493,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     saved_notes: list[str] = []
+    latest_media_path = ""
     if has_direct_media:
         dl = await _download_media_from_message(msg, config.workspace_dir, "Uploaded")
         if dl:
             dest, note = dl
+            latest_media_path = str(dest)
             saved_notes.append(note)
             if not prompt:
                 prompt = f"I sent {dest.name}. Analyze it with understand_image (if it's an image) and tell me what's in it."
@@ -504,6 +506,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         dl_rep = await _download_media_from_message(replied, config.workspace_dir, "Replied")
         if dl_rep:
             dest_rep, note_rep = dl_rep
+            if not latest_media_path:
+                latest_media_path = str(dest_rep)
             saved_notes.append(note_rep)
             if not prompt:
                 prompt = f"I replied to {dest_rep.name}. Inspect it."
@@ -568,6 +572,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "sender_name": user.full_name or user.first_name or "Owner",
         "sender_username": user.username or "",
         "is_owner": is_own,
+        "latest_media_path": latest_media_path,
     }
     asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
 
