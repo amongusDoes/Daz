@@ -927,7 +927,7 @@ class AgentToolbox:
         display_name: str = "",
         allow_private: bool | None = None,
         allow_group: bool | None = None,
-        only_this_chat: bool = False,
+        only_this_chat: bool | None = None,
         private_disabled: bool | None = None,
         groups_disabled: bool | None = None,
         always_reply: bool | None = None,
@@ -964,10 +964,22 @@ class AgentToolbox:
                 if chat_id:
                     self.memory.forget(f"_always_reply_chat_{int(chat_id)}")
 
-        if only_this_chat and chat_id:
+        if only_this_chat is True and chat_id:
             self.memory.remember("_only_chat_id", str(int(chat_id)))
-        elif sc == "global" and not only_this_chat:
+        elif only_this_chat is False or private_disabled is False or groups_disabled is False or (sc == "global" and only_this_chat is not True):
             self.memory.forget("_only_chat_id")
+
+        if sc == "private":
+            if private_disabled is True or mode.strip().lower() == "muted":
+                self.memory.remember("_private_disabled", "1")
+            else:
+                self.memory.forget("_private_disabled")
+                self.memory.forget("_only_chat_id")
+            return {
+                "status": "saved_private_rule",
+                "private_disabled": bool(private_disabled is True or mode.strip().lower() == "muted"),
+                "summary": self.memory.get_access_summary(),
+            }
 
         if sc == "user":
             if not user_id and not username:
@@ -999,7 +1011,9 @@ class AgentToolbox:
             if clean_mode not in {"owner_only", "everyone", "muted"}:
                 return {"error": f"Invalid mode '{mode}'. Use 'owner_only', 'everyone', or 'muted'."}
             target_cid = 0 if sc == "global" else int(chat_id)
-            if sc == "chat" and target_cid == 0 and not only_this_chat:
+            if sc == "chat" and target_cid == 0 and only_this_chat is not True:
+                if private_disabled is not None or groups_disabled is not None or always_reply is not None or only_this_chat is False:
+                    return {"status": "updated_rules", "summary": self.memory.get_access_summary()}
                 return {"error": "chat_id is required for scope='chat'."}
             if target_cid != 0 or sc == "global":
                 self.memory.set_chat_rule(target_cid, clean_mode)
