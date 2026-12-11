@@ -319,6 +319,20 @@ class AgentToolbox:
             return {"ok": False, "description": str(exc)}
 
         if not isinstance(resp, dict) or resp.get("ok") is not True:
+            desc = str(resp.get("description") or "") if isinstance(resp, dict) else ""
+            if (
+                "inputfile" in desc.lower()
+                and clean_method.lower() in {"sendphoto", "senddocument", "sendvideo", "sendanimation"}
+            ):
+                media_key = {"sendphoto": "photo", "senddocument": "document", "sendvideo": "video", "sendanimation": "animation"}[clean_method.lower()]
+                fid = raw_params.get(media_key)
+                if isinstance(fid, str) and fid and not fid.startswith(("http://", "https://")) and not self._find_existing_file(fid):
+                    dl = self.telegram_api("getFile", {"file_id": fid})
+                    if dl.get("ok") and dl.get("local_path"):
+                        retry_params = dict(raw_params)
+                        retry_params[media_key] = dl["local_path"]
+                        return self.telegram_api(clean_method, retry_params)
+
             err = dict(resp) if isinstance(resp, dict) else {"ok": False, "description": str(resp)}
             err.setdefault("ok", False)
             extra = self._suggest_tg_api_help(clean_method, err.get("error_code"))
