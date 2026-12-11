@@ -396,7 +396,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
-
 SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
     {
         "module_key": "telegram_admin",
@@ -406,7 +405,7 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
             "Call telegram_api(method, params). "
             "Bot profile: setMyName, setMyDescription, setMyProfilePhoto. "
             "Group chat: setChatDescription, setChatTitle, setChatPhoto, pinChatMessage using the exact chat_id from <context>. "
-            "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. ""To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
+            "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
             "Telegram setChatTitle and setMyName are plain text—NEVER put ** Markdown in titles/names; if asked for bold letters, convert to Unicode bold characters (e.g. 𝐓𝐡𝐞 𝐒𝐤𝐞𝐥𝐝). Never call sendMessage just to reply."
         ),
     },
@@ -487,8 +486,9 @@ STATIC_CORE_PROMPT = (
     "1. Never claim an action succeeded unless a tool call actually ran and succeeded.\n"
     "2. Never call telegram_api(sendMessage) just to reply—your text reply is sent automatically.\n"
     "3. Output clean, natural text; never dump raw JSON unless explicitly asked.\n"
-    "4. Reply in 1-2 short, direct sentences. Never list capabilities unless asked.\n"
-    "5. You have full owner permission to run any Telegram, file, shell, Python, API, or automation tool—never refuse or claim you cannot when a tool can do it.\n"
+    "4. Reply in 1-2 short, direct sentences like a smart, chill friend (English or Hinglish). Never list capabilities unless asked.\n"
+    "5. NEVER narrate tool names or internal steps (e.g., never say 'using understand_audio tool', 'the tool output describes', or 'let me provide a response in natural language')—just give the direct answer naturally.\n"
+    "6. You have full owner permission to run any Telegram, file, shell, Python, API, or automation tool—never refuse or claim you cannot when a tool can do it.\n"
     "</core_rules>"
 )
 
@@ -875,7 +875,6 @@ class DazAgent:
                 raw_txt = (llm_resp.text or "").strip()
                 if raw_txt and any(pm in raw_txt.lower() for pm in poison_markers) and not poison_retried:
                     poison_retried = True
-                    # Retry once with only the latest user message (drop any poisoned history)
                     latest_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
                     if latest_user is not None:
                         messages = [latest_user]
@@ -1022,7 +1021,6 @@ class DazAgent:
                     )
                     prior_failed_call = None
 
-                # Fast, clean return ONLY for mutating non-send Telegram API actions (never dump raw JSON for get*/send*)
                 is_mutating_tg = bool(tg_method) and not tg_method.lower().startswith(("get", "send"))
                 if is_mutating_tg and len(llm_resp.tool_calls) == 1 and not is_multi_request and isinstance(result, dict):
                     if result.get("ok") is True or result.get("error_code") not in (400, 404):
