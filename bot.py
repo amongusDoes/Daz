@@ -410,6 +410,7 @@ def _should_respond_in_group(
     return False, ""
 
 
+
 async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
     for oid in sorted(owner_ids):
         try:
@@ -510,11 +511,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not prompt:
         return
 
-    if replied and replied.from_user and replied.from_user.id != context.bot.id:
-        ru = replied.from_user
-        ru_name = ru.full_name or ru.first_name or "User"
-        ru_tag = f"@{ru.username}" if ru.username else "no-username"
-        saved_notes.append(f"[Replying to user: {ru_name} ({ru_tag}, id={ru.id})]")
+    if replied:
+        rep_text = (replied.text or replied.caption or "").strip()
+        if replied.from_user and replied.from_user.id == context.bot.id:
+            who = "Daz (you)"
+        elif replied.from_user:
+            ru = replied.from_user
+            ru_name = ru.full_name or ru.first_name or "User"
+            ru_tag = f"@{ru.username}" if ru.username else "no-username"
+            who = f"{ru_name} ({ru_tag}, id={ru.id})"
+        else:
+            who = "a message"
+        if rep_text:
+            saved_notes.append(f"[Replying to {who}: {rep_text[:1000]}]")
+        else:
+            saved_notes.append(f"[Replying to {who}]")
 
     if memory.get_active_provider() is None:
         extracted = _extract_provider_from_text(prompt)
