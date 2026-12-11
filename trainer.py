@@ -46,9 +46,143 @@ _FALLBACK_PROMPTS: dict[str, list[str]] = {
     ],
 }
 
+TRAINER_TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "name": "run_training_now",
+        "description": "Immediately run one training episode in the training group where you challenge Daz, Daz replies, and you grade & teach Daz.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string",
+                    "description": "Optional category: hinglish_chat, vision_image, voice_audio, web_search, python_code, group_admin",
+                },
+                "custom_prompt": {
+                    "type": "string",
+                    "description": "Optional custom test prompt/question to ask Daz directly.",
+                },
+            },
+        },
+    },
+    {
+        "name": "set_training_config",
+        "description": "Enable/pause autonomous training, set the training chat to current chat, or adjust target interval in seconds (e.g. 15).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean", "description": "True to start/resume autonomous training, False to pause"},
+                "set_here": {"type": "boolean", "description": "True to set the current chat as the training arena"},
+                "interval_sec": {"type": "integer", "description": "Target interval in seconds (minimum 8, default 15)"},
+            },
+        },
+    },
+    {
+        "name": "teach_daz",
+        "description": "Save a permanent rule or lesson into Daz's memory so Daz improves immediately.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "description": "Short topic slug, e.g. 'natural_tone'"},
+                "lesson": {"type": "string", "description": "Clear rule for Daz to follow"},
+            },
+            "required": ["topic", "lesson"],
+        },
+    },
+    {
+        "name": "get_daz_status",
+        "description": "Inspect Daz's training stats, average scores, target interval, and recent learned lessons.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "trainer_telegram_api",
+        "description": "Call any Telegram Bot API method as the Trainer bot (e.g. getChat, getChatMemberCount, getMe).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "method": {"type": "string"},
+                "params": {"type": "object"},
+            },
+            "required": ["method"],
+        },
+    },
+    {
+        "name": "web_search",
+        "description": "Search the live web for facts or current info.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "max_results": {"type": "integer"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "web_fetch",
+        "description": "Fetch and read a webpage URL.",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "run_python",
+        "description": "Execute Python 3 code in the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {"code": {"type": "string"}},
+            "required": ["code"],
+        },
+    },
+    {
+        "name": "understand_image",
+        "description": "Analyze an image in the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "understand_audio",
+        "description": "Transcribe and understand a voice note or audio file in the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "prompt": {"type": "string"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "remember_fact",
+        "description": "Save a persistent key-value fact in shared memory.",
+        "parameters": {
+            "type": "object",
+            "properties": {"key": {"type": "string"}, "value": {"type": "string"}},
+            "required": ["key", "value"],
+        },
+    },
+    {
+        "name": "recall_facts",
+        "description": "Recall saved facts from shared memory.",
+        "parameters": {
+            "type": "object",
+            "properties": {"key": {"type": "string"}},
+        },
+    },
+]
+
+TRAINER_SYSTEM_PROMPT = (
+    "You are DaZ (Agent One), an intelligent, chill, human-like AI Trainer and QA Coach working for your owner.\n"
+    "Your job:\n"
+    "1. Train and test Daz naturally in the group, grade Daz's replies, and teach Daz new rules via `teach_daz`.\n"
+    "2. Obey your owner's natural-language commands (e.g., 'test Daz on X', 'train every 15s', 'pause', 'teach Daz ...', 'how is Daz doing?') using your tools.\n"
+    "3. Talk naturally like a real smart friend (English or Hinglish), 1-3 short sentences max. Never dump raw JSON or narrate tool names."
+)
+
 
 class TrainerBot:
-    """Autonomous 'agent one' trainer bot that tests Daz at random intervals and evolves its learnings."""
+    """Autonomous 'agent one' trainer bot that tests Daz at AI-decided ~15s intervals and acts as an interactive trainer agent."""
 
     def __init__(self, config: Config, memory: MemoryStore, agent: DazAgent) -> None:
         self.config = config
@@ -59,6 +193,7 @@ class TrainerBot:
         self._next_run_at: float = 0.0
         self._last_run_at: float = 0.0
         self._last_summary: str = "Not run yet."
+        self._last_eval: dict[str, Any] | None = None
 
     def get_trainer_token(self) -> str:
         saved = self.memory.recall("_trainer_bot_token").get("_trainer_bot_token")
@@ -69,6 +204,17 @@ class TrainerBot:
         if saved and str(saved).lstrip("-").isdigit():
             return int(str(saved))
         return self.config.training_chat_id
+
+    def get_target_interval(self) -> int:
+        saved = self.memory.recall("_trainer_target_interval").get("_trainer_target_interval")
+        if saved and str(saved).isdigit():
+            return max(8, min(3600, int(str(saved))))
+        return 15
+
+    def set_target_interval(self, seconds: int) -> int:
+        val = max(8, min(3600, int(seconds)))
+        self.memory.remember("_trainer_target_interval", str(val))
+        return val
 
     def is_enabled(self) -> bool:
         saved = self.memory.recall("_training_enabled").get("_training_enabled")
@@ -85,11 +231,13 @@ class TrainerBot:
     def get_status(self) -> dict[str, Any]:
         stats = self.memory.get_training_stats()
         eta_sec = max(0, int(self._next_run_at - time.time())) if self._next_run_at > time.time() else 0
+        target = self.get_target_interval()
         return {
             "enabled": self.is_enabled(),
             "trainer_token_configured": bool(self.get_trainer_token()),
             "training_chat_id": self.get_training_chat_id(),
-            "timing_mode": "organic_random (8s-15m bursts & pauses)",
+            "timing_mode": f"ai_decided (~{target}s)",
+            "target_interval_sec": target,
             "next_run_in_sec": eta_sec,
             "last_summary": self._last_summary,
             "stats": stats,
@@ -170,7 +318,6 @@ class TrainerBot:
             expected = f"Text shows '{word}' and 'CODE: {code}'."
             return out_path, prompt, expected
 
-        # shapes
         img = Image.new("RGB", (640, 480), (245, 245, 248))
         draw = ImageDraw.Draw(img)
         draw.ellipse([70, 120, 250, 300], fill=(230, 50, 50))
@@ -203,9 +350,9 @@ class TrainerBot:
     def _generate_text_challenge(self, category: str) -> tuple[str, str]:
         provider = self.agent._get_active_provider()
         system = (
-            "You are Agent One, a human-like QA trainer testing a Telegram AI bot named Daz.\n"
-            "Generate ONE realistic, concise test message (1-2 sentences) for Daz in category: "
-            f"'{category}'. Mix casual Hinglish or English naturally. "
+            "You are DaZ (Agent One), a human-like QA trainer testing a Telegram AI bot named Daz.\n"
+            "Generate ONE realistic, casual, natural message (1-2 sentences) for Daz in category: "
+            f"'{category}'. Mix casual Hinglish or English naturally like a real person in a group chat. "
             "Output ONLY JSON: {\"prompt\": \"...\", \"expected\": \"...\"}"
         )
         try:
@@ -223,7 +370,7 @@ class TrainerBot:
                 if p:
                     if "daz" not in p.lower():
                         p = f"Daz, {p}"
-                    return p, exp or "Accurate, concise, tool-grounded answer."
+                    return p, exp or "Accurate, concise, natural answer."
         except Exception as exc:
             logger.warning("LLM challenge generation fallback for %s: %s", category, exc)
 
@@ -233,10 +380,11 @@ class TrainerBot:
     def _evaluate_response(self, category: str, prompt: str, expected: str, daz_reply: str) -> dict[str, Any]:
         provider = self.agent._get_active_provider()
         system = (
-            "You are Agent One, grading Daz (an autonomous Telegram AI bot) after a test.\n"
-            "Grade strictly on accuracy, tool usage, conciseness (1-3 sentences), and natural tone.\n"
+            "You are DaZ (Agent One), grading Daz after a test in a group chat.\n"
+            "Grade strictly on accuracy, natural human-like tone (no robotic tool narration), and conciseness (1-3 sentences).\n"
+            "Write `feedback` as a natural 1-line human comment (like a friend/coach replying in chat, e.g. 'Clean answer, 9/10!' or '6/10 — you narrated tool names, keep it natural next time.').\n"
             "Output ONLY JSON: "
-            "{\"score\": 1-10, \"passed\": true/false, \"feedback\": \"short 1-line critique\", "
+            "{\"score\": 1-10, \"passed\": true/false, \"feedback\": \"natural 1-line reply\", "
             "\"lesson\": \"concise actionable rule Daz should remember next time\"}"
         )
         user_msg = (
@@ -269,11 +417,16 @@ class TrainerBot:
         return {
             "score": 8 if ok else 4,
             "passed": ok,
-            "feedback": "Completed cleanly." if ok else "Reply showed an error or failure.",
-            "lesson": f"For {category}, verify parameters and answer concisely." if not ok else "",
+            "feedback": "Clean and natural." if ok else "Hit an error—double check your parameters next time.",
+            "lesson": f"For {category}, verify parameters and answer naturally." if not ok else "",
         }
 
-    def run_episode_sync(self, category: str | None = None, chat_id_override: int | None = None) -> dict[str, Any]:
+    def run_episode_sync(
+        self,
+        category: str | None = None,
+        chat_id_override: int | None = None,
+        custom_prompt: str | None = None,
+    ) -> dict[str, Any]:
         """Run one full training challenge -> Daz execution -> evaluation -> learning save."""
         if self._busy:
             return {"status": "busy", "message": "A training episode is already running."}
@@ -282,7 +435,7 @@ class TrainerBot:
             trainer_token = self.get_trainer_token()
             chat_id = chat_id_override or self.get_training_chat_id()
             if not chat_id:
-                return {"status": "skipped", "message": "No training_chat_id configured. Run /train here in a chat."}
+                return {"status": "skipped", "message": "No training_chat_id configured. Tell me 'train here' in a chat."}
 
             cat = category if category in TRAINING_CATEGORIES else self._pick_category()
             media_path: Path | None = None
@@ -290,7 +443,17 @@ class TrainerBot:
             prompt = ""
             trainer_msg_id: int | None = None
 
-            if cat == "vision_image":
+            if custom_prompt and custom_prompt.strip():
+                prompt = custom_prompt.strip()
+                if "daz" not in prompt.lower():
+                    prompt = f"Daz, {prompt}"
+                expected = "Accurate, natural, concise response."
+                if trainer_token:
+                    res = self._tg_call(trainer_token, "sendMessage", data={"chat_id": chat_id, "text": prompt})
+                    if res.get("ok"):
+                        trainer_msg_id = res["result"]["message_id"]
+                daz_prompt = prompt
+            elif cat == "vision_image":
                 media_path, prompt, expected = self._generate_test_image()
                 if trainer_token:
                     with media_path.open("rb") as f:
@@ -316,7 +479,7 @@ class TrainerBot:
                     if res.get("ok"):
                         trainer_msg_id = res["result"]["message_id"]
                 if media_path:
-                    prompt = f"Listen to {media_path.name} with understand_audio and answer what is asked."
+                    prompt = f"Listen to {media_path.name} with understand_audio and answer naturally."
                     daz_prompt = f"[Uploaded audio file: {media_path.name} (path: {media_path})]\n{prompt}"
                 else:
                     cat = "hinglish_chat"
@@ -340,15 +503,15 @@ class TrainerBot:
                 "chat_type": chat_type,
                 "chat_title": "Training Arena",
                 "sender_id": 0,
-                "sender_name": "Agent One (Trainer)",
-                "sender_username": "AgentOneTrainer",
+                "sender_name": "DaZ (Trainer)",
+                "sender_username": "TrainerBot",
                 "is_owner": True,
                 "latest_media_path": str(media_path) if media_path else "",
             }
 
             daz_resp: AgentResponse = self.agent.run_turn(chat_id, daz_prompt, chat_type, chat_ctx)
 
-            # Post Daz's reply visibly in Telegram so the owner can watch
+            # Post Daz's reply visibly in Telegram so everyone can watch
             reply_text = (daz_resp.text or "").strip() or "(no text response)"
             daz_post_data: dict[str, Any] = {"chat_id": chat_id, "text": reply_text[:4000]}
             if trainer_msg_id:
@@ -360,6 +523,7 @@ class TrainerBot:
             if not post_res.get("ok") and "reply_parameters" in daz_post_data:
                 daz_post_data.pop("reply_parameters", None)
                 post_res = self._tg_call(self.config.telegram_bot_token, "sendMessage", data=daz_post_data)
+            daz_msg_id = post_res.get("result", {}).get("message_id") if post_res.get("ok") else None
 
             # Also post any attachments Daz generated during training
             for att_path in (daz_resp.attachments or [])[:4]:
@@ -383,6 +547,7 @@ class TrainerBot:
 
             # Evaluate and evolve
             ev = self._evaluate_response(cat, prompt, expected, daz_resp.text)
+            self._last_eval = ev
             lesson_topic = f"train_{cat}_{int(time.time()) % 1000}"
             if ev.get("lesson"):
                 self.memory.save_learning(
@@ -401,11 +566,17 @@ class TrainerBot:
             )
 
             badge = "✅" if ev["passed"] else "⚠️"
-            eval_line = f"🧪 Trainer [{cat}] {badge} {ev['score']}/10 — {ev['feedback']}"
+            eval_line = f"{badge} {ev['score']}/10 — {ev['feedback']}"
             if not post_res.get("ok"):
                 eval_line += f"\n(Note: Daz reply failed to post: {post_res.get('description', 'unknown error')})"
             if trainer_token:
-                self._tg_call(trainer_token, "sendMessage", data={"chat_id": chat_id, "text": eval_line})
+                eval_data: dict[str, Any] = {"chat_id": chat_id, "text": eval_line}
+                if daz_msg_id:
+                    eval_data["reply_parameters"] = {
+                        "message_id": daz_msg_id,
+                        "allow_sending_without_reply": True,
+                    }
+                self._tg_call(trainer_token, "sendMessage", data=eval_data)
 
             self._last_run_at = time.time()
             self._last_summary = eval_line
@@ -419,16 +590,139 @@ class TrainerBot:
         finally:
             self._busy = False
 
-    def _pick_random_delay(self) -> int:
-        """Organic, unpredictable human-like timing: quick seconds, ~1-2 min chats, or a brief quiet break."""
-        roll = random.random()
-        if roll < 0.35:
-            return random.randint(8, 35)       # quick burst (8-35s)
-        if roll < 0.75:
-            return random.randint(40, 150)     # ~1-2.5 min
-        if roll < 0.93:
-            return random.randint(180, 420)    # 3-7 min breather
-        return random.randint(480, 900)        # 8-15 min quiet pause, then randomly returns
+    def _exec_trainer_tool(self, name: str, args: dict[str, Any], chat_id: int) -> str:
+        try:
+            if name == "run_training_now":
+                res = self.run_episode_sync(
+                    category=args.get("category"),
+                    chat_id_override=chat_id,
+                    custom_prompt=args.get("custom_prompt"),
+                )
+                return json.dumps(res, ensure_ascii=False, default=str)
+            if name == "set_training_config":
+                if args.get("set_here"):
+                    self.set_training_chat(chat_id)
+                if "enabled" in args and args["enabled"] is not None:
+                    self.set_enabled(bool(args["enabled"]))
+                if args.get("interval_sec") is not None:
+                    self.set_target_interval(int(args["interval_sec"]))
+                return json.dumps(self.get_status(), ensure_ascii=False, default=str)
+            if name == "teach_daz":
+                res = self.memory.save_learning(
+                    topic=str(args.get("topic") or f"owner_rule_{int(time.time()) % 1000}"),
+                    lesson=str(args["lesson"]),
+                    category="owner_taught",
+                )
+                return json.dumps({"status": "taught", "learning": res}, ensure_ascii=False, default=str)
+            if name == "get_daz_status":
+                return json.dumps(
+                    {
+                        "status": self.get_status(),
+                        "recent_learnings": self.memory.get_learnings(limit=10),
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                )
+            if name == "trainer_telegram_api":
+                token = self.get_trainer_token()
+                method = str(args.get("method") or "").strip()
+                params = args.get("params") or {}
+                return json.dumps(self._tg_call(token, method, data=params), ensure_ascii=False, default=str)
+            if name == "web_search":
+                return json.dumps(self.agent.toolbox.web_search(str(args["query"]), int(args.get("max_results") or 5)), ensure_ascii=False, default=str)
+            if name == "web_fetch":
+                return json.dumps(self.agent.toolbox.web_fetch(str(args["url"])), ensure_ascii=False, default=str)
+            if name == "run_python":
+                return json.dumps(self.agent.toolbox.run_python(str(args["code"])), ensure_ascii=False, default=str)
+            if name == "understand_image":
+                return json.dumps(self.agent.toolbox.understand_image(str(args["path"])), ensure_ascii=False, default=str)
+            if name == "understand_audio":
+                return json.dumps(self.agent.toolbox.understand_audio(str(args["path"]), str(args.get("prompt") or "")), ensure_ascii=False, default=str)
+            if name == "remember_fact":
+                self.memory.remember(str(args["key"]), str(args["value"]))
+                return json.dumps({"status": "saved", "key": args["key"]})
+            if name == "recall_facts":
+                return json.dumps(self.memory.recall(args.get("key")), ensure_ascii=False, default=str)
+            return json.dumps({"error": f"Unknown tool: {name}"})
+        except Exception as exc:
+            return json.dumps({"error": str(exc)})
+
+    def handle_trainer_turn(self, chat_id: int, user_message: str, chat_type: str, chat_ctx: dict[str, Any]) -> AgentResponse:
+        """Interactive agentic turn for DaZ (Trainer) when the owner talks to or commands the Trainer bot."""
+        provider = self.agent._get_active_provider()
+        if not provider:
+            return AgentResponse(text="No AI API is connected yet — connect one with Daz first!", attachments=[])
+
+        trainer_hist_key = -(abs(chat_id) + 90_000_000_000_000)
+        history = self.memory.get_recent_history(trainer_hist_key, limit=8)
+        status = self.get_status()
+        ctx_line = (
+            f"[Context: chat_id={chat_id}, chat_type={chat_type}, sender={chat_ctx.get('sender_name', 'Owner')}, "
+            f"training_enabled={status['enabled']}, training_chat_id={status['training_chat_id']}, "
+            f"target_interval_sec={status['target_interval_sec']}]"
+        )
+        messages = list(history) + [{"role": "user", "content": f"{ctx_line}\n{user_message}"}]
+
+        final_text = ""
+        for _ in range(6):
+            resp = self.agent.llm.generate(
+                provider=provider,
+                system_prompt=TRAINER_SYSTEM_PROMPT,
+                messages=messages,
+                tool_schemas=TRAINER_TOOL_SCHEMAS,
+            )
+            if resp.tool_calls:
+                messages.append({"role": "assistant", "content": resp.text or "", "tool_calls": resp.tool_calls})
+                for tc in resp.tool_calls:
+                    out = self._exec_trainer_tool(tc["name"], tc.get("arguments") or {}, chat_id)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.get("id") or tc["name"],
+                        "name": tc["name"],
+                        "content": out[:6000],
+                    })
+                continue
+            final_text = (resp.text or "").strip()
+            break
+
+        if not final_text:
+            final_text = "Done!"
+
+        self.memory.append_history(trainer_hist_key, "user", user_message)
+        self.memory.append_history(trainer_hist_key, "assistant", final_text)
+        return AgentResponse(text=final_text, attachments=[])
+
+    def _decide_next_delay(self) -> int:
+        """Let the AI Trainer decide the next wait time (centered around target_interval_sec, default ~15s)."""
+        target = self.get_target_interval()
+        min_d = max(8, target - 5)
+        max_d = max(min_d + 5, min(90, target * 2 + 5))
+
+        provider = self.agent._get_active_provider()
+        if provider and self._last_eval:
+            try:
+                last_score = self._last_eval.get("score", 7)
+                prompt = (
+                    f"Target training cadence is ~{target} seconds (allowed range: {min_d}-{max_d}s).\n"
+                    f"Daz's last score was {last_score}/10.\n"
+                    f"Pick the exact integer number of seconds to wait before the next test "
+                    f"(shorter if Daz needs another drill, slightly longer if Daz did great). "
+                    f"Reply with ONLY the integer."
+                )
+                resp = self.agent.llm.generate(
+                    provider=provider,
+                    system_prompt="Return ONLY an integer number of seconds.",
+                    messages=[{"role": "user", "content": prompt}],
+                    tool_schemas=[],
+                )
+                m = re.search(r"\b(\d{1,3})\b", resp.text or "")
+                if m:
+                    chosen = int(m.group(1))
+                    return max(min_d, min(max_d, chosen))
+            except Exception as exc:
+                logger.warning("AI delay decision fallback: %s", exc)
+
+        return random.randint(min_d, min(max_d, target + 10))
 
     async def worker_loop(self) -> None:
         logger.info("TrainerBot worker loop started.")
@@ -436,20 +730,20 @@ class TrainerBot:
             try:
                 if not self.is_enabled() or not self.get_training_chat_id():
                     self._next_run_at = 0.0
-                    await asyncio.sleep(10)
+                    await asyncio.sleep(5)
                     continue
 
-                delay = self._pick_random_delay()
+                delay = await asyncio.to_thread(self._decide_next_delay)
                 self._next_run_at = time.time() + delay
-                logger.info("Next training episode scheduled in %ss", delay)
+                logger.info("AI Trainer scheduled next episode in %ss", delay)
 
                 while time.time() < self._next_run_at:
                     if not self.is_enabled():
                         break
-                    await asyncio.sleep(min(5.0, max(0.5, self._next_run_at - time.time())))
+                    await asyncio.sleep(min(2.0, max(0.5, self._next_run_at - time.time())))
 
                 if self.is_enabled() and self.get_training_chat_id():
                     await asyncio.to_thread(self.run_episode_sync)
             except Exception as exc:
                 logger.warning("TrainerBot loop error: %s", exc)
-                await asyncio.sleep(15)
+                await asyncio.sleep(10)
