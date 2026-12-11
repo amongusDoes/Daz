@@ -308,8 +308,38 @@ class AgentToolbox:
         if not clean_method:
             return {"ok": False, "description": "Telegram API method name is required."}
         url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/{clean_method}"
-        raw_params = params or {}
-        require_jpg = clean_method.lower() == "setmyprofilephoto"
+        raw_params = dict(params or {})
+        ml = clean_method.lower()
+        require_jpg = ml == "setmyprofilephoto"
+
+        media_key_map = {
+            "sendphoto": "photo",
+            "setchatphoto": "photo",
+            "setmyprofilephoto": "photo",
+            "senddocument": "document",
+            "sendvideo": "video",
+            "sendanimation": "animation",
+        }
+        if ml in media_key_map:
+            mkey = media_key_map[ml]
+            if not raw_params.get(mkey):
+                for alias in ("path", "file", "image", "photo_path", "local_path", "url", "file_id", "media"):
+                    if raw_params.get(alias):
+                        raw_params[mkey] = raw_params.pop(alias)
+                        break
+            val = raw_params.get(mkey)
+            if isinstance(val, dict) and mkey == "photo" and ml != "setmyprofilephoto":
+                fid = val.get("big_file_id") or val.get("small_file_id") or val.get("file_id")
+                if isinstance(fid, str) and fid:
+                    raw_params[mkey] = fid
+                    val = fid
+            if ml in {"setchatphoto", "setmyprofilephoto"} and isinstance(val, str) and val.startswith(("http://", "https://")):
+                fetched = self.fetch_image(val)
+                if fetched.get("path"):
+                    raw_params[mkey] = fetched["path"]
+                    val = fetched["path"]
+            if ml == "setmyprofilephoto" and isinstance(val, str) and val:
+                raw_params[mkey] = {"type": "static", "photo": val}
 
         try:
             resp = self._tg_post_with_retry(url, raw_params, require_jpg_images=require_jpg)
