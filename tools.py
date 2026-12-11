@@ -142,9 +142,17 @@ class AgentToolbox:
     def restart_requested(self, value: bool) -> None:
         self._turn_state.restart_requested = value
 
+    @property
+    def turn_media_path(self) -> str:
+        return str(getattr(self._turn_state, "turn_media_path", "") or "")
+
+    def set_turn_media(self, path: str) -> None:
+        self._turn_state.turn_media_path = (path or "").strip()
+
     def reset_turn_state(self) -> None:
         self._turn_state.pending_files = []
         self._turn_state.restart_requested = False
+        self._turn_state.turn_media_path = ""
 
     def _resolve_path(self, raw_path: str) -> Path:
         p = Path(raw_path).expanduser()
@@ -342,21 +350,34 @@ class AgentToolbox:
         if ml in media_key_map:
             mkey = media_key_map[ml]
             if not raw_params.get(mkey):
-                for alias in ("path", "file", "image", "photo_path", "local_path", "url", "file_id", "media"):
+                for alias in ("path", "file", "image", "photo_path", "local_path", "file_path", "image_path", "filepath", "filename", "file_name", "input_file", "url", "file_id", "media"):
                     if raw_params.get(alias):
                         raw_params[mkey] = raw_params.pop(alias)
                         break
             val = raw_params.get(mkey)
-            if isinstance(val, dict) and mkey == "photo" and ml != "setmyprofilephoto":
-                fid = val.get("big_file_id") or val.get("small_file_id") or val.get("file_id")
-                if isinstance(fid, str) and fid:
-                    raw_params[mkey] = fid
-                    val = fid
+            if isinstance(val, dict) and mkey == "photo":
+                if ml == "setmyprofilephoto" and val.get("photo"):
+                    val = val.get("photo")
+                else:
+                    fid = val.get("big_file_id") or val.get("small_file_id") or val.get("file_id")
+                    if isinstance(fid, str) and fid:
+                        raw_params[mkey] = fid
+                        val = fid
             if ml in {"setchatphoto", "setmyprofilephoto"} and isinstance(val, str) and val.startswith(("http://", "https://")):
                 fetched = self.fetch_image(val)
                 if fetched.get("path"):
                     raw_params[mkey] = fetched["path"]
                     val = fetched["path"]
+            if ml in {"setchatphoto", "setmyprofilephoto", "sendphoto"}:
+                if (not isinstance(val, str) or not val.strip() or (ml in {"setchatphoto", "setmyprofilephoto"} and self._find_existing_file(val) is None)) and self.turn_media_path:
+                    if self._find_existing_file(self.turn_media_path) is not None:
+                        val = self.turn_media_path
+                        raw_params[mkey] = val
+                elif ml in {"setchatphoto", "setmyprofilephoto"} and isinstance(val, str) and val.strip() and self._find_existing_file(val) is None and not val.startswith(("http://", "https://")):
+                    dl = self.telegram_api("getFile", {"file_id": val.strip()})
+                    if dl.get("ok") and dl.get("local_path"):
+                        val = dl["local_path"]
+                        raw_params[mkey] = val
             if ml == "setmyprofilephoto" and isinstance(val, str) and val:
                 raw_params[mkey] = {"type": "static", "photo": val}
 
