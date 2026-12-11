@@ -15,6 +15,13 @@ def _parse_int_set(raw: str) -> set[int]:
     return ids
 
 
+def _parse_optional_int(raw: str) -> int | None:
+    val = raw.strip()
+    if val and val.lstrip("-").isdigit():
+        return int(val)
+    return None
+
+
 def _parse_port() -> int:
     for key in ("PORT", "SERVER_PORT"):
         val = os.getenv(key, "").strip()
@@ -29,6 +36,22 @@ class Config:
     base_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parent)
     telegram_bot_token: str = field(
         default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    )
+    trainer_bot_token: str = field(
+        default_factory=lambda: os.getenv("TRAINER_BOT_TOKEN", "").strip()
+    )
+    training_chat_id: int | None = field(
+        default_factory=lambda: _parse_optional_int(os.getenv("TRAINING_CHAT_ID", ""))
+    )
+    train_min_interval_sec: int = field(
+        default_factory=lambda: max(15, int(os.getenv("TRAIN_MIN_INTERVAL_SEC", "60")))
+    )
+    train_max_interval_sec: int = field(
+        default_factory=lambda: max(60, int(os.getenv("TRAIN_MAX_INTERVAL_SEC", "3600")))
+    )
+    train_auto_start: bool = field(
+        default_factory=lambda: os.getenv("TRAIN_AUTO_START", "true").lower()
+        in {"1", "true", "yes", "on"}
     )
     port: int = field(default_factory=_parse_port)
     database_url: str = field(
