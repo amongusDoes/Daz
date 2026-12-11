@@ -349,7 +349,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
     schema_names = {t["name"] for t in (tool_schemas or [])} | {
         "telegram_api", "send_file_to_chat", "fetch_image", "understand_image",
         "save_api", "list_apis", "call_api", "delete_api", "run_shell", "run_python",
-        "read_file", "write_file", "list_directory", "web_fetch", "remember_fact",
+        "read_file", "write_file", "list_directory", "web_search", "web_fetch", "remember_fact",
         "recall_facts", "learn_lesson", "recall_learnings", "add_ai_provider",
         "list_ai_providers", "switch_ai_provider", "remove_ai_provider",
         "manage_wake_words", "set_response_rule", "create_automation",
@@ -465,7 +465,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
         "inspect_environment", "telegram_api", "fetch_image", "understand_image",
         "save_api", "list_apis", "call_api", "delete_api",
         "run_shell", "run_python", "read_file", "write_file", "list_directory",
-        "web_fetch", "send_file_to_chat", "remember_fact", "recall_facts",
+        "web_search", "web_fetch", "send_file_to_chat", "remember_fact", "recall_facts",
         "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers",
         "switch_ai_provider", "remove_ai_provider",
         "manage_wake_words", "set_response_rule", "create_automation", "list_automations",
@@ -566,7 +566,7 @@ class UnifiedLLMClient:
                     ms = m["content"].get("runtime_ms", "?")
                     convo_lines.append(f"Action result (understand_image, {ms}ms):\n{m['content']['summary'][:2000]}")
                 else:
-                    convo_lines.append(f"Action result ({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:1200]}")
+                    convo_lines.append(f"Action result ({m['name']}): {json.dumps(m['content'], ensure_ascii=False)[:2500]}")
             elif m["role"] == "assistant" and m.get("tool_calls"):
                 convo_lines.append(f"Assistant ran: {m['tool_calls'][0].name}")
             else:
