@@ -6,13 +6,14 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import requests
 from PIL import Image, ImageDraw
 
 from agent import AgentResponse, DazAgent
 from config import Config
+from llm_client import probe_endpoint
 from memory import MemoryStore
 
 logger = logging.getLogger("Daz.trainer")
@@ -154,6 +155,44 @@ TRAINER_TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "add_ai_provider",
+        "description": "Test, save, and optionally activate an AI API provider specifically for the Trainer bot (supports keyless and key-based OpenAI-compatible or Gemini APIs).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "base_url": {"type": "string", "description": "Base or chat/completions URL"},
+                "name": {"type": "string", "description": "Optional friendly name"},
+                "api_key": {"type": "string", "description": "Optional API key"},
+                "model": {"type": "string", "description": "Optional model ID"},
+                "activate": {"type": "boolean", "description": "Activate for Trainer immediately (default true)"},
+            },
+            "required": ["base_url"],
+        },
+    },
+    {
+        "name": "list_ai_providers",
+        "description": "List the Trainer bot's saved AI providers and show which provider/model Trainer is currently using.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "switch_ai_provider",
+        "description": "Switch the Trainer bot's active AI provider by name (or pass 'inherit' to share Daz's active provider).",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "remove_ai_provider",
+        "description": "Delete a saved Trainer AI provider by name.",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+    },
+    {
         "name": "remember_fact",
         "description": "Save a persistent key-value fact in shared memory.",
         "parameters": {
@@ -194,6 +233,7 @@ class TrainerBot:
         self._last_run_at: float = 0.0
         self._last_summary: str = "Not run yet."
         self._last_eval: dict[str, Any] | None = None
+        self._wake_requested = False
 
     def get_trainer_token(self) -> str:
         saved = self.memory.recall("_trainer_bot_token").get("_trainer_bot_token")
@@ -224,9 +264,130 @@ class TrainerBot:
 
     def set_enabled(self, enabled: bool) -> None:
         self.memory.remember("_training_enabled", "1" if enabled else "0")
+        if enabled:
+            self._next_run_at = 0.0
+            self._wake_requested = True
 
     def set_training_chat(self, chat_id: int) -> None:
         self.memory.remember("_training_chat_id", str(int(chat_id)))
+        self._next_run_at = 0.0
+        self._wake_requested = True
+
+    # --- Independent Trainer AI Provider System ---
+
+    def _load_trainer_providers(self) -> list[dict[str, Any]]:
+        raw = self.memory.recall("_trainer_providers").get("_trainer_providers")
+        if not raw:
+            return []
+        try:
+            data = json.loads(raw)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save_trainer_providers(self, providers: list[dict[str, Any]]) -> None:
+        self.memory.remember("_trainer_providers", json.dumps(providers, ensure_ascii=False))
+
+    def _get_trainer_provider(self) -> dict[str, Any]:
+        providers = self._load_trainer_providers()
+        for p in providers:
+            if p.get("is_active"):
+                return p
+        return self.agent._get_active_provider()
+
+    def add_ai_provider(
+        self,
+        base_url: str,
+        name: str = "",
+        api_key: str = "",
+        model: str = "",
+        activate: bool = True,
+    ) -> dict[str, Any]:
+        clean_name = name.strip() or (urlparse(base_url).netloc or "trainer-api")
+        probe = probe_endpoint(base_url=base_url, api_key=api_key, model=model)
+        if not probe.get("ok"):
+            return {
+                "status": "failed_probe",
+                "error": probe.get("error", "Endpoint check failed"),
+                "discovered_models": probe.get("discovered_models", []),
+                "hint": "Provide a valid model name or verify the URL/key.",
+            }
+        chosen_model = model.strip() or probe.get("chosen_model", "gpt-4o-mini")
+        providers = self._load_trainer_providers()
+        if activate:
+            for p in providers:
+                p["is_active"] = False
+        entry = {
+            "name": clean_name,
+            "provider_type": probe.get("provider_type", "openai_compatible"),
+            "base_url": base_url.strip(),
+            "api_key": api_key.strip(),
+            "model": chosen_model,
+            "is_active": bool(activate),
+        }
+        updated = False
+        for idx, p in enumerate(providers):
+            if p.get("name") == clean_name:
+                providers[idx] = entry
+                updated = True
+                break
+        if not updated:
+            providers.append(entry)
+        self._save_trainer_providers(providers)
+        return {
+            "status": "saved_and_activated" if activate else "saved",
+            "name": clean_name,
+            "provider_type": entry["provider_type"],
+            "base_url": entry["base_url"],
+            "model": chosen_model,
+            "keyless": not bool(api_key.strip()),
+            "discovered_models": probe.get("discovered_models", []),
+        }
+
+    def list_ai_providers(self) -> dict[str, Any]:
+        providers = self._load_trainer_providers()
+        active_custom = next((p for p in providers if p.get("is_active")), None)
+        daz_active = self.memory.get_active_provider()
+        return {
+            "mode": "dedicated_trainer_provider" if active_custom else "inheriting_daz_provider",
+            "current": {
+                "name": (active_custom or daz_active or {}).get("name", "none"),
+                "model": (active_custom or daz_active or {}).get("model", "none"),
+                "base_url": (active_custom or daz_active or {}).get("base_url", ""),
+            },
+            "trainer_providers": [
+                {k: v for k, v in p.items() if k != "api_key"} for p in providers
+            ],
+        }
+
+    def switch_ai_provider(self, name: str) -> dict[str, Any]:
+        clean = name.strip()
+        providers = self._load_trainer_providers()
+        if clean.lower() in {"inherit", "daz", "default", "shared"}:
+            for p in providers:
+                p["is_active"] = False
+            self._save_trainer_providers(providers)
+            return {"status": "switched", "mode": "inheriting_daz_provider"}
+        found = False
+        for p in providers:
+            if str(p.get("name", "")).lower() == clean.lower():
+                p["is_active"] = True
+                found = True
+            else:
+                p["is_active"] = False
+        if not found:
+            return {"error": f"Trainer provider '{clean}' not found.", "available": [p.get("name") for p in providers]}
+        self._save_trainer_providers(providers)
+        return {"status": "switched", "active_trainer_provider": clean}
+
+    def remove_ai_provider(self, name: str) -> dict[str, Any]:
+        clean = name.strip()
+        providers = self._load_trainer_providers()
+        new_list = [p for p in providers if str(p.get("name", "")).lower() != clean.lower()]
+        if len(new_list) == len(providers):
+            return {"status": "not_found", "name": clean}
+        self._save_trainer_providers(new_list)
+        return {"status": "deleted", "name": clean}
 
     def get_status(self) -> dict[str, Any]:
         stats = self.memory.get_training_stats()
@@ -239,6 +400,7 @@ class TrainerBot:
             "timing_mode": f"ai_decided (~{target}s)",
             "target_interval_sec": target,
             "next_run_in_sec": eta_sec,
+            "trainer_provider": self.list_ai_providers().get("current"),
             "last_summary": self._last_summary,
             "stats": stats,
         }
@@ -348,7 +510,7 @@ class TrainerBot:
         return None, spoken_text, expected
 
     def _generate_text_challenge(self, category: str) -> tuple[str, str]:
-        provider = self.agent._get_active_provider()
+        provider = self._get_trainer_provider()
         system = (
             "You are DaZ (Agent One), a human-like QA trainer testing a Telegram AI bot named Daz.\n"
             "Generate ONE realistic, casual, natural message (1-2 sentences) for Daz in category: "
@@ -378,7 +540,7 @@ class TrainerBot:
         return p, "Accurate, concise, natural reply."
 
     def _evaluate_response(self, category: str, prompt: str, expected: str, daz_reply: str) -> dict[str, Any]:
-        provider = self.agent._get_active_provider()
+        provider = self._get_trainer_provider()
         system = (
             "You are DaZ (Agent One), grading Daz after a test in a group chat.\n"
             "Grade strictly on accuracy, natural human-like tone (no robotic tool narration), and conciseness (1-3 sentences).\n"
@@ -638,6 +800,24 @@ class TrainerBot:
                 return json.dumps(self.agent.toolbox.understand_image(str(args["path"])), ensure_ascii=False, default=str)
             if name == "understand_audio":
                 return json.dumps(self.agent.toolbox.understand_audio(str(args["path"]), str(args.get("prompt") or "")), ensure_ascii=False, default=str)
+            if name == "add_ai_provider":
+                return json.dumps(
+                    self.add_ai_provider(
+                        base_url=str(args["base_url"]),
+                        name=str(args.get("name") or ""),
+                        api_key=str(args.get("api_key") or ""),
+                        model=str(args.get("model") or ""),
+                        activate=bool(args.get("activate", True)),
+                    ),
+                    ensure_ascii=False,
+                    default=str,
+                )
+            if name == "list_ai_providers":
+                return json.dumps(self.list_ai_providers(), ensure_ascii=False, default=str)
+            if name == "switch_ai_provider":
+                return json.dumps(self.switch_ai_provider(str(args["name"])), ensure_ascii=False, default=str)
+            if name == "remove_ai_provider":
+                return json.dumps(self.remove_ai_provider(str(args["name"])), ensure_ascii=False, default=str)
             if name == "remember_fact":
                 self.memory.remember(str(args["key"]), str(args["value"]))
                 return json.dumps({"status": "saved", "key": args["key"]})
@@ -649,12 +829,16 @@ class TrainerBot:
 
     def handle_trainer_turn(self, chat_id: int, user_message: str, chat_type: str, chat_ctx: dict[str, Any]) -> AgentResponse:
         """Interactive agentic turn for DaZ (Trainer) when the owner talks to or commands the Trainer bot."""
-        provider = self.agent._get_active_provider()
+        provider = self._get_trainer_provider()
         if not provider:
             return AgentResponse(text="No AI API is connected yet — connect one with Daz first!", attachments=[])
 
         trainer_hist_key = -(abs(chat_id) + 90_000_000_000_000)
-        history = self.memory.get_recent_history(trainer_hist_key, limit=8)
+        raw_hist = self.memory.get_history(trainer_hist_key, limit=8)
+        history = [
+            {"role": "assistant" if m["role"] == "model" else m["role"], "content": m["content"]}
+            for m in raw_hist
+        ]
         status = self.get_status()
         ctx_line = (
             f"[Context: chat_id={chat_id}, chat_type={chat_type}, sender={chat_ctx.get('sender_name', 'Owner')}, "
@@ -688,8 +872,8 @@ class TrainerBot:
         if not final_text:
             final_text = "Done!"
 
-        self.memory.append_history(trainer_hist_key, "user", user_message)
-        self.memory.append_history(trainer_hist_key, "assistant", final_text)
+        self.memory.add_message(trainer_hist_key, "user", user_message)
+        self.memory.add_message(trainer_hist_key, "assistant", final_text)
         return AgentResponse(text=final_text, attachments=[])
 
     def _decide_next_delay(self) -> int:
@@ -698,7 +882,7 @@ class TrainerBot:
         min_d = max(8, target - 5)
         max_d = max(min_d + 5, min(90, target * 2 + 5))
 
-        provider = self.agent._get_active_provider()
+        provider = self._get_trainer_provider()
         if provider and self._last_eval:
             try:
                 last_score = self._last_eval.get("score", 7)
@@ -733,17 +917,22 @@ class TrainerBot:
                     await asyncio.sleep(5)
                     continue
 
-                delay = await asyncio.to_thread(self._decide_next_delay)
+                if self._wake_requested:
+                    self._wake_requested = False
+                    delay = 3
+                else:
+                    delay = await asyncio.to_thread(self._decide_next_delay)
                 self._next_run_at = time.time() + delay
                 logger.info("AI Trainer scheduled next episode in %ss", delay)
 
                 while time.time() < self._next_run_at:
-                    if not self.is_enabled():
+                    if not self.is_enabled() or self._wake_requested:
                         break
                     await asyncio.sleep(min(2.0, max(0.5, self._next_run_at - time.time())))
 
                 if self.is_enabled() and self.get_training_chat_id():
-                    await asyncio.to_thread(self.run_episode_sync)
+                    ep_res = await asyncio.to_thread(self.run_episode_sync)
+                    logger.info("Trainer episode finished: %s", ep_res.get("status"))
             except Exception as exc:
                 logger.warning("TrainerBot loop error: %s", exc)
                 await asyncio.sleep(10)
