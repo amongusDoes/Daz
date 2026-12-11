@@ -315,7 +315,41 @@ def _extract_balanced_parens(text: str, open_idx: int) -> str | None:
 
 
 def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None = None) -> ToolCallRequest | None:
-    """Extract a tool call from JSON, single-quoted dict, or Python-style call like telegram_api(...)."""
+    """Extract a tool call from JSON, XML <function=...> blocks, single-quoted dict, or Python-style call."""
+    # 0. XML-style tool calls: <tool_call><function=name><parameter=k>v</parameter></function></tool_call>
+    xml_fn = re.search(r"<function=([A-Za-z_][A-Za-z0-9_]*)>(.*?)(?:</function>|</tool_call>|$)", text, re.DOTALL)
+    if xml_fn:
+        fn_name = xml_fn.group(1).strip()
+        body = xml_fn.group(2)
+        parsed_args: dict[str, Any] = {}
+        for pm in re.finditer(r"<parameter=([A-Za-z_][A-Za-z0-9_]*)>(.*?)</parameter>", body, re.DOTALL):
+            p_key = pm.group(1).strip()
+            p_val = pm.group(2).strip()
+            if not p_val:
+                parsed_args[p_key] = ""
+                continue
+            try:
+                parsed_args[p_key] = json.loads(p_val)
+            except Exception:
+                if p_val[0] in "{[('\"":
+                    try:
+                        parsed_args[p_key] = ast.literal_eval(p_val)
+                        continue
+                    except Exception:
+                        pass
+                elif p_val in ("True", "False", "None"):
+                    try:
+                        parsed_args[p_key] = ast.literal_eval(p_val)
+                        continue
+                    except Exception:
+                        pass
+                parsed_args[p_key] = p_val
+        return ToolCallRequest(
+            id=uuid.uuid4().hex[:10],
+            name=fn_name,
+            arguments=parsed_args,
+        )
+
     decoder = json.JSONDecoder()
     for match in re.finditer(r"""\{\s*['"](?:tool_call|name)['"]\s*:""", text):
         snippet = text[match.start():]
