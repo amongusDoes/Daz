@@ -60,8 +60,12 @@ class _HealthHandler(BaseHTTPRequestHandler):
         return
 
 
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def _start_health_server(port: int) -> None:
-    server = ThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
+    server = _ReusableThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     logger.info("Health server listening on 0.0.0.0:%s", port)
@@ -761,9 +765,14 @@ async def _post_init(application: Application) -> None:
 
 
 def main() -> None:
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+        sys.stderr.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+    _start_health_server(int(os.getenv("PORT", "10000")))
     config = Config()
     config.validate()
-    _start_health_server(config.port)
     memory = MemoryStore(config.db_path, database_url=config.database_url)
     agent = DazAgent(config, memory)
     trainer = TrainerBot(config, memory, agent)
