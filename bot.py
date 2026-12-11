@@ -133,7 +133,7 @@ def _start_health_server(port: int) -> None:
     server = _ReusableThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    logger.info("Health server listening on 0.0.0:%s", port)
+    logger.info("Health server listening on 0.0.0.0:%s", port)
 
 
 def is_owner(user_id: int | None, config: Config) -> bool:
@@ -803,7 +803,7 @@ def main() -> None:
     threading.Thread(target=agent.toolbox.warmup_mirage, daemon=True).start()
 
     import secrets as _secrets
-    bridge_secret = memory.recall("_daz_bridge_secret").get("_daz_bridge_secret")
+    bridge_secret = memory.recall("_daz_bridge_secret").get("value")
     if not bridge_secret:
         bridge_secret = _secrets.token_urlsafe(24)
         memory.remember("_daz_bridge_secret", bridge_secret)
