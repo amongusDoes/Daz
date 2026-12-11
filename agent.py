@@ -382,6 +382,7 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
             "Call telegram_api(method, params). "
             "Bot profile: setMyName, setMyDescription, setMyProfilePhoto. "
             "Group chat: setChatDescription, setChatTitle, setChatPhoto, pinChatMessage using the exact chat_id from <context>. "
+            "To send a group/chat photo: call getChat -> get photo.big_file_id -> call getFile(file_id) -> send_file_to_chat(local_path). "
             "Never call sendMessage just to reply."
         ),
     },
