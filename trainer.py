@@ -89,7 +89,7 @@ class TrainerBot:
             "enabled": self.is_enabled(),
             "trainer_token_configured": bool(self.get_trainer_token()),
             "training_chat_id": self.get_training_chat_id(),
-            "interval_range_sec": [self.config.train_min_interval_sec, self.config.train_max_interval_sec],
+            "timing_mode": "organic_random (8s-15m bursts & pauses)",
             "next_run_in_sec": eta_sec,
             "last_summary": self._last_summary,
             "stats": stats,
@@ -378,6 +378,17 @@ class TrainerBot:
         finally:
             self._busy = False
 
+    def _pick_random_delay(self) -> int:
+        """Organic, unpredictable human-like timing: quick seconds, ~1-2 min chats, or a brief quiet break."""
+        roll = random.random()
+        if roll < 0.35:
+            return random.randint(8, 35)       # quick burst (8-35s)
+        if roll < 0.75:
+            return random.randint(40, 150)     # ~1-2.5 min
+        if roll < 0.93:
+            return random.randint(180, 420)    # 3-7 min breather
+        return random.randint(480, 900)        # 8-15 min quiet pause, then randomly returns
+
     async def worker_loop(self) -> None:
         logger.info("TrainerBot worker loop started.")
         while True:
@@ -387,7 +398,7 @@ class TrainerBot:
                     await asyncio.sleep(10)
                     continue
 
-                delay = random.randint(self.config.train_min_interval_sec, self.config.train_max_interval_sec)
+                delay = self._pick_random_delay()
                 self._next_run_at = time.time() + delay
                 logger.info("Next training episode scheduled in %ss", delay)
 
