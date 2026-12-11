@@ -68,6 +68,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "understand_audio",
+        "description": "Transcribe and understand a voice note or audio file in the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Audio/voice file path or filename in workspace"},
+                "prompt": {"type": "string", "description": "Optional question or instruction for the audio"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
         "name": "save_api",
         "description": "Save ANY external HTTP/REST API endpoint (image search, weather, anime, translation, etc.) with its use case, URL/placeholders, method, params template, and response hint so you can reuse it automatically later.",
         "parameters": {
@@ -394,8 +406,7 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
             "Call telegram_api(method, params). "
             "Bot profile: setMyName, setMyDescription, setMyProfilePhoto. "
             "Group chat: setChatDescription, setChatTitle, setChatPhoto, pinChatMessage using the exact chat_id from <context>. "
-            "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. "
-            "To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
+            "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. ""To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
             "Telegram setChatTitle and setMyName are plain text—NEVER put ** Markdown in titles/names; if asked for bold letters, convert to Unicode bold characters (e.g. 𝐓𝐡𝐞 𝐒𝐤𝐞𝐥𝐝). Never call sendMessage just to reply."
         ),
     },
@@ -464,10 +475,10 @@ INTENT_TOOL_GROUPS: dict[str, set[str]] = {
     "response_rules": {"set_response_rule", "manage_wake_words"},
     "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder"},
     "external_apis": {"web_search", "web_fetch", "save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat"},
-    "images": {"understand_image", "fetch_image", "send_file_to_chat", "telegram_api"},
+    "images": {"understand_image", "understand_audio", "fetch_image", "send_file_to_chat", "telegram_api"},
     "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_search", "web_fetch", "send_file_to_chat"},
     "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
-    "general": {"telegram_api", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "set_response_rule", "run_python", "run_shell"},
+    "general": {"telegram_api", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "set_response_rule", "run_python", "run_shell"},
 }
 
 STATIC_CORE_PROMPT = (
@@ -502,7 +513,7 @@ def classify_intents(user_message: str) -> set[str]:
         intents.add("automations")
     if any(k in low for k in ("http://", "https://", "api", "endpoint", "pinterest", "search ", "fetch ", "call ")):
         intents.add("external_apis")
-    if any(k in low for k in ("image", "photo", "picture", "sticker", "analyze", "describe", "ocr", "read text", "mirage", "[uploaded", "[replied")):
+    if any(k in low for k in ("image", "photo", "picture", "sticker", "voice", "audio", "transcribe", "listen", ".ogg", ".mp3", ".wav", "analyze", "describe", "ocr", "read text", "mirage", "[uploaded", "[replied")):
         intents.add("images")
     if any(k in low for k in ("shell", "bash", "python", "code", "script", "file", "dir", "folder", "env", "read ", "write ", "run ", "exec")):
         intents.add("system_code")
@@ -545,6 +556,7 @@ class DazAgent:
             "telegram_api": self.toolbox.telegram_api,
             "fetch_image": self.toolbox.fetch_image,
             "understand_image": self.toolbox.understand_image,
+            "understand_audio": self.toolbox.understand_audio,
             "save_api": self.toolbox.save_api,
             "list_apis": self.toolbox.list_apis,
             "call_api": self.toolbox.call_api,
@@ -672,6 +684,11 @@ class DazAgent:
             past_mems = self.memory.search_chat_memories(chat_id, user_query, limit=2)
             if past_mems:
                 ctx_parts.append("Past Context Summaries: " + " || ".join(past_mems))
+        if chat_type != "private" and isinstance(chat_id, int):
+            obs = self.memory.get_recent_group_context(chat_id, limit=6)
+            if obs:
+                obs_lines = " | ".join(f"{o['sender']}: {o['content']}" for o in obs)
+                ctx_parts.append(f"Recent Group Chatter (observed silently): {obs_lines}")
 
         return f"{STATIC_CORE_PROMPT}\n{mod_block}<context>\n" + "\n".join(ctx_parts) + "\n</context>" 
 
