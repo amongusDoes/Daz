@@ -28,6 +28,7 @@ from agent import AgentResponse, DazAgent
 from config import Config
 from memory import MemoryStore
 from tools import get_environment_profile
+from trainer import TrainerBot
 
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -171,6 +172,17 @@ async def _download_media_from_message(msg: Message, workspace_dir: Path, label:
         dest = workspace_dir / f"sticker_{msg.sticker.file_unique_id}{ext}"
         await tg_file.download_to_drive(custom_path=dest)
         return dest, f"[{label} sticker file: {dest.name} (path: {dest})]"
+    if msg.voice:
+        tg_file = await msg.voice.get_file()
+        dest = workspace_dir / f"voice_{msg.voice.file_unique_id}.ogg"
+        await tg_file.download_to_drive(custom_path=dest)
+        return dest, f"[{label} audio file: {dest.name} (path: {dest})]"
+    if msg.audio:
+        tg_file = await msg.audio.get_file()
+        ext = Path(msg.audio.file_name).suffix if msg.audio.file_name else ".mp3"
+        dest = workspace_dir / (msg.audio.file_name or f"audio_{msg.audio.file_unique_id}{ext}")
+        await tg_file.download_to_drive(custom_path=dest)
+        return dest, f"[{label} audio file: {dest.name} (path: {dest})]"
     return None
 
 
@@ -377,6 +389,44 @@ async def cmd_restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     _perform_restart()
 
 
+async def cmd_train(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    if not is_owner(update.effective_user.id if update.effective_user else None, config):
+        await update.effective_message.reply_text("⛔ Unauthorized.")
+        return
+    trainer: TrainerBot = context.bot_data["trainer"]
+    args = [a.strip() for a in (context.args or []) if a.strip()]
+    sub = args[0].lower() if args else "status"
+
+    if sub == "here":
+        trainer.set_training_chat(update.effective_chat.id)
+        trainer.set_enabled(True)
+        await update.effective_message.reply_text(
+            f"✅ Training chat set to {update.effective_chat.id} and autonomous trainer enabled."
+        )
+        return
+    if sub == "start":
+        trainer.set_enabled(True)
+        await update.effective_message.reply_text("✅ Autonomous trainer enabled.")
+        return
+    if sub == "stop":
+        trainer.set_enabled(False)
+        await update.effective_message.reply_text("⏸️ Autonomous trainer paused.")
+        return
+    if sub == "now":
+        cat = args[1] if len(args) >= 2 else None
+        await update.effective_message.reply_text("🧪 Running a training episode now...")
+        res = await asyncio.to_thread(trainer.run_episode_sync, cat, update.effective_chat.id)
+        if res.get("status") != "ok":
+            await update.effective_message.reply_text(json.dumps(res, indent=2))
+        return
+
+    status = trainer.get_status()
+    await update.effective_message.reply_text(
+        f"Trainer Status:\n{json.dumps(status, indent=2, ensure_ascii=False)}"
+    )
+
+
 def _should_respond_in_group(
     update: Update,
     bot_username: str,
@@ -476,6 +526,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 wake_words=wake_words,
             )
             if not should_reply:
+                obs_text = prompt or ("[media]" if (msg.photo or msg.voice or msg.audio or msg.document) else "")
+                if obs_text:
+                    sender_label = user.full_name or user.first_name or str(user.id)
+                    memory.observe_group_message(chat.id, sender_label, obs_text)
                 return
             prompt = cleaned
 
@@ -486,8 +540,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     replied = msg.reply_to_message
-    has_direct_media = bool(msg.document or msg.photo or msg.sticker)
-    has_replied_media = bool(replied and (replied.document or replied.photo or replied.sticker))
+    has_direct_media = bool(msg.document or msg.photo or msg.sticker or msg.voice or msg.audio)
+    has_replied_media = bool(replied and (replied.document or replied.photo or replied.sticker or replied.voice or replied.audio))
     if (has_direct_media or has_replied_media) and not is_own:
         await msg.reply_text("⛔ Unauthorized: only my owner can send tasks or files.")
         return
@@ -501,7 +555,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             latest_media_path = str(dest)
             saved_notes.append(note)
             if not prompt:
-                prompt = f"I sent {dest.name}. Analyze it with understand_image (if it's an image) and tell me what's in it."
+                if msg.voice or msg.audio:
+                    prompt = f"I sent {dest.name}. Transcribe and respond to it using understand_audio."
+                else:
+                    prompt = f"I sent {dest.name}. Analyze it with understand_image (if it's an image) and tell me what's in it."
     if has_replied_media and replied is not None:
         dl_rep = await _download_media_from_message(replied, config.workspace_dir, "Replied")
         if dl_rep:
@@ -698,7 +755,9 @@ async def _reminder_worker(application: Application) -> None:
 async def _post_init(application: Application) -> None:
     await application.bot.delete_webhook(drop_pending_updates=True)
     asyncio.create_task(_reminder_worker(application))
-    logger.info("Cleared any existing Telegram webhook and started reminder worker.")
+    trainer: TrainerBot = application.bot_data["trainer"]
+    asyncio.create_task(trainer.worker_loop())
+    logger.info("Cleared any existing Telegram webhook, started reminder worker and trainer loop.")
 
 
 def main() -> None:
@@ -707,6 +766,7 @@ def main() -> None:
     _start_health_server(config.port)
     memory = MemoryStore(config.db_path, database_url=config.database_url)
     agent = DazAgent(config, memory)
+    trainer = TrainerBot(config, memory, agent)
     threading.Thread(target=agent.toolbox.warmup_mirage, daemon=True).start()
 
     app = (
@@ -719,6 +779,7 @@ def main() -> None:
     app.bot_data["config"] = config
     app.bot_data["memory"] = memory
     app.bot_data["agent"] = agent
+    app.bot_data["trainer"] = trainer
 
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("whoami", cmd_whoami))
@@ -731,13 +792,14 @@ def main() -> None:
     app.add_handler(CommandHandler("providers", cmd_providers))
     app.add_handler(CommandHandler("addapi", cmd_addapi))
     app.add_handler(CommandHandler("restart", cmd_restart))
+    app.add_handler(CommandHandler("train", cmd_train))
     app.add_handler(CommandHandler("ask", handle_message))
     app.add_handler(ChatJoinRequestHandler(handle_chat_join_request))
     app.add_handler(ChatMemberHandler(handle_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(handle_confirmation, pattern=r"^(approve|deny):"))
     app.add_handler(
         MessageHandler(
-            (filters.TEXT | filters.PHOTO | filters.Document.ALL | filters.Sticker.ALL) & ~filters.COMMAND,
+            (filters.TEXT | filters.PHOTO | filters.VOICE | filters.AUDIO | filters.Document.ALL | filters.Sticker.ALL) & ~filters.COMMAND,
             handle_message,
         )
     )
