@@ -28,7 +28,6 @@ from agent import AgentResponse, DazAgent
 from config import Config
 from memory import MemoryStore
 from tools import get_environment_profile
-from trainer import TrainerBot
 
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -42,19 +41,85 @@ URL_REGEX = re.compile(r"https?://[^\s<>\"']+")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
+_BRIDGE_CONTEXT: dict[str, object] = {}
+
+
 class _HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
-        payload = json.dumps({"status": "ok", "bot": "Daz", "version": BOT_VERSION}).encode("utf-8")
-        self.send_response(200)
+    def _send_json(self, code: int, obj: dict) -> None:
+        payload = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
 
+    def do_GET(self) -> None:
+        self._send_json(200, {"status": "ok", "bot": "Daz", "version": BOT_VERSION})
+
     def do_HEAD(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
+
+    def do_POST(self) -> None:
+        if self.path != "/internal/ask":
+            self._send_json(404, {"error": "not_found"})
+            return
+        secret = str(_BRIDGE_CONTEXT.get("secret") or "")
+        if not secret or self.headers.get("X-Daz-Secret", "") != secret:
+            self._send_json(403, {"error": "forbidden"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            chat_id = int(body["chat_id"])
+            prompt = str(body["prompt"])
+            reply_to_id = body.get("reply_to_message_id")
+            media_b64 = body.get("media_b64") or ""
+            media_name = body.get("media_name") or ""
+
+            agent: DazAgent = _BRIDGE_CONTEXT["agent"]  # type: ignore[assignment]
+            config: Config = _BRIDGE_CONTEXT["config"]  # type: ignore[assignment]
+            latest_media_path = ""
+            if media_b64 and media_name:
+                import base64
+                dest = config.workspace_dir / Path(media_name).name
+                dest.write_bytes(base64.b64decode(media_b64))
+                latest_media_path = str(dest)
+                prompt = f"[Uploaded file: {dest.name} (path: {dest})]\n{prompt}"
+
+            chat_type = "group" if chat_id < 0 else "private"
+            chat_ctx = {
+                "chat_id": chat_id,
+                "chat_type": chat_type,
+                "chat_title": "Training Arena",
+                "sender_id": 0,
+                "sender_name": "DaZ (Trainer)",
+                "sender_username": "TrainerBot",
+                "is_owner": True,
+                "latest_media_path": latest_media_path,
+            }
+            resp = agent.run_turn(chat_id, prompt, chat_type, chat_ctx)
+            reply_text = (resp.text or "").strip() or "(no text response)"
+            send_params = {"chat_id": chat_id, "text": reply_text[:4000]}
+            if reply_to_id:
+                send_params["reply_parameters"] = {"message_id": int(reply_to_id), "allow_sending_without_reply": True}
+            post_res = agent.toolbox.telegram_api("sendMessage", send_params)
+            if not post_res.get("ok") and "reply_parameters" in send_params:
+                send_params.pop("reply_parameters", None)
+                post_res = agent.toolbox.telegram_api("sendMessage", send_params)
+            daz_msg_id = (post_res.get("telegram_response") or {}).get("result", {}).get("message_id")
+            for att_path in (resp.attachments or [])[:4]:
+                p = Path(att_path)
+                if p.exists():
+                    ext = p.suffix.lower()
+                    m = "sendPhoto" if ext in IMAGE_EXTS else ("sendAnimation" if ext == ".gif" else "sendDocument")
+                    k = "photo" if ext in IMAGE_EXTS else ("animation" if ext == ".gif" else "document")
+                    agent.toolbox.telegram_api(m, {"chat_id": chat_id, k: str(p)})
+            self._send_json(200, {"ok": True, "text": reply_text, "message_id": daz_msg_id})
+        except Exception as exc:
+            logger.exception("Bridge /internal/ask failed")
+            self._send_json(500, {"ok": False, "error": str(exc)})
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -68,7 +133,7 @@ def _start_health_server(port: int) -> None:
     server = _ReusableThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    logger.info("Health server listening on 0.0.0.0:%s", port)
+    logger.info("Health server listening on 0.0.0:%s", port)
 
 
 def is_owner(user_id: int | None, config: Config) -> bool:
@@ -391,44 +456,6 @@ async def cmd_restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await update.effective_message.reply_text("🔄 Restarting Daz...")
     await asyncio.sleep(0.5)
     _perform_restart()
-
-
-async def cmd_train(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    config: Config = context.bot_data["config"]
-    if not is_owner(update.effective_user.id if update.effective_user else None, config):
-        await update.effective_message.reply_text("⛔ Unauthorized.")
-        return
-    trainer: TrainerBot = context.bot_data["trainer"]
-    args = [a.strip() for a in (context.args or []) if a.strip()]
-    sub = args[0].lower() if args else "status"
-
-    if sub == "here":
-        trainer.set_training_chat(update.effective_chat.id)
-        trainer.set_enabled(True)
-        await update.effective_message.reply_text(
-            f"✅ Training chat set to {update.effective_chat.id} and autonomous trainer enabled."
-        )
-        return
-    if sub == "start":
-        trainer.set_enabled(True)
-        await update.effective_message.reply_text("✅ Autonomous trainer enabled.")
-        return
-    if sub == "stop":
-        trainer.set_enabled(False)
-        await update.effective_message.reply_text("⏸️ Autonomous trainer paused.")
-        return
-    if sub == "now":
-        cat = args[1] if len(args) >= 2 else None
-        await update.effective_message.reply_text("🧪 Running a training episode now...")
-        res = await asyncio.to_thread(trainer.run_episode_sync, cat, update.effective_chat.id)
-        if res.get("status") != "ok":
-            await update.effective_message.reply_text(json.dumps(res, indent=2))
-        return
-
-    status = trainer.get_status()
-    await update.effective_message.reply_text(
-        f"Trainer Status:\n{json.dumps(status, indent=2, ensure_ascii=False)}"
-    )
 
 
 def _should_respond_in_group(
@@ -756,129 +783,10 @@ async def _reminder_worker(application: Application) -> None:
         await asyncio.sleep(2)
 
 
-async def handle_trainer_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    config: Config = context.bot_data["config"]
-    trainer: TrainerBot = context.bot_data["trainer"]
-    msg = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
-    if not msg or not chat or not user or user.is_bot:
-        return
-    if not is_owner(user.id, config):
-        if chat.type == ChatType.PRIVATE:
-            await msg.reply_text("⛔ Sorry, I only obey my owner.")
-        return
-
-    prompt = (msg.text or msg.caption or "").strip()
-    is_private = chat.type == ChatType.PRIVATE
-    if not is_private:
-        bot_username = context.bot.username or ""
-        mention = f"@{bot_username}" if bot_username else ""
-        replied_to_me = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
-        mentioned = bool(mention and mention.lower() in prompt.lower())
-        called_by_name = bool(re.search(r"(?i)(?<!\w)(trainer|agent one|coach)(?!\w)", prompt))
-        if not (replied_to_me or mentioned or called_by_name):
-            return
-        if mentioned and mention:
-            prompt = re.sub(re.escape(mention), "", prompt, flags=re.IGNORECASE).strip() or prompt
-
-    saved_notes: list[str] = []
-    latest_media_path = ""
-    replied = msg.reply_to_message
-    if msg.document or msg.photo or msg.sticker or msg.voice or msg.audio:
-        dl = await _download_media_from_message(msg, config.workspace_dir, "Uploaded")
-        if dl:
-            dest, note = dl
-            latest_media_path = str(dest)
-            saved_notes.append(note)
-            if not prompt:
-                prompt = f"I sent {dest.name}."
-    if replied and (replied.document or replied.photo or replied.sticker or replied.voice or replied.audio):
-        dl_rep = await _download_media_from_message(replied, config.workspace_dir, "Replied")
-        if dl_rep:
-            dest_rep, note_rep = dl_rep
-            if not latest_media_path:
-                latest_media_path = str(dest_rep)
-            saved_notes.append(note_rep)
-            if not prompt:
-                prompt = f"I replied to {dest_rep.name}."
-
-    if not prompt:
-        return
-
-    if replied and (replied.text or replied.caption):
-        saved_notes.append(f"[Replying to: {(replied.text or replied.caption)[:600]}]")
-
-    full_prompt = (("\n".join(saved_notes) + "\n") if saved_notes else "") + prompt
-    chat_ctx = {
-        "chat_id": chat.id,
-        "chat_type": chat.type,
-        "chat_title": chat.title or chat.first_name or "Direct Message",
-        "sender_id": user.id,
-        "sender_name": user.full_name or user.first_name or "Owner",
-        "sender_username": user.username or "",
-        "is_owner": True,
-        "latest_media_path": latest_media_path,
-    }
-    asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
-    try:
-        result = await asyncio.to_thread(trainer.handle_trainer_turn, chat.id, full_prompt, chat.type, chat_ctx)
-        await send_agent_response(update, context, result)
-    except Exception as exc:
-        logger.exception("Error handling trainer message")
-        await msg.reply_text(f"❌ Trainer error: {exc}")
-
-
 async def _post_init(application: Application) -> None:
     await application.bot.delete_webhook(drop_pending_updates=True)
     asyncio.create_task(_reminder_worker(application))
-    trainer: TrainerBot = application.bot_data["trainer"]
-    asyncio.create_task(trainer.worker_loop())
-    logger.info("Cleared any existing Telegram webhook, started reminder worker and trainer loop.")
-
-
-async def _run_apps(daz_app: Application, trainer_app: Application | None) -> None:
-    async with daz_app:
-        await daz_app.start()
-        assert daz_app.updater is not None
-        await daz_app.updater.start_polling(
-            poll_interval=0.0,
-            timeout=10,
-            drop_pending_updates=True,
-            allowed_updates=Update.ALL_TYPES,
-        )
-        if trainer_app is not None:
-            try:
-                await trainer_app.initialize()
-                await trainer_app.bot.delete_webhook(drop_pending_updates=True)
-                await trainer_app.start()
-                assert trainer_app.updater is not None
-                await trainer_app.updater.start_polling(
-                    poll_interval=0.0,
-                    timeout=10,
-                    drop_pending_updates=True,
-                    allowed_updates=Update.ALL_TYPES,
-                )
-                logger.info("Trainer bot (%s) polling started concurrently.", trainer_app.bot.username)
-            except Exception as exc:
-                logger.warning("Trainer bot polling failed to start: %s", exc)
-                trainer_app = None
-        try:
-            await asyncio.Event().wait()
-        finally:
-            if trainer_app is not None:
-                try:
-                    if trainer_app.updater and trainer_app.updater.running:
-                        await trainer_app.updater.stop()
-                    if trainer_app.running:
-                        await trainer_app.stop()
-                    await trainer_app.shutdown()
-                except Exception:
-                    pass
-            if daz_app.updater and daz_app.updater.running:
-                await daz_app.updater.stop()
-            if daz_app.running:
-                await daz_app.stop()
+    logger.info("Cleared any existing Telegram webhook and started reminder worker.")
 
 
 def main() -> None:
@@ -892,8 +800,19 @@ def main() -> None:
     config.validate()
     memory = MemoryStore(config.db_path, database_url=config.database_url)
     agent = DazAgent(config, memory)
-    trainer = TrainerBot(config, memory, agent)
     threading.Thread(target=agent.toolbox.warmup_mirage, daemon=True).start()
+
+    import secrets as _secrets
+    bridge_secret = memory.recall("_daz_bridge_secret").get("_daz_bridge_secret")
+    if not bridge_secret:
+        bridge_secret = _secrets.token_urlsafe(24)
+        memory.remember("_daz_bridge_secret", bridge_secret)
+    ext_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    if ext_url:
+        memory.remember("_daz_service_url", ext_url)
+    _BRIDGE_CONTEXT["secret"] = bridge_secret
+    _BRIDGE_CONTEXT["agent"] = agent
+    _BRIDGE_CONTEXT["config"] = config
 
     app = (
         Application.builder()
@@ -905,7 +824,6 @@ def main() -> None:
     app.bot_data["config"] = config
     app.bot_data["memory"] = memory
     app.bot_data["agent"] = agent
-    app.bot_data["trainer"] = trainer
 
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("whoami", cmd_whoami))
@@ -918,7 +836,6 @@ def main() -> None:
     app.add_handler(CommandHandler("providers", cmd_providers))
     app.add_handler(CommandHandler("addapi", cmd_addapi))
     app.add_handler(CommandHandler("restart", cmd_restart))
-    app.add_handler(CommandHandler("train", cmd_train))
     app.add_handler(CommandHandler("ask", handle_message))
     app.add_handler(ChatJoinRequestHandler(handle_chat_join_request))
     app.add_handler(ChatMemberHandler(handle_chat_member, ChatMemberHandler.CHAT_MEMBER))
@@ -930,59 +847,13 @@ def main() -> None:
         )
     )
 
-    async def cmd_trainer_providers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        cfg: Config = context.bot_data["config"]
-        if not is_owner(update.effective_user.id if update.effective_user else None, cfg):
-            await update.effective_message.reply_text("⛔ Unauthorized.")
-            return
-        tr: TrainerBot = context.bot_data["trainer"]
-        info = tr.list_ai_providers()
-        for chunk in split_message(f"Trainer AI Providers:\n{json.dumps(info, indent=2, ensure_ascii=False, default=str)}"):
-            await update.effective_message.reply_text(chunk)
-
-    async def cmd_trainer_addapi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        cfg: Config = context.bot_data["config"]
-        if not is_owner(update.effective_user.id if update.effective_user else None, cfg):
-            await update.effective_message.reply_text("⛔ Unauthorized.")
-            return
-        tr: TrainerBot = context.bot_data["trainer"]
-        args = context.args or []
-        if not args:
-            await update.effective_message.reply_text(
-                "Usage: /addapi <base_url> [model] [api_key]\n"
-                "Or tell me in plain English: 'trainer, switch/add provider <url>'"
-            )
-            return
-        base_url = args[0]
-        model = args[1] if len(args) >= 2 else ""
-        api_key = args[2] if len(args) >= 3 else ""
-        asyncio.create_task(context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING))
-        res = await asyncio.to_thread(tr.add_ai_provider, base_url=base_url, api_key=api_key, model=model, activate=True)
-        await update.effective_message.reply_text(json.dumps(res, indent=2, ensure_ascii=False))
-
-    trainer_app: Application | None = None
-    trainer_token = trainer.get_trainer_token()
-    if trainer_token:
-        trainer_app = (
-            Application.builder()
-            .token(trainer_token)
-            .concurrent_updates(True)
-            .build()
-        )
-        trainer_app.bot_data["config"] = config
-        trainer_app.bot_data["memory"] = memory
-        trainer_app.bot_data["trainer"] = trainer
-        trainer_app.add_handler(CommandHandler("providers", cmd_trainer_providers))
-        trainer_app.add_handler(CommandHandler("addapi", cmd_trainer_addapi))
-        trainer_app.add_handler(
-            MessageHandler(
-                (filters.TEXT | filters.PHOTO | filters.VOICE | filters.AUDIO | filters.Document.ALL | filters.Sticker.ALL) & ~filters.COMMAND,
-                handle_trainer_message,
-            )
-        )
-
-    logger.info("Daz %s starting in dual-bot concurrent polling mode...", BOT_VERSION)
-    asyncio.run(_run_apps(app, trainer_app))
+    logger.info("Daz %s starting polling...", BOT_VERSION)
+    app.run_polling(
+        poll_interval=0.0,
+        timeout=10,
+        drop_pending_updates=True,
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":
