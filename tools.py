@@ -125,6 +125,8 @@ class AgentToolbox:
         self._tg_api_methods_cache: list[str] | None = None
         self._mirage: Any = None
         self._mirage_lock = threading.Lock()
+        self._whistle: Any = None
+        self._whistle_lock = threading.Lock()
 
     @property
     def pending_files(self) -> list[dict[str, str]]:
@@ -496,18 +498,28 @@ class AgentToolbox:
             return {"error": str(exc)}
 
     def warmup_mirage(self) -> None:
-        """Pre-load Cactus Mirage weights in the background so first image call is fast."""
+        """Pre-load Cactus Mirage and Whistle weights in the background so first media calls are fast."""
         with self._mirage_lock:
-            if self._mirage is not None:
-                return
-            try:
-                t0 = time.perf_counter()
-                import cactus
+            if self._mirage is None:
+                try:
+                    t0 = time.perf_counter()
+                    import cactus
 
-                self._mirage = cactus.Mirage()
-                logger.info("Cactus Mirage warmed up in %.1f ms", (time.perf_counter() - t0) * 1000)
-            except Exception as exc:
-                logger.warning("Mirage background warmup skipped: %s", exc)
+                    self._mirage = cactus.Mirage()
+                    logger.info("Cactus Mirage warmed up in %.1f ms", (time.perf_counter() - t0) * 1000)
+                except Exception as exc:
+                    logger.warning("Mirage background warmup skipped: %s", exc)
+        with self._whistle_lock:
+            if self._whistle is None:
+                try:
+                    t0 = time.perf_counter()
+                    import cactus
+
+                    if hasattr(cactus, "Whistle"):
+                        self._whistle = cactus.Whistle()
+                        logger.info("Cactus Whistle warmed up in %.1f ms", (time.perf_counter() - t0) * 1000)
+                except Exception as exc:
+                    logger.warning("Whistle background warmup skipped: %s", exc)
 
     def _format_mirage_output(self, raw: Any, runtime_ms: float) -> dict[str, Any]:
         """Distill Mirage's structured JSON into a compact, AI-ready record without heavy masks/bboxes."""
@@ -701,12 +713,64 @@ class AgentToolbox:
                 logger.exception("Mirage image understanding error")
                 return {"error": f"Mirage failed on {target.name}: {exc}"}
 
+    @staticmethod
+    def _audio_to_16k_wav(target: Path) -> tuple[Path, bool]:
+        """Ensure audio is 16 kHz mono 16-bit PCM WAV for Cactus Whistle."""
+        import tempfile
+        import wave
+
+        if target.suffix.lower() == ".wav":
+            try:
+                with wave.open(str(target), "rb") as wf:
+                    if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 16000:
+                        return target, False
+            except Exception:
+                pass
+
+        fd, tmp_name = tempfile.mkstemp(prefix="whistle_", suffix=".wav")
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+
+        try:
+            import av  # type: ignore
+
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            with wave.open(str(tmp_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                with av.open(str(target)) as container:
+                    audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+                    if audio_stream is None:
+                        raise RuntimeError("No audio stream found in file")
+                    for frame in container.decode(audio_stream):
+                        for resampled in resampler.resample(frame):
+                            wf.writeframes(bytes(resampled.planes[0]))
+                    for resampled in resampler.resample(None):
+                        wf.writeframes(bytes(resampled.planes[0]))
+            return tmp_path, True
+        except ImportError:
+            pass
+        except Exception as av_exc:
+            logger.warning("PyAV audio conversion failed (%s), trying ffmpeg fallback", av_exc)
+
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-i", str(target), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            tmp_path.unlink(missing_ok=True)
+            raise RuntimeError(f"Audio conversion to 16kHz WAV failed: {proc.stderr[-300:]}")
+        return tmp_path, True
+
     def understand_audio(
         self,
         path: str = "",
         prompt: str = "Transcribe this audio accurately and summarize what is being asked or said.",
     ) -> dict[str, Any]:
-        """Transcribe and understand a voice note or audio file using Gemini multimodal audio."""
+        """Transcribe a voice note or audio file locally on CPU using Cactus Whistle (no API key required)."""
         raw_path = (path or "").strip() or self._turn_media_path
         if not raw_path:
             return {"error": "No audio file path provided."}
@@ -714,55 +778,53 @@ class AgentToolbox:
         if not target.exists() or not target.is_file():
             return {"error": f"Audio file not found: {target}"}
 
-        ext = target.suffix.lower()
-        mime_map = {
-            ".ogg": "audio/ogg",
-            ".oga": "audio/ogg",
-            ".mp3": "audio/mp3",
-            ".wav": "audio/wav",
-            ".m4a": "audio/mp4",
-            ".aac": "audio/aac",
-            ".flac": "audio/flac",
-        }
-        mime_type = mime_map.get(ext) or mimetypes.guess_type(str(target))[0] or "audio/ogg"
-
-        api_key = self.config.gemini_api_key
-        model = self.config.gemini_model or "gemini-2.5-flash"
-        if not api_key:
-            active = self.memory.get_active_provider()
-            if active and active.get("provider_type") == "gemini" and active.get("api_key"):
-                api_key = str(active["api_key"])
-                if active.get("model"):
-                    model = str(active["model"])
-
-        if not api_key:
-            return {
-                "error": "Audio/voice transcription requires GEMINI_API_KEY (or an active Gemini provider)."
-            }
-
         try:
-            from google import genai
-            from google.genai import types
-
-            audio_bytes = target.read_bytes()
-            client = genai.Client(api_key=api_key)
-            resp = client.models.generate_content(
-                model=model,
-                contents=[
-                    prompt,
-                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
-                ],
-            )
-            transcript = (getattr(resp, "text", None) or "").strip()
-            return {
-                "status": "ok",
-                "path": str(target),
-                "mime_type": mime_type,
-                "transcript": transcript,
-            }
+            import cactus
         except Exception as exc:
-            logger.exception("Audio understanding failed")
-            return {"error": f"Audio transcription failed on {target.name}: {exc}"}
+            return {"error": f"cactus-compute is not available: {exc}"}
+
+        wav_path: Path | None = None
+        should_cleanup = False
+        try:
+            wav_path, should_cleanup = self._audio_to_16k_wav(target)
+            with self._whistle_lock:
+                t0 = time.perf_counter()
+                if self._whistle is None and hasattr(cactus, "Whistle"):
+                    self._whistle = cactus.Whistle()
+                if self._whistle is not None and hasattr(self._whistle, "transcribe"):
+                    res = self._whistle.transcribe(str(wav_path))
+                else:
+                    res = cactus.transcribe(str(wav_path))
+                runtime_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+            if isinstance(res, dict):
+                transcript = str(res.get("text") or "").strip()
+                language = str(res.get("language") or "").strip()
+            else:
+                transcript = str(res or "").strip()
+                language = ""
+
+            logger.info("Cactus Whistle on %s took %.1f ms (lang=%s)", target.name, runtime_ms, language or "auto")
+            out: dict[str, Any] = {
+                "status": "ok",
+                "engine": "cactus-whistle",
+                "path": str(target),
+                "transcript": transcript,
+                "language": language or "auto",
+                "runtime_ms": runtime_ms,
+            }
+            if not transcript:
+                out["note"] = "Audio was silent or contained no detectable speech."
+            return out
+        except Exception as exc:
+            logger.exception("Cactus Whistle audio transcription failed")
+            return {"error": f"Whistle transcription failed on {target.name}: {exc}"}
+        finally:
+            if should_cleanup and wav_path is not None:
+                try:
+                    wav_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     # --- Generic Saved External APIs ---
 
