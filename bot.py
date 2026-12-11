@@ -464,6 +464,7 @@ def _should_respond_in_group(
     return False, ""
 
 
+
 async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
     for oid in sorted(owner_ids):
         try:
@@ -929,6 +930,36 @@ def main() -> None:
         )
     )
 
+    async def cmd_trainer_providers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        cfg: Config = context.bot_data["config"]
+        if not is_owner(update.effective_user.id if update.effective_user else None, cfg):
+            await update.effective_message.reply_text("⛔ Unauthorized.")
+            return
+        tr: TrainerBot = context.bot_data["trainer"]
+        info = tr.list_ai_providers()
+        for chunk in split_message(f"Trainer AI Providers:\n{json.dumps(info, indent=2, ensure_ascii=False, default=str)}"):
+            await update.effective_message.reply_text(chunk)
+
+    async def cmd_trainer_addapi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        cfg: Config = context.bot_data["config"]
+        if not is_owner(update.effective_user.id if update.effective_user else None, cfg):
+            await update.effective_message.reply_text("⛔ Unauthorized.")
+            return
+        tr: TrainerBot = context.bot_data["trainer"]
+        args = context.args or []
+        if not args:
+            await update.effective_message.reply_text(
+                "Usage: /addapi <base_url> [model] [api_key]\n"
+                "Or tell me in plain English: 'trainer, switch/add provider <url>'"
+            )
+            return
+        base_url = args[0]
+        model = args[1] if len(args) >= 2 else ""
+        api_key = args[2] if len(args) >= 3 else ""
+        asyncio.create_task(context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING))
+        res = await asyncio.to_thread(tr.add_ai_provider, base_url=base_url, api_key=api_key, model=model, activate=True)
+        await update.effective_message.reply_text(json.dumps(res, indent=2, ensure_ascii=False))
+
     trainer_app: Application | None = None
     trainer_token = trainer.get_trainer_token()
     if trainer_token:
@@ -941,9 +972,11 @@ def main() -> None:
         trainer_app.bot_data["config"] = config
         trainer_app.bot_data["memory"] = memory
         trainer_app.bot_data["trainer"] = trainer
+        trainer_app.add_handler(CommandHandler("providers", cmd_trainer_providers))
+        trainer_app.add_handler(CommandHandler("addapi", cmd_trainer_addapi))
         trainer_app.add_handler(
             MessageHandler(
-                (filters.TEXT | filters.PHOTO | filters.VOICE | filters.AUDIO | filters.Document.ALL | filters.Sticker.ALL),
+                (filters.TEXT | filters.PHOTO | filters.VOICE | filters.AUDIO | filters.Document.ALL | filters.Sticker.ALL) & ~filters.COMMAND,
                 handle_trainer_message,
             )
         )
