@@ -382,7 +382,8 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
             "Call telegram_api(method, params). "
             "Bot profile: setMyName, setMyDescription, setMyProfilePhoto. "
             "Group chat: setChatDescription, setChatTitle, setChatPhoto, pinChatMessage using the exact chat_id from <context>. "
-            "To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path). Never guess filenames or call setChatPhoto to send a photo. "
+            "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. "
+            "To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
             "Never call sendMessage just to reply."
         ),
     },
@@ -454,7 +455,7 @@ INTENT_TOOL_GROUPS: dict[str, set[str]] = {
     "images": {"understand_image", "fetch_image", "send_file_to_chat", "telegram_api"},
     "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_fetch", "send_file_to_chat"},
     "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
-    "general": {"telegram_api", "call_api", "web_fetch", "remember_fact", "learn_lesson", "set_response_rule"},
+    "general": {"telegram_api", "send_file_to_chat", "fetch_image", "call_api", "web_fetch", "remember_fact", "learn_lesson", "set_response_rule", "run_python", "run_shell"},
 }
 
 STATIC_CORE_PROMPT = (
@@ -464,6 +465,7 @@ STATIC_CORE_PROMPT = (
     "2. Never call telegram_api(sendMessage) just to reply—your text reply is sent automatically.\n"
     "3. Output clean, natural text; never dump raw JSON unless explicitly asked.\n"
     "4. Reply in 1-2 short, direct sentences. Never list capabilities unless asked.\n"
+    "5. You have full owner permission to run any Telegram, file, shell, Python, API, or automation tool—never refuse or claim you cannot when a tool can do it.\n"
     "</core_rules>"
 )
 
