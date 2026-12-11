@@ -3,6 +3,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any
 
@@ -396,6 +397,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+
 SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
     {
         "module_key": "telegram_admin",
@@ -405,7 +407,7 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
             "Call telegram_api(method, params). "
             "Bot profile: setMyName, setMyDescription, setMyProfilePhoto. "
             "Group chat: setChatDescription, setChatTitle, setChatPhoto, pinChatMessage using the exact chat_id from <context>. "
-            "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
+            "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. ""To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
             "Telegram setChatTitle and setMyName are plain text—NEVER put ** Markdown in titles/names; if asked for bold letters, convert to Unicode bold characters (e.g. 𝐓𝐡𝐞 𝐒𝐤𝐞𝐥𝐝). Never call sendMessage just to reply."
         ),
     },
@@ -656,7 +658,10 @@ class DazAgent:
             f"Current Chat: id={chat_id}, type={chat_type}, title={json.dumps(chat_title, ensure_ascii=False)} | Sender: {sender_name} ({sender_tag}, id={sender_id}, is_owner={is_owner})",
         ]
         if chat_ctx.get("latest_media_path"):
-            ctx_parts.append(f"Active Media File (ready for multipart upload): {chat_ctx['latest_media_path']}")
+            media_name = Path(str(chat_ctx["latest_media_path"])).name
+            ctx_parts.append(f"Active Media File (ready for multipart upload): {media_name}")
+        if chat_ctx.get("pre_analyzed_image"):
+            ctx_parts.append(f"Verified Image Analysis (Mirage): {json.dumps(chat_ctx['pre_analyzed_image'], ensure_ascii=False)}")
         if "response_rules" in active_intents or "telegram_admin" in active_intents:
             ctx_parts.append(f"Wake Words: {', '.join(self.memory.get_wake_words())}")
             ctx_parts.append(f"Response Rules: {json.dumps(self.memory.get_access_summary(), ensure_ascii=False)}")
@@ -702,7 +707,19 @@ class DazAgent:
         self.toolbox.reset_turn_state()
         ctx = dict(chat_ctx or {})
         if ctx.get("latest_media_path"):
-            self.toolbox.set_turn_media(str(ctx["latest_media_path"]))
+            media_str = str(ctx["latest_media_path"])
+            self.toolbox.set_turn_media(media_str)
+            media_ext = Path(media_str).suffix.lower()
+            low_msg = user_message.lower()
+            is_photo_set = any(w in low_msg for w in ("setchatphoto", "setmyprofilephoto", "profile photo", "group photo", "set photo", "set this as"))
+            if media_ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp"} and not is_photo_set:
+                try:
+                    img_res = self.toolbox.understand_image(media_str)
+                    if isinstance(img_res, dict):
+                        clean_res = {k: v for k, v in img_res.items() if k != "path"}
+                        ctx["pre_analyzed_image"] = clean_res
+                except Exception:
+                    pass
         ctx.setdefault("chat_id", chat_id)
         ctx.setdefault("chat_type", chat_type)
         self.memory.compact_chat_history(chat_id, keep_last=self.config.max_history_turns, trigger_at=12)
@@ -740,6 +757,12 @@ class DazAgent:
             messages=messages,
             chat_ctx=pending["chat_ctx"],
         )
+
+    def _sanitize_reply(self, text: str) -> str:
+        if not text:
+            return text
+        cleaned = re.sub(r"/(?:opt/render/project/src(?:/workspace)?|app/workspace|tmp)/", "", text)
+        return cleaned.strip()
 
     def _looks_like_fake_tool_claim(self, text: str) -> bool:
         markers = (
@@ -840,7 +863,7 @@ class DazAgent:
                 "delete ", "pin ", "check ", "get ", "fetch ", "send ", "add ",
                 "switch ", "search", "use ", "try ", "fix ", "make ", "edit ",
                 "save ", "remember ", "find ", "show ", "analyze ", "describe ",
-                "read ", "call ", "download ", "list ", "remove ", "do it", "try", "reset", "bold", "tell me",
+                "read ", "call ", "download ", "list ", "remove ", "do it", "try", "reset", "bold",
                 "respond", "reply", "don't reply", "dont reply", "only reply", "every message", "without your name", "without my name", "groups", "privately",
                 "accept", "remind", "notify", "promote", "admin", "watch", "schedule", "wake", "mute", "allow",
             )
@@ -875,6 +898,7 @@ class DazAgent:
                 raw_txt = (llm_resp.text or "").strip()
                 if raw_txt and any(pm in raw_txt.lower() for pm in poison_markers) and not poison_retried:
                     poison_retried = True
+                    # Retry once with only the latest user message (drop any poisoned history)
                     latest_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
                     if latest_user is not None:
                         messages = [latest_user]
@@ -929,6 +953,7 @@ class DazAgent:
                 elif no_tool_fake_claim:
                     final_text = "I didn't run any tool for that yet—please rephrase or confirm what you'd like me to do."
 
+                final_text = self._sanitize_reply(final_text) or "Done."
                 turn_trace.append({"final_text": final_text[:500]})
                 self.last_trace = turn_trace
                 self.memory.add_message(chat_id, "assistant", final_text)
@@ -1021,6 +1046,7 @@ class DazAgent:
                     )
                     prior_failed_call = None
 
+                # Fast, clean return ONLY for mutating non-send Telegram API actions (never dump raw JSON for get*/send*)
                 is_mutating_tg = bool(tg_method) and not tg_method.lower().startswith(("get", "send"))
                 if is_mutating_tg and len(llm_resp.tool_calls) == 1 and not is_multi_request and isinstance(result, dict):
                     if result.get("ok") is True or result.get("error_code") not in (400, 404):
@@ -1047,16 +1073,36 @@ class DazAgent:
                     system_prompt = self._build_system_prompt(chat_ctx, provider, intents=intents, user_query=user_query)
 
             if duplicate_detected:
-                msg = "I couldn't complete that — I kept trying the same action without new progress. Try rephrasing what you need."
+                break
+
+        # Final tool-less synthesis pass so we never dump "Reached max workflow steps" when we can answer directly
+        try:
+            synth_messages = list(messages) + [
+                {
+                    "role": "user",
+                    "content": "Do not call any more tools. Give a concise, direct final answer to the user based on what you already know or observed above.",
+                }
+            ]
+            synth_resp = self.llm.generate(
+                provider=provider,
+                system_prompt=system_prompt,
+                messages=synth_messages,
+                tool_schemas=[],
+            )
+            synth_text = self._sanitize_reply((synth_resp.text or "").strip())
+            if synth_text:
+                turn_trace.append({"final_text": synth_text[:500], "synthesized": True})
                 self.last_trace = turn_trace
-                self.memory.add_message(chat_id, "assistant", msg)
+                self.memory.add_message(chat_id, "assistant", synth_text)
                 return AgentResponse(
-                    text=msg,
+                    text=synth_text,
                     attachments=list(self.toolbox.pending_files),
                     restart_requested=self.toolbox.restart_requested,
                 )
+        except Exception:
+            pass
 
-        fallback = "Reached max workflow steps. Tell me to continue if you want me to keep going."
+        fallback = "I couldn't finish all steps for that—could you rephrase or narrow down what you need?"
         self.last_trace = turn_trace
         self.memory.add_message(chat_id, "assistant", fallback)
         return AgentResponse(

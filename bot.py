@@ -86,7 +86,7 @@ class _HealthHandler(BaseHTTPRequestHandler):
                 dest = config.workspace_dir / Path(media_name).name
                 dest.write_bytes(base64.b64decode(media_b64))
                 latest_media_path = str(dest)
-                prompt = f"[Uploaded file: {dest.name} (path: {dest})]\n{prompt}"
+                prompt = f"[Uploaded file: {dest.name}]\n{prompt}"
 
             chat_type = "group" if chat_id < 0 else "private"
             chat_ctx = {
@@ -229,29 +229,29 @@ async def _download_media_from_message(msg: Message, workspace_dir: Path, label:
         tg_file = await largest.get_file()
         dest = workspace_dir / f"photo_{largest.file_unique_id}.jpg"
         await tg_file.download_to_drive(custom_path=dest)
-        return dest, f"[{label} image file: {dest.name} (path: {dest})]"
+        return dest, f"[{label} image file: {dest.name}]"
     if msg.document:
         tg_file = await msg.document.get_file()
         dest = workspace_dir / (msg.document.file_name or f"upload_{msg.document.file_unique_id}")
         await tg_file.download_to_drive(custom_path=dest)
-        return dest, f"[{label} file: {dest.name} (path: {dest})]"
+        return dest, f"[{label} file: {dest.name}]"
     if msg.sticker:
         tg_file = await msg.sticker.get_file()
         ext = ".tgs" if msg.sticker.is_animated else (".webm" if msg.sticker.is_video else ".webp")
         dest = workspace_dir / f"sticker_{msg.sticker.file_unique_id}{ext}"
         await tg_file.download_to_drive(custom_path=dest)
-        return dest, f"[{label} sticker file: {dest.name} (path: {dest})]"
+        return dest, f"[{label} sticker file: {dest.name}]"
     if msg.voice:
         tg_file = await msg.voice.get_file()
         dest = workspace_dir / f"voice_{msg.voice.file_unique_id}.ogg"
         await tg_file.download_to_drive(custom_path=dest)
-        return dest, f"[{label} audio file: {dest.name} (path: {dest})]"
+        return dest, f"[{label} audio file: {dest.name}]"
     if msg.audio:
         tg_file = await msg.audio.get_file()
         ext = Path(msg.audio.file_name).suffix if msg.audio.file_name else ".mp3"
         dest = workspace_dir / (msg.audio.file_name or f"audio_{msg.audio.file_unique_id}{ext}")
         await tg_file.download_to_drive(custom_path=dest)
-        return dest, f"[{label} audio file: {dest.name} (path: {dest})]"
+        return dest, f"[{label} audio file: {dest.name}]"
     return None
 
 
