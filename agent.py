@@ -643,6 +643,8 @@ class DazAgent:
             f"Current Time: {now_utc} (epoch={int(time.time())})",
             f"Current Chat: id={chat_id}, type={chat_type}, title={json.dumps(chat_title, ensure_ascii=False)} | Sender: {sender_name} ({sender_tag}, id={sender_id}, is_owner={is_owner})",
         ]
+        if chat_ctx.get("latest_media_path"):
+            ctx_parts.append(f"Active Media File (ready for multipart upload): {chat_ctx['latest_media_path']}")
         if "response_rules" in active_intents or "telegram_admin" in active_intents:
             ctx_parts.append(f"Wake Words: {', '.join(self.memory.get_wake_words())}")
             ctx_parts.append(f"Response Rules: {json.dumps(self.memory.get_access_summary(), ensure_ascii=False)}")
@@ -682,6 +684,8 @@ class DazAgent:
     ) -> AgentResponse:
         self.toolbox.reset_turn_state()
         ctx = dict(chat_ctx or {})
+        if ctx.get("latest_media_path"):
+            self.toolbox.set_turn_media(str(ctx["latest_media_path"]))
         ctx.setdefault("chat_id", chat_id)
         ctx.setdefault("chat_type", chat_type)
         self.memory.compact_chat_history(chat_id, keep_last=self.config.max_history_turns, trigger_at=12)
@@ -899,7 +903,7 @@ class DazAgent:
                     else:
                         messages.append({
                             "role": "user",
-                            "content": 'Please execute the requested action now using JSON: {"tool_call":{"name":"...","arguments":{...}}}.',
+                            "content": 'You must call a tool now. Output ONLY: {"tool_call":{"name":"<tool_name>","arguments":{...}}}',
                         })
                     continue
 
