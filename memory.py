@@ -1166,6 +1166,8 @@ class MemoryStore:
             item["has_key"] = bool(key)
             item["api_key_preview"] = f"{key[:4]}...{key[-3:]}" if len(key) > 8 else ("set" if key else "keyless")
             item.pop("api_key", None)
+            if item.get("updated_at") is not None:
+                item["updated_at"] = str(item["updated_at"])
             result.append(item)
         return result
 
