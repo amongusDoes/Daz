@@ -168,6 +168,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "web_search",
+        "description": "Search the open web for current information, news, docs, or facts and return titles, URLs, and snippets.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query"},
+                "max_results": {"type": "integer", "description": "Max results (default 5)"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
         "name": "web_fetch",
         "description": "Fetch a URL and extract readable text (useful for discovering APIs or Telegram Bot API docs).",
         "parameters": {
@@ -384,7 +396,7 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
             "Group chat: setChatDescription, setChatTitle, setChatPhoto, pinChatMessage using the exact chat_id from <context>. "
             "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. "
             "To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
-            "Never call sendMessage just to reply."
+            "Telegram setChatTitle and setMyName are plain text—NEVER put ** Markdown in titles/names; if asked for bold letters, convert to Unicode bold characters (e.g. 𝐓𝐡𝐞 𝐒𝐤𝐞𝐥𝐝). Never call sendMessage just to reply."
         ),
     },
     {
@@ -416,7 +428,7 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
         "category": "api",
         "content": (
             "Save user-provided APIs with save_api(name, use_case, base_url, http_method, params_template, response_hint). "
-            "Execute saved APIs via call_api(name, params). Download image URLs with fetch_image(url) and send via send_file_to_chat(path)."
+            "Use web_search(query) for general web searches and web_fetch(url) to read pages—NEVER use specialized/image saved APIs (like pinterest_search) for general web queries. Execute saved APIs via call_api(name, params). Download image URLs with fetch_image(url) and send via send_file_to_chat(path)."
         ),
     },
     {
@@ -451,11 +463,11 @@ INTENT_TOOL_GROUPS: dict[str, set[str]] = {
     "telegram_admin": {"telegram_api", "fetch_image", "send_file_to_chat"},
     "response_rules": {"set_response_rule", "manage_wake_words"},
     "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder"},
-    "external_apis": {"save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat", "web_fetch"},
+    "external_apis": {"web_search", "web_fetch", "save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat"},
     "images": {"understand_image", "fetch_image", "send_file_to_chat", "telegram_api"},
-    "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_fetch", "send_file_to_chat"},
+    "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_search", "web_fetch", "send_file_to_chat"},
     "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
-    "general": {"telegram_api", "send_file_to_chat", "fetch_image", "call_api", "web_fetch", "remember_fact", "learn_lesson", "set_response_rule", "run_python", "run_shell"},
+    "general": {"telegram_api", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "set_response_rule", "run_python", "run_shell"},
 }
 
 STATIC_CORE_PROMPT = (
@@ -542,6 +554,7 @@ class DazAgent:
             "read_file": self.toolbox.read_file,
             "write_file": self.toolbox.write_file,
             "list_directory": self.toolbox.list_directory,
+            "web_search": self.toolbox.web_search,
             "web_fetch": self.toolbox.web_fetch,
             "send_file_to_chat": self.toolbox.send_file_to_chat,
             "remember_fact": self.toolbox.remember_fact,
@@ -806,7 +819,7 @@ class DazAgent:
                 "delete ", "pin ", "check ", "get ", "fetch ", "send ", "add ",
                 "switch ", "search", "use ", "try ", "fix ", "make ", "edit ",
                 "save ", "remember ", "find ", "show ", "analyze ", "describe ",
-                "read ", "call ", "download ", "list ", "remove ",
+                "read ", "call ", "download ", "list ", "remove ", "do it", "try", "reset", "bold", "tell me",
                 "respond", "reply", "don't reply", "dont reply", "only reply", "every message", "without your name", "without my name", "groups", "privately",
                 "accept", "remind", "notify", "promote", "admin", "watch", "schedule", "wake", "mute", "allow",
             )
@@ -862,7 +875,7 @@ class DazAgent:
                         "new name", "changed", "i set ", "i've set ", "saved",
                         "i've saved", "i saved", "found a", "i've found", "i found",
                         "sent", "i've sent", "i sent", "pinned", "deleted", "removed",
-                        "got it", "understood", "i'll only", "i'll reply", "won't reply", "will only reply", "from now on",
+                        "got it", "understood", "is now", "now just", "i'll ", "i will ", "let me ", "won't reply", "will only reply", "from now on",
                     )
                 )
                 last_succeeded = bool(turn_trace) and not last_failed
