@@ -97,14 +97,26 @@ class TrainerBot:
 
     def _tg_call(self, token: str, method: str, data: dict[str, Any] | None = None, files: dict[str, Any] | None = None) -> dict[str, Any]:
         url = f"https://api.telegram.org/bot{token}/{method}"
-        try:
-            if files:
-                resp = requests.post(url, data=data or {}, files=files, timeout=30)
-            else:
-                resp = requests.post(url, json=data or {}, timeout=30)
-            return resp.json()
-        except Exception as exc:
-            return {"ok": False, "description": str(exc)}
+        last_err = "unknown error"
+        for attempt in range(2):
+            try:
+                if files:
+                    for fh in files.values():
+                        if hasattr(fh, "seek"):
+                            fh.seek(0)
+                    resp = requests.post(url, data=data or {}, files=files, timeout=30)
+                else:
+                    resp = requests.post(url, json=data or {}, timeout=30)
+                res = resp.json()
+                if not res.get("ok"):
+                    logger.warning("Telegram %s failed (attempt %d): %s", method, attempt + 1, res)
+                return res
+            except Exception as exc:
+                last_err = str(exc)
+                logger.warning("Telegram %s exception (attempt %d): %s", method, attempt + 1, exc)
+                if attempt == 0:
+                    time.sleep(1.0)
+        return {"ok": False, "description": last_err}
 
     def _pick_category(self) -> str:
         stats = self.memory.get_training_stats().get("by_category", {})
@@ -337,10 +349,37 @@ class TrainerBot:
             daz_resp: AgentResponse = self.agent.run_turn(chat_id, daz_prompt, chat_type, chat_ctx)
 
             # Post Daz's reply visibly in Telegram so the owner can watch
-            daz_post_data: dict[str, Any] = {"chat_id": chat_id, "text": daz_resp.text[:4000]}
+            reply_text = (daz_resp.text or "").strip() or "(no text response)"
+            daz_post_data: dict[str, Any] = {"chat_id": chat_id, "text": reply_text[:4000]}
             if trainer_msg_id:
-                daz_post_data["reply_to_message_id"] = trainer_msg_id
-            self._tg_call(self.config.telegram_bot_token, "sendMessage", data=daz_post_data)
+                daz_post_data["reply_parameters"] = {
+                    "message_id": trainer_msg_id,
+                    "allow_sending_without_reply": True,
+                }
+            post_res = self._tg_call(self.config.telegram_bot_token, "sendMessage", data=daz_post_data)
+            if not post_res.get("ok") and "reply_parameters" in daz_post_data:
+                daz_post_data.pop("reply_parameters", None)
+                post_res = self._tg_call(self.config.telegram_bot_token, "sendMessage", data=daz_post_data)
+
+            # Also post any attachments Daz generated during training
+            for att_path in (daz_resp.attachments or [])[:4]:
+                p = Path(att_path)
+                if not p.exists():
+                    continue
+                ext = p.suffix.lower()
+                if ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
+                    tg_method, field = "sendPhoto", "photo"
+                elif ext == ".gif":
+                    tg_method, field = "sendAnimation", "animation"
+                else:
+                    tg_method, field = "sendDocument", "document"
+                with p.open("rb") as af:
+                    self._tg_call(
+                        self.config.telegram_bot_token,
+                        tg_method,
+                        data={"chat_id": str(chat_id)},
+                        files={field: af},
+                    )
 
             # Evaluate and evolve
             ev = self._evaluate_response(cat, prompt, expected, daz_resp.text)
@@ -363,6 +402,8 @@ class TrainerBot:
 
             badge = "✅" if ev["passed"] else "⚠️"
             eval_line = f"🧪 Trainer [{cat}] {badge} {ev['score']}/10 — {ev['feedback']}"
+            if not post_res.get("ok"):
+                eval_line += f"\n(Note: Daz reply failed to post: {post_res.get('description', 'unknown error')})"
             if trainer_token:
                 self._tg_call(trainer_token, "sendMessage", data={"chat_id": chat_id, "text": eval_line})
 
