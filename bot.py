@@ -335,8 +335,9 @@ async def cmd_providers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     memory: MemoryStore = context.bot_data["memory"]
     providers = memory.list_providers()
-    text = json.dumps(providers, indent=2, ensure_ascii=False) if providers else "No AI providers configured."
-    await update.effective_message.reply_text(f"AI Providers:\n{text}")
+    text = json.dumps(providers, indent=2, ensure_ascii=False, default=str) if providers else "No AI providers configured."
+    for chunk in split_message(f"AI Providers:\n{text}"):
+        await update.effective_message.reply_text(chunk)
 
 
 async def cmd_addapi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
