@@ -483,6 +483,9 @@ def _should_respond_in_group(
     if text.startswith("/ask "):
         return True, text[5:].strip()
 
+    if re.match(r"^(?:trainer|agent\s*one)\b", text, re.IGNORECASE):
+        return False, ""
+
     for word in (wake_words or ["daz", "dazai"]):
         w = word.strip()
         if w and re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", text):
