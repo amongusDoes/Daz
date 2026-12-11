@@ -635,6 +635,78 @@ class AgentToolbox:
             "events": clean_events,
         }
 
+    @staticmethod
+    def _rgb_to_color_name(r: float, g: float, b: float) -> str:
+        """Map an RGB triplet to a concise human-readable color name."""
+        mx = max(r, g, b)
+        mn = min(r, g, b)
+        diff = mx - mn
+        if mx < 40:
+            return "black"
+        if mn > 215 and diff < 25:
+            return "white"
+        if diff < 25:
+            return "dark gray" if mx < 120 else "gray"
+        # Hue-based classification
+        if r >= g and r >= b:
+            if g > 170 and b < 90:
+                return "yellow"
+            if g > 95 and b < 80:
+                return "orange"
+            if b > 140 and g < 110:
+                return "pink" if mx > 190 else "purple"
+            if mx < 140 and g > 40 and b < 50:
+                return "brown"
+            return "red"
+        if g >= r and g >= b:
+            if r > 170 and b < 90:
+                return "yellow"
+            if b > 150 and r < 90:
+                return "cyan"
+            return "green"
+        # b is max
+        if r > 110 and g < 110:
+            return "purple"
+        if g > 165 and r < 90:
+            return "cyan"
+        return "blue"
+
+    def _analyze_image_layout(self, rgb_img: Any) -> dict[str, Any]:
+        """Fast (<5ms) deterministic color & layout analysis via Pillow."""
+        from PIL import ImageStat
+
+        w, h = rgb_img.size
+        top = rgb_img.crop((0, 0, w, max(1, h // 2)))
+        bot = rgb_img.crop((0, max(0, h // 2), w, h))
+        st_all = ImageStat.Stat(rgb_img)
+        st_top = ImageStat.Stat(top)
+        st_bot = ImageStat.Stat(bot)
+
+        overall_color = self._rgb_to_color_name(*st_all.mean[:3])
+        top_color = self._rgb_to_color_name(*st_top.mean[:3])
+        bot_color = self._rgb_to_color_name(*st_bot.mean[:3])
+
+        top_solid = max(st_top.stddev[:3]) < 22.0
+        bot_solid = max(st_bot.stddev[:3]) < 22.0
+        is_solid_split = top_solid and bot_solid
+
+        if is_solid_split and top_color == bot_color:
+            desc = f"Solid {overall_color} image ({w}x{h})."
+        elif is_solid_split:
+            desc = f"Split-color graphic ({w}x{h}): top half is {top_color}, bottom half is {bot_color}."
+        else:
+            desc = f"Image size {w}x{h}; top region mostly {top_color}, bottom region mostly {bot_color}."
+
+        return {
+            "width": w,
+            "height": h,
+            "overall_color": overall_color,
+            "top_color": top_color,
+            "bot_color": bot_color,
+            "is_solid_split": is_solid_split,
+            "color_layout": desc,
+        }
+
     def understand_image(
         self,
         path: str,
@@ -652,13 +724,15 @@ class AgentToolbox:
             return {"error": f"cactus-compute is not available: {exc}"}
 
         img_input: Any = str(target)
+        layout_info: dict[str, Any] = {}
         try:
             from PIL import Image
 
             with Image.open(target) as pil_img:
                 rgb = pil_img.convert("RGB")
-                if max(rgb.size) > 1024:
-                    rgb.thumbnail((1024, 1024))
+                if max(rgb.size) > 640:
+                    rgb.thumbnail((640, 640))
+                layout_info = self._analyze_image_layout(rgb)
                 img_input = rgb
         except Exception:
             pass
@@ -708,6 +782,13 @@ class AgentToolbox:
                 logger.info("Mirage describe on %s took %.1f ms", target.name, runtime_ms)
                 formatted = self._format_mirage_output(result, runtime_ms)
                 formatted["path"] = str(target)
+                if layout_info:
+                    formatted["color_layout"] = layout_info["color_layout"]
+                    if layout_info.get("is_solid_split") and not formatted.get("text_ocr"):
+                        formatted["scene"] = layout_info["color_layout"]
+                        formatted["summary"] = layout_info["color_layout"]
+                    else:
+                        formatted["summary"] = f"{layout_info['color_layout']}\n{formatted.get('summary', '')}".strip()
                 return formatted
             except Exception as exc:
                 logger.exception("Mirage image understanding error")
@@ -745,9 +826,11 @@ class AgentToolbox:
                         raise RuntimeError("No audio stream found in file")
                     for frame in container.decode(audio_stream):
                         for resampled in resampler.resample(frame):
-                            wf.writeframes(bytes(resampled.planes[0]))
+                            wf.writeframes(resampled.to_ndarray().tobytes())
                     for resampled in resampler.resample(None):
-                        wf.writeframes(bytes(resampled.planes[0]))
+                        wf.writeframes(resampled.to_ndarray().tobytes())
+                    # Append 0.15s trailing silence so Whistle doesn't clip final syllables
+                    wf.writeframes(b"\x00\x00" * 2400)
             return tmp_path, True
         except ImportError:
             pass
@@ -798,7 +881,13 @@ class AgentToolbox:
                 runtime_ms = round((time.perf_counter() - t0) * 1000, 1)
 
             if isinstance(res, dict):
-                transcript = str(res.get("text") or "").strip()
+                transcript = str(res.get("text") or res.get("transcript") or "").strip()
+                if not transcript and isinstance(res.get("segments"), list):
+                    transcript = " ".join(
+                        str(seg.get("text") or "").strip()
+                        for seg in res["segments"]
+                        if isinstance(seg, dict)
+                    ).strip()
                 language = str(res.get("language") or "").strip()
             else:
                 transcript = str(res or "").strip()
