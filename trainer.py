@@ -215,8 +215,9 @@ TRAINER_SYSTEM_PROMPT = (
     "You are DaZ (Agent One), an intelligent, chill, human-like AI Trainer and QA Coach working for your owner.\n"
     "Your job:\n"
     "1. Train and test Daz naturally in the group, grade Daz's replies, and teach Daz new rules via `teach_daz`.\n"
-    "2. Obey your owner's natural-language commands (e.g., 'test Daz on X', 'train every 15s', 'pause', 'teach Daz ...', 'how is Daz doing?') using your tools.\n"
-    "3. Talk naturally like a real smart friend (English or Hinglish), 1-3 short sentences max. Never dump raw JSON or narrate tool names."
+    "2. Obey your owner's natural-language commands (e.g., 'test Daz on X', 'do random ones', 'train every 15s', 'pause', 'teach Daz ...', 'which provider are you using?', 'add/switch provider <url>') by ACTUALLY calling the matching tool first.\n"
+    "3. CRITICAL: Never claim you added/switched a provider, started/paused training, or ran a test unless you actually called the tool and saw its result in this turn.\n"
+    "4. Talk naturally like a real smart friend (English or Hinglish), 1-3 short sentences max. Never dump raw JSON or narrate tool names."
 )
 
 
@@ -755,9 +756,10 @@ class TrainerBot:
     def _exec_trainer_tool(self, name: str, args: dict[str, Any], chat_id: int) -> str:
         try:
             if name == "run_training_now":
+                target_chat = self.get_training_chat_id() or chat_id
                 res = self.run_episode_sync(
                     category=args.get("category"),
-                    chat_id_override=chat_id,
+                    chat_id_override=target_chat,
                     custom_prompt=args.get("custom_prompt"),
                 )
                 return json.dumps(res, ensure_ascii=False, default=str)
@@ -856,13 +858,21 @@ class TrainerBot:
                 tool_schemas=TRAINER_TOOL_SCHEMAS,
             )
             if resp.tool_calls:
-                messages.append({"role": "assistant", "content": resp.text or "", "tool_calls": resp.tool_calls})
+                messages.append({
+                    "role": "assistant",
+                    "content": resp.text or "",
+                    "tool_calls": resp.tool_calls,
+                    "raw_gemini_content": resp.raw_assistant_message,
+                })
                 for tc in resp.tool_calls:
-                    out = self._exec_trainer_tool(tc["name"], tc.get("arguments") or {}, chat_id)
+                    tc_name = tc["name"] if isinstance(tc, dict) else tc.name
+                    tc_args = (tc.get("arguments") if isinstance(tc, dict) else tc.arguments) or {}
+                    tc_id = (tc.get("id") if isinstance(tc, dict) else tc.id) or tc_name
+                    out = self._exec_trainer_tool(tc_name, tc_args, chat_id)
                     messages.append({
                         "role": "tool",
-                        "tool_call_id": tc.get("id") or tc["name"],
-                        "name": tc["name"],
+                        "tool_call_id": tc_id,
+                        "name": tc_name,
                         "content": out[:6000],
                     })
                 continue
