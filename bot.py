@@ -26,6 +26,7 @@ from telegram.ext import (
 )
 
 from agent import AgentResponse, DazAgent
+from dashboard import DASHBOARD_HTML, build_dashboard_payload
 from config import Config
 from memory import MemoryStore
 from tools import get_environment_profile
@@ -43,6 +44,8 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
 _BRIDGE_CONTEXT: dict[str, object] = {}
+_LAST_RANDOM_REPLY_AT: dict[int, float] = {}
+_BOT_CONSECUTIVE_TURNS: dict[int, int] = {}
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
@@ -54,7 +57,28 @@ class _HealthHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _send_html(self, code: int, body: str) -> None:
+        payload = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_GET(self) -> None:
+        if self.path == "/health":
+            self._send_json(200, {"status": "ok", "bot": "Daz", "version": BOT_VERSION})
+            return
+        if self.path == "/api/dashboard":
+            agent = _BRIDGE_CONTEXT.get("agent")
+            if agent is None:
+                self._send_json(503, {"error": "Agent initializing"})
+                return
+            self._send_json(200, build_dashboard_payload(agent))
+            return
+        if self.path in {"/", "/index.html"}:
+            self._send_html(200, DASHBOARD_HTML)
+            return
         self._send_json(200, {"status": "ok", "bot": "Daz", "version": BOT_VERSION})
 
     def do_HEAD(self) -> None:
@@ -63,6 +87,51 @@ class _HealthHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self) -> None:
+        if self.path in {"/api/chat", "/api/learn", "/api/forget_learning"}:
+            agent: DazAgent = _BRIDGE_CONTEXT.get("agent")  # type: ignore[assignment]
+            if agent is None:
+                self._send_json(503, {"error": "Agent initializing"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                if self.path == "/api/learn":
+                    topic = str(body.get("topic") or "").strip()
+                    lesson = str(body.get("lesson") or "").strip()
+                    if not topic or not lesson:
+                        self._send_json(400, {"error": "topic and lesson required"})
+                        return
+                    agent.memory.save_learning(topic=topic, lesson=lesson, category="owner_taught")
+                    self._send_json(200, {"ok": True})
+                    return
+                if self.path == "/api/forget_learning":
+                    topic = str(body.get("topic") or "").strip()
+                    ok = agent.memory.forget_learning(topic) if topic else False
+                    self._send_json(200, {"ok": ok})
+                    return
+                if self.path == "/api/chat":
+                    prompt = str(body.get("prompt") or "").strip()
+                    if not prompt:
+                        self._send_json(400, {"error": "prompt required"})
+                        return
+                    web_chat_id = -999_000_001
+                    chat_ctx = {
+                        "chat_id": web_chat_id,
+                        "chat_type": "private",
+                        "chat_title": "Web Console",
+                        "sender_id": 0,
+                        "sender_name": "Owner (Web Console)",
+                        "sender_username": "web_console",
+                        "is_owner": True,
+                    }
+                    resp = agent.run_turn(web_chat_id, prompt, "private", chat_ctx)
+                    self._send_json(200, {"ok": True, "text": (resp.text or "").strip()})
+                    return
+            except Exception as exc:
+                logger.exception("Dashboard API error")
+                self._send_json(500, {"error": str(exc)})
+                return
+
         if self.path != "/internal/ask":
             self._send_json(404, {"error": "not_found"})
             return
@@ -303,13 +372,14 @@ async def send_agent_response(
         if file_path.exists():
             ext = file_path.suffix.lower()
             caption = attachment.get("caption") or None
+            rep_id = update.effective_message.message_id if update.effective_message else None
             with file_path.open("rb") as f:
                 if ext in IMAGE_EXTS:
-                    await context.bot.send_photo(chat_id=chat_id, photo=f, caption=caption)
+                    await context.bot.send_photo(chat_id=chat_id, photo=f, caption=caption, reply_to_message_id=rep_id)
                 elif ext == ".gif":
-                    await context.bot.send_animation(chat_id=chat_id, animation=f, caption=caption)
+                    await context.bot.send_animation(chat_id=chat_id, animation=f, caption=caption, reply_to_message_id=rep_id)
                 else:
-                    await context.bot.send_document(chat_id=chat_id, document=f, caption=caption)
+                    await context.bot.send_document(chat_id=chat_id, document=f, caption=caption, reply_to_message_id=rep_id)
 
     if result.restart_requested:
         await asyncio.sleep(1)
@@ -562,15 +632,45 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     msg = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if not msg or not chat or not user or user.is_bot:
+    if not msg or not chat or not user or user.id == context.bot.id:
         return
+
+    is_trainer_bot = False
+    if user.is_bot:
+        trainer_id = memory.recall("_trainer_bot_id").get("value")
+        is_trainer_bot = bool(
+            (trainer_id and str(user.id) == str(trainer_id))
+            or "trainer" in (user.username or "").lower()
+        )
+        if not is_trainer_bot:
+            return
 
     is_private = chat.type == ChatType.PRIVATE
     prompt = (msg.text or msg.caption or "").strip()
 
+    if is_trainer_bot:
+        if prompt.startswith(("✅ ", "⚠️ ", "🧪 ", "⏸️ ", "⏱️ ", "🔄 ")):
+            return
+        lock_raw = memory.recall("_trainer_bridge_lock_until").get("value")
+        try:
+            if lock_raw and float(lock_raw) > time.time():
+                return
+        except ValueError:
+            pass
+        turns = _BOT_CONSECUTIVE_TURNS.get(chat.id, 0)
+        if turns >= 4:
+            return
+        _BOT_CONSECUTIVE_TURNS[chat.id] = turns + 1
+    else:
+        _BOT_CONSECUTIVE_TURNS[chat.id] = 0
+
     if not is_private:
-        await _process_message_automations(update, context, memory, config)
-        if memory.should_require_wake_word(chat.id):
+        if not is_trainer_bot:
+            await _process_message_automations(update, context, memory, config)
+        if is_trainer_bot:
+            # Bot-to-bot: Daz replies to every Trainer update, even when not a reply to him
+            pass
+        elif memory.should_require_wake_word(chat.id):
             wake_words = memory.get_wake_words()
             should_reply, cleaned = _should_respond_in_group(
                 update,
@@ -581,13 +681,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             if not should_reply:
                 obs_text = prompt or ("[media]" if (msg.photo or msg.voice or msg.audio or msg.document) else "")
                 chance = memory.get_random_reply_chance()
+                cooldown_ok = (chance >= 100) or (time.time() - _LAST_RANDOM_REPLY_AT.get(chat.id, 0.0) >= 120)
                 can_ambient = (
                     chance > 0
                     and bool(prompt)
                     and len(prompt) >= 12
                     and not prompt.startswith("/")
-                    and not re.match(r"^(?:trainer|agent\s*one)\b", prompt, re.IGNORECASE)
-                    and (time.time() - _LAST_RANDOM_REPLY_AT.get(chat.id, 0.0) >= 120)
+                    and not re.match(r"^(?:trainer|agent\s*one)\\b", prompt, re.IGNORECASE)
+                    and cooldown_ok
                     and random.randint(1, 100) <= chance
                 )
                 if can_ambient:
@@ -603,7 +704,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     return
             prompt = cleaned
 
-    allowed, is_own = memory.evaluate_access(user.id, chat.id, chat.type, config.owner_ids)
+    if is_trainer_bot:
+        allowed, is_own = True, True
+    else:
+        allowed, is_own = memory.evaluate_access(user.id, chat.id, chat.type, config.owner_ids)
     if not allowed:
         if is_private and not is_own:
             await msg.reply_text("⛔ Sorry, I only obey my owner.")
@@ -824,6 +928,10 @@ async def _reminder_worker(application: Application) -> None:
 
 async def _post_init(application: Application) -> None:
     await application.bot.delete_webhook(drop_pending_updates=True)
+    memory: MemoryStore = application.bot_data["memory"]
+    memory.remember("_daz_bot_id", str(application.bot.id))
+    if application.bot.username:
+        memory.remember("_daz_bot_username", application.bot.username)
     asyncio.create_task(_reminder_worker(application))
     logger.info("Cleared any existing Telegram webhook and started reminder worker.")
 
