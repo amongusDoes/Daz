@@ -966,6 +966,8 @@ class DazAgent:
 
             if not llm_resp.tool_calls:
                 raw_txt = (llm_resp.text or "").strip()
+                if raw_txt.lower() in {"none", "null", "undefined"}:
+                    raw_txt = ""
                 if raw_txt and any(pm in raw_txt.lower() for pm in poison_markers) and not poison_retried:
                     poison_retried = True
                     # Retry once with only the latest user message (drop any poisoned history)
@@ -1087,6 +1089,15 @@ class DazAgent:
                 ):
                     result = {"error": "Only the bot owner can run administrative or system tools."}
                 elif fn:
+                    if call.name == "set_response_rule":
+                        if str(call.arguments.get("scope", "")).strip().lower() == "chat" and not call.arguments.get("chat_id"):
+                            call.arguments["chat_id"] = chat_id
+                        if (
+                            call.arguments.get("always_reply") is None
+                            and any(p in user_msg_low for p in ("every message", "every messages", "all messages", "always reply", "always respond"))
+                            and not any(s in user_msg_low for s in ("stop ", "don't ", "dont ", "no longer", "only when"))
+                        ):
+                            call.arguments["always_reply"] = True
                     try:
                         result: Any = fn(**call.arguments)
                     except TypeError as exc:

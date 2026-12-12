@@ -169,6 +169,13 @@ def extract_text_from_response(resp: requests.Response) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
+def _clean_llm_text(text: Any) -> str:
+    s = ("" if text is None else str(text)).strip()
+    if s.lower() in {"none", "null", "undefined"}:
+        return ""
+    return s
+
+
 def normalize_chat_completions_url(base_url: str) -> str:
     url = base_url.strip().rstrip("/")
     if url.endswith("/chat/completions"):
@@ -198,7 +205,7 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
         try:
             resp = _send_custom_prompt_request(base_url, "Reply with OK", headers=headers, timeout=20)
             resp.raise_for_status()
-            extracted = extract_text_from_response(resp)
+            extracted = _clean_llm_text(extract_text_from_response(resp))
             if not extracted:
                 return {"ok": False, "error": "Endpoint returned an empty response.", "chat_url": clean_url}
             return {
@@ -236,7 +243,7 @@ def probe_endpoint(base_url: str, api_key: str = "", model: str = "") -> dict[st
     try:
         resp = _http_post_retry(chat_url, headers=headers, json=payload, timeout=20)
         resp.raise_for_status()
-        extracted = extract_text_from_response(resp)
+        extracted = _clean_llm_text(extract_text_from_response(resp))
         if not extracted:
             return {
                 "ok": False,
@@ -650,7 +657,7 @@ class UnifiedLLMClient:
 
         resp = _send_custom_prompt_request(provider["base_url"], compact_prompt, headers=headers, timeout=45)
         resp.raise_for_status()
-        text = extract_text_from_response(resp)
+        text = _clean_llm_text(extract_text_from_response(resp))
         tc = _parse_prompt_tool_call(text, tool_schemas)
         if tc:
             return LLMResponse(text="", tool_calls=[tc])
@@ -827,14 +834,14 @@ class UnifiedLLMClient:
                         arguments=args,
                     )
                 )
-            content = choice.get("content") or ""
+            content = _clean_llm_text(choice.get("content"))
             if not parsed_calls and content:
                 tc = _parse_prompt_tool_call(content, tool_schemas)
                 if tc:
                     return LLMResponse(text="", tool_calls=[tc])
             return LLMResponse(text=content, tool_calls=parsed_calls)
 
-        extracted = extract_text_from_response(resp)
+        extracted = _clean_llm_text(extract_text_from_response(resp))
         tc = _parse_prompt_tool_call(extracted, tool_schemas)
         if tc:
             return LLMResponse(text="", tool_calls=[tc])
@@ -876,7 +883,7 @@ class UnifiedLLMClient:
             timeout=45,
         )
         resp.raise_for_status()
-        text = extract_text_from_response(resp)
+        text = _clean_llm_text(extract_text_from_response(resp))
         tc = _parse_prompt_tool_call(text, tool_schemas)
         if tc:
             return LLMResponse(text="", tool_calls=[tc])

@@ -169,5 +169,38 @@ class DazRegressionTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.tb.list_reminders()["reminders"]), 1)
 
 
+    def test_none_text_response_is_cleaned_and_always_reply_autofilled(self) -> None:
+        from llm_client import LLMResponse, ToolCallRequest, _clean_llm_text
+
+        self.assertEqual(_clean_llm_text("None"), "")
+        self.assertEqual(_clean_llm_text(None), "")
+        self.assertEqual(_clean_llm_text("null"), "")
+
+        # Simulate LLM returning "None" on first try, then calling set_response_rule(scope='chat', mode='everyone')
+        # without always_reply or chat_id when user says "Reply to every message from now"
+        responses = [
+            LLMResponse(text="None", tool_calls=[]),
+            LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCallRequest(
+                        id="tc1",
+                        name="set_response_rule",
+                        arguments={"scope": "chat", "mode": "everyone"},
+                    )
+                ],
+            ),
+            LLMResponse(text="Got it, I'll reply to every message here now.", tool_calls=[]),
+        ]
+        with patch.object(self.agent.llm, "generate", side_effect=responses):
+            resp = self.agent.run_turn(
+                chat_id=-1006018475534,
+                user_message="Reply to every message from now",
+                chat_type="supergroup",
+                chat_ctx={"chat_id": -1006018475534, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertNotEqual(resp.text.strip().lower(), "none")
+        self.assertFalse(self.mem.should_require_wake_word(-1006018475534))
+
 if __name__ == "__main__":
     unittest.main()
