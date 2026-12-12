@@ -685,6 +685,17 @@ class MemoryStore:
         self.forget("_always_reply_all_groups")
         self._exec("DELETE FROM facts WHERE key LIKE ?", ("_always_reply_chat_%",))
 
+    def get_random_reply_chance(self) -> int:
+        row = self._exec("SELECT value FROM facts WHERE key = '_random_reply_chance'", fetch="one")
+        if row and str(row.get("value", "")).isdigit():
+            return max(0, min(100, int(str(row["value"]))))
+        return 15
+
+    def set_random_reply_chance(self, pct: int) -> int:
+        val = max(0, min(100, int(pct)))
+        self.remember("_random_reply_chance", str(val))
+        return val
+
     def should_require_wake_word(self, chat_id: int) -> bool:
         all_row = self._exec("SELECT value FROM facts WHERE key = '_always_reply_all_groups'", fetch="one")
         if all_row and all_row["value"] == "1":

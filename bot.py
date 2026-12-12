@@ -3,6 +3,7 @@ import html
 import json
 import logging
 import os
+import random
 import re
 import sys
 import threading
@@ -449,6 +450,23 @@ async def cmd_addapi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.effective_message.reply_text(json.dumps(res, indent=2))
 
 
+async def cmd_randomreply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
+    if not update.effective_user or not is_owner(update.effective_user.id, config):
+        return
+    args = context.args or []
+    if not args:
+        cur = memory.get_random_reply_chance()
+        await update.message.reply_text(f"Random group reply chance is currently {cur}% (120s cooldown). Use /randomreply <0-100> to change.")
+        return
+    try:
+        val = memory.set_random_reply_chance(int(args[0]))
+        await update.message.reply_text(f"✅ Random group reply chance set to {val}%.")
+    except ValueError:
+        await update.message.reply_text("Usage: /randomreply <0-100>")
+
+
 async def cmd_restart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     config: Config = context.bot_data["config"]
     if not is_owner(update.effective_user.id if update.effective_user else None, config):
@@ -562,10 +580,27 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
             if not should_reply:
                 obs_text = prompt or ("[media]" if (msg.photo or msg.voice or msg.audio or msg.document) else "")
-                if obs_text:
-                    sender_label = user.full_name or user.first_name or str(user.id)
-                    memory.observe_group_message(chat.id, sender_label, obs_text)
-                return
+                chance = memory.get_random_reply_chance()
+                can_ambient = (
+                    chance > 0
+                    and bool(prompt)
+                    and len(prompt) >= 12
+                    and not prompt.startswith("/")
+                    and not re.match(r"^(?:trainer|agent\s*one)\b", prompt, re.IGNORECASE)
+                    and (time.time() - _LAST_RANDOM_REPLY_AT.get(chat.id, 0.0) >= 120)
+                    and random.randint(1, 100) <= chance
+                )
+                if can_ambient:
+                    allowed_amb, _ = memory.evaluate_access(user.id, chat.id, chat.type, config.owner_ids)
+                    if allowed_amb:
+                        _LAST_RANDOM_REPLY_AT[chat.id] = time.time()
+                        cleaned = prompt
+                        should_reply = True
+                if not should_reply:
+                    if obs_text:
+                        sender_label = user.full_name or user.first_name or str(user.id)
+                        memory.observe_group_message(chat.id, sender_label, obs_text)
+                    return
             prompt = cleaned
 
     allowed, is_own = memory.evaluate_access(user.id, chat.id, chat.type, config.owner_ids)
@@ -839,6 +874,7 @@ def main() -> None:
     app.add_handler(CommandHandler("apis", cmd_apis))
     app.add_handler(CommandHandler("providers", cmd_providers))
     app.add_handler(CommandHandler("addapi", cmd_addapi))
+    app.add_handler(CommandHandler("randomreply", cmd_randomreply))
     app.add_handler(CommandHandler("restart", cmd_restart))
     app.add_handler(CommandHandler("ask", handle_message))
     app.add_handler(ChatJoinRequestHandler(handle_chat_join_request))
