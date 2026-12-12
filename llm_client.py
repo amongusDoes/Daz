@@ -345,18 +345,47 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
         )
 
 
-    # 0b. XML-attribute style: <telegram_api method="sendPhoto" params={...}> or <send_file_to_chat path="..."/>
+    # 0a. <tool_call>{...}</tool_call> JSON/dict wrapper
+    xml_tc_body = re.search(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", text, re.DOTALL)
+    if xml_tc_body:
+        raw_obj = xml_tc_body.group(1).strip()
+        obj_tc = None
+        try:
+            obj_tc = json.loads(raw_obj)
+        except Exception:
+            try:
+                obj_tc = ast.literal_eval(raw_obj)
+            except Exception:
+                obj_tc = None
+        if isinstance(obj_tc, dict) and obj_tc.get("name"):
+            args_tc = obj_tc.get("arguments") if "arguments" in obj_tc else obj_tc.get("params")
+            if isinstance(args_tc, str):
+                try:
+                    args_tc = json.loads(args_tc)
+                except Exception:
+                    try:
+                        args_tc = ast.literal_eval(args_tc)
+                    except Exception:
+                        args_tc = {}
+            return ToolCallRequest(
+                id=uuid.uuid4().hex[:10],
+                name=str(obj_tc["name"]),
+                arguments=dict(args_tc) if isinstance(args_tc, dict) else {},
+            )
+
+    # 0b. XML-attribute style: <telegram_api method="sendPhoto" params={...}> or <tool_call name="..." arguments="..." />
     schema_names = {t["name"] for t in (tool_schemas or [])} | {
+        "tool_call",
         "telegram_api", "send_file_to_chat", "fetch_image", "understand_image", "understand_audio",
         "save_api", "list_apis", "call_api", "delete_api", "run_shell", "run_python",
         "read_file", "write_file", "list_directory", "web_search", "web_fetch", "remember_fact",
-        "recall_facts", "learn_lesson", "recall_learnings", "add_ai_provider",
-        "list_ai_providers", "switch_ai_provider", "remove_ai_provider",
+        "recall_facts", "learn_lesson", "recall_learnings", "forget_learning", "get_activity_log",
+        "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider",
         "manage_wake_words", "set_response_rule", "create_automation",
         "list_automations", "delete_automation", "schedule_reminder",
         "list_reminders", "cancel_reminder", "inspect_environment",
     }
-    attr_tag = re.search(r"<([A-Za-z_][A-Za-z0-9_]*)\s+([^<>]{3,})/?>", text, re.DOTALL)
+    attr_tag = re.search(r'<([A-Za-z_][A-Za-z0-9_]*)\s+((?:"[^"]*"|\'[^\']*\'|[^<>"\'])+?)\s*/?>', text, re.DOTALL)
     if attr_tag and attr_tag.group(1) in schema_names:
         fn_name = attr_tag.group(1)
         attr_str = attr_tag.group(2).strip()
@@ -421,6 +450,22 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
                 except Exception:
                     parsed_args[k] = raw_v
         if parsed_args:
+            if fn_name == "tool_call" and parsed_args.get("name"):
+                tc_name = str(parsed_args["name"]).strip()
+                tc_args = parsed_args.get("arguments") if "arguments" in parsed_args else parsed_args.get("params")
+                if isinstance(tc_args, str):
+                    try:
+                        tc_args = json.loads(tc_args)
+                    except Exception:
+                        try:
+                            tc_args = ast.literal_eval(tc_args)
+                        except Exception:
+                            tc_args = {}
+                return ToolCallRequest(
+                    id=uuid.uuid4().hex[:10],
+                    name=tc_name,
+                    arguments=dict(tc_args) if isinstance(tc_args, dict) else {},
+                )
             return ToolCallRequest(
                 id=uuid.uuid4().hex[:10],
                 name=fn_name,
@@ -466,7 +511,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
         "save_api", "list_apis", "call_api", "delete_api",
         "run_shell", "run_python", "read_file", "write_file", "list_directory",
         "web_search", "web_fetch", "send_file_to_chat", "remember_fact", "recall_facts",
-        "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers",
+        "learn_lesson", "recall_learnings", "forget_learning", "get_activity_log", "add_ai_provider", "list_ai_providers",
         "switch_ai_provider", "remove_ai_provider",
         "manage_wake_words", "set_response_rule", "create_automation", "list_automations",
         "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder",
@@ -571,7 +616,7 @@ class UnifiedLLMClient:
                 convo_lines.append(f"Assistant ran: {m['tool_calls'][0].name}")
             else:
                 content_str = str(m.get("content", ""))
-                if m["role"] == "assistant" and any(pm in content_str.lower() for pm in poison_markers):
+                if m["role"] == "assistant" and ("<tool_call" in content_str or any(pm in content_str.lower() for pm in poison_markers)):
                     continue
                 label = "User" if m["role"] == "user" else "Assistant"
                 convo_lines.append(f"{label}: {content_str}")

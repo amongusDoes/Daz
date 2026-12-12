@@ -441,7 +441,9 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
         "title": "Wake Words & Response Scope",
         "category": "access",
         "content": (
-            "MUST call set_response_rule for group/private/reply/mute/always-reply rules. "
+            "MUST call set_response_rule for group/private/reply/mute/always-reply rules (NEVER use create_automation for reply rules). "
+            "Reply to every message in this group (no wake word needed): scope='chat', chat_id=<id>, always_reply=True, mode='everyone' (or mode='owner_only' if owner-only). "
+            "Stop always-reply (require wake word again): scope='chat', chat_id=<id>, always_reply=False. "
             "Only in private: scope='global', groups_disabled=True, private_disabled=False, only_this_chat=False. "
             "Unlock private: scope='global', private_disabled=False, only_this_chat=False. "
             "Group wake-word only: scope='chat', chat_id=<id>, mode='owner_only', always_reply=False, only_this_chat=False. "
@@ -538,7 +540,7 @@ def classify_intents(user_message: str) -> set[str]:
     intents: set[str] = set()
     if any(k in low for k in ("group", "chat", "title", "description", "pfp", "dp", "avatar", "icon", "profile", "photo", "pin", "unpin", "bot name", "bot settings", "settings", "permission", "restrict", "ban", "unban", "invite", "setmy", "setchat", "removemy", "deletechat", "telegram")):
         intents.add("telegram_admin")
-    if any(k in low for k in ("reply", "respond", "wake", "mute", "allow", "private", "privately", "groups", "every message", "without your name", "without my name", "only to me")):
+    if any(k in low for k in ("reply", "respond", "wake", "mute", "allow", "private", "privately", "groups", "every message", "every messages", "all messages", "always reply", "always respond", "without your name", "without my name", "only to me", "owner only", "everyone", "stop replying", "dont reply", "don't reply")):
         intents.add("response_rules")
     if any(k in low for k in ("join request", "accept", "remind", "reminder", "notify", "promote", "admin", "schedule", "every ", "after ", "when ", "automate")):
         intents.add("automations")
@@ -792,6 +794,7 @@ class DazAgent:
         messages: list[dict[str, Any]] = [
             {"role": "assistant" if m["role"] == "model" else m["role"], "content": m["content"]}
             for m in history
+            if not (m["role"] in {"model", "assistant"} and "<tool_call" in str(m.get("content", "")))
         ]
         messages.append({"role": "user", "content": user_message})
 
@@ -824,7 +827,11 @@ class DazAgent:
     def _sanitize_reply(self, text: str) -> str:
         if not text:
             return text
-        cleaned = re.sub(r"/(?:opt/render/project/src(?:/workspace)?|app/workspace|tmp)/", "", text)
+        cleaned = re.sub(r"<tool_call\b[^>]*>.*?</tool_call>", "", text, flags=re.DOTALL | re.IGNORECASE)
+        cleaned = re.sub(r'<tool_call\b(?:"[^"]*"|\'[^\']*\'|[^>"\'])*/?>', "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+        cleaned = re.sub(r"<function=[^>]+>.*?(?:</function>|</tool_call>|$)", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+        cleaned = re.sub(r"</?(?:tool_call|function)\b[^>]*>", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"/(?:opt/render/project/src(?:/workspace)?|app/workspace|tmp)/", "", cleaned)
         return cleaned.strip()
 
     def _looks_like_fake_tool_claim(self, text: str) -> bool:
