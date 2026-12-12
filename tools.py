@@ -127,6 +127,9 @@ class AgentToolbox:
         self._mirage_lock = threading.Lock()
         self._whistle: Any = None
         self._whistle_lock = threading.Lock()
+        self._sherpa: Any = None
+        self._sherpa_lock = threading.Lock()
+        self._sherpa_model_dir = self.config.workspace_dir / ".models" / "sherpa-onnx-moonshine-tiny-en-int8"
 
     @property
     def pending_files(self) -> list[dict[str, str]]:
@@ -498,7 +501,13 @@ class AgentToolbox:
             return {"error": str(exc)}
 
     def warmup_mirage(self) -> None:
-        """Pre-load Cactus Mirage and Whistle weights in the background so first media calls are fast."""
+        """Pre-load sherpa-onnx, Cactus Mirage, and Whistle weights in the background so first media calls are fast."""
+        try:
+            t0 = time.perf_counter()
+            self._ensure_sherpa_recognizer()
+            logger.info("sherpa-onnx Moonshine warmed up in %.1f ms", (time.perf_counter() - t0) * 1000)
+        except Exception as exc:
+            logger.warning("sherpa-onnx background warmup skipped: %s", exc)
         with self._mirage_lock:
             if self._mirage is None:
                 try:
@@ -848,12 +857,99 @@ class AgentToolbox:
             raise RuntimeError(f"Audio conversion to 16kHz WAV failed: {proc.stderr[-300:]}")
         return tmp_path, True
 
+    def _ensure_sherpa_recognizer(self) -> Any:
+        """Download (if needed) and load sherpa-onnx Moonshine Tiny EN INT8 recognizer."""
+        with self._sherpa_lock:
+            if self._sherpa is not None:
+                return self._sherpa
+
+            import sherpa_onnx  # type: ignore
+
+            model_dir = self._sherpa_model_dir
+            required = [
+                "preprocess.onnx",
+                "encode.int8.onnx",
+                "uncached_decode.int8.onnx",
+                "cached_decode.int8.onnx",
+                "tokens.txt",
+            ]
+            if not all((model_dir / fname).is_file() for fname in required):
+                import tarfile
+                import tempfile
+                import urllib.request
+
+                url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-int8.tar.bz2"
+                model_dir.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_tar = tempfile.mkstemp(prefix="sherpa_moonshine_", suffix=".tar.bz2")
+                os.close(fd)
+                try:
+                    logger.info("Downloading sherpa-onnx Moonshine model from %s", url)
+                    with urllib.request.urlopen(url, timeout=90) as resp, open(tmp_tar, "wb") as out_f:
+                        out_f.write(resp.read())
+                    with tarfile.open(tmp_tar, "r:bz2") as tf:
+                        tf.extractall(path=model_dir.parent)
+                finally:
+                    Path(tmp_tar).unlink(missing_ok=True)
+
+            if not all((model_dir / fname).is_file() for fname in required):
+                raise RuntimeError(f"sherpa-onnx model files missing in {model_dir}")
+
+            self._sherpa = sherpa_onnx.OfflineRecognizer.from_moonshine(
+                preprocessor=str(model_dir / "preprocess.onnx"),
+                encoder=str(model_dir / "encode.int8.onnx"),
+                uncached_decoder=str(model_dir / "uncached_decode.int8.onnx"),
+                cached_decoder=str(model_dir / "cached_decode.int8.onnx"),
+                tokens=str(model_dir / "tokens.txt"),
+                num_threads=min(4, os.cpu_count() or 2),
+                decoding_method="greedy_search",
+                provider="cpu",
+            )
+            return self._sherpa
+
+    def _audio_to_16k_float32(self, target: Path) -> Any:
+        """Decode audio directly to 16 kHz mono float32 numpy array in memory."""
+        import numpy as np  # type: ignore
+
+        try:
+            import av  # type: ignore
+
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            chunks = []
+            with av.open(str(target)) as container:
+                audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+                if audio_stream is None:
+                    raise RuntimeError("No audio stream found in file")
+                for frame in container.decode(audio_stream):
+                    for resampled in resampler.resample(frame):
+                        chunks.append(resampled.to_ndarray().reshape(-1))
+                for resampled in resampler.resample(None):
+                    chunks.append(resampled.to_ndarray().reshape(-1))
+            if not chunks:
+                return np.zeros(0, dtype=np.float32)
+            pcm = np.concatenate(chunks).astype(np.float32) / 32768.0
+            pad = np.zeros(2400, dtype=np.float32)  # 0.15s trailing silence
+            return np.concatenate([pcm, pad])
+        except Exception as av_exc:
+            logger.warning("In-memory PyAV decode failed (%s), falling back to WAV conversion", av_exc)
+
+        import wave
+
+        wav_path, should_cleanup = self._audio_to_16k_wav(target)
+        try:
+            with wave.open(str(wav_path), "rb") as wf:
+                raw = wf.readframes(wf.getnframes())
+            pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            return pcm
+        finally:
+            if should_cleanup:
+                wav_path.unlink(missing_ok=True)
+
     def understand_audio(
         self,
         path: str = "",
         prompt: str = "Transcribe this audio accurately and summarize what is being asked or said.",
     ) -> dict[str, Any]:
-        """Transcribe a voice note or audio file locally on CPU using Cactus Whistle (no API key required)."""
+        """Transcribe a voice note or audio file locally on CPU using sherpa-onnx (primary) with Cactus Whistle fallback."""
         raw_path = (path or "").strip() or self._turn_media_path
         if not raw_path:
             return {"error": "No audio file path provided."}
@@ -861,10 +957,38 @@ class AgentToolbox:
         if not target.exists() or not target.is_file():
             return {"error": f"Audio file not found: {target}"}
 
+        sherpa_err = ""
+        try:
+            t0 = time.perf_counter()
+            samples = self._audio_to_16k_float32(target)
+            if len(samples) > 0:
+                recognizer = self._ensure_sherpa_recognizer()
+                with self._sherpa_lock:
+                    stream = recognizer.create_stream()
+                    stream.accept_waveform(16000, samples)
+                    recognizer.decode_stream(stream)
+                    transcript = str(getattr(stream.result, "text", "") or "").strip()
+                runtime_ms = round((time.perf_counter() - t0) * 1000, 1)
+                if transcript:
+                    logger.info("sherpa-onnx Moonshine on %s took %.1f ms", target.name, runtime_ms)
+                    return {
+                        "status": "ok",
+                        "engine": "sherpa-onnx-moonshine",
+                        "path": str(target),
+                        "transcript": transcript,
+                        "language": "en",
+                        "runtime_ms": runtime_ms,
+                    }
+                sherpa_err = "empty transcript"
+        except Exception as exc:
+            sherpa_err = str(exc)
+            logger.warning("sherpa-onnx transcription failed (%s), falling back to Cactus Whistle", exc)
+
+        # Fallback #2: Cactus Whistle
         try:
             import cactus
         except Exception as exc:
-            return {"error": f"cactus-compute is not available: {exc}"}
+            return {"error": f"sherpa-onnx failed ({sherpa_err}) and cactus-compute is unavailable: {exc}"}
 
         wav_path: Path | None = None
         should_cleanup = False
@@ -893,7 +1017,7 @@ class AgentToolbox:
                 transcript = str(res or "").strip()
                 language = ""
 
-            logger.info("Cactus Whistle on %s took %.1f ms (lang=%s)", target.name, runtime_ms, language or "auto")
+            logger.info("Cactus Whistle fallback on %s took %.1f ms (lang=%s)", target.name, runtime_ms, language or "auto")
             out: dict[str, Any] = {
                 "status": "ok",
                 "engine": "cactus-whistle",
@@ -902,20 +1026,20 @@ class AgentToolbox:
                 "language": language or "auto",
                 "runtime_ms": runtime_ms,
             }
+            if sherpa_err:
+                out["fallback_from"] = f"sherpa-onnx ({sherpa_err})"
             if not transcript:
                 out["note"] = "Audio was silent or contained no detectable speech."
             return out
         except Exception as exc:
             logger.exception("Cactus Whistle audio transcription failed")
-            return {"error": f"Whistle transcription failed on {target.name}: {exc}"}
+            return {"error": f"Audio transcription failed on {target.name} (sherpa: {sherpa_err}; whistle: {exc})"}
         finally:
             if should_cleanup and wav_path is not None:
                 try:
                     wav_path.unlink(missing_ok=True)
                 except Exception:
                     pass
-
-    # --- Generic Saved External APIs ---
 
     def save_api(
         self,

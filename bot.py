@@ -50,7 +50,7 @@ _BOT_CONSECUTIVE_TURNS: dict[int, int] = {}
 
 class _HealthHandler(BaseHTTPRequestHandler):
     def _send_json(self, code: int, obj: dict) -> None:
-        payload = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        payload = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -74,7 +74,11 @@ class _HealthHandler(BaseHTTPRequestHandler):
             if agent is None:
                 self._send_json(503, {"error": "Agent initializing"})
                 return
-            self._send_json(200, build_dashboard_payload(agent))
+            try:
+                self._send_json(200, build_dashboard_payload(agent))
+            except Exception as exc:
+                logger.exception("Dashboard payload error")
+                self._send_json(500, {"error": str(exc)})
             return
         if self.path in {"/", "/index.html"}:
             self._send_html(200, DASHBOARD_HTML)
@@ -687,7 +691,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     and bool(prompt)
                     and len(prompt) >= 12
                     and not prompt.startswith("/")
-                    and not re.match(r"^(?:trainer|agent\s*one)\\b", prompt, re.IGNORECASE)
+                    and not re.match(r"^(?:trainer|agent\s*one)\b", prompt, re.IGNORECASE)
                     and cooldown_ok
                     and random.randint(1, 100) <= chance
                 )

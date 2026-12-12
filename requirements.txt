@@ -7,3 +7,5 @@ Pillow>=10.0.0
 cactus-compute>=4.3.0
 psycopg2-binary>=2.9.9
 av>=12.0.0
+sherpa-onnx>=1.10.0
+numpy>=1.26.0

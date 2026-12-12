@@ -330,9 +330,20 @@ function showTab(name, btn) {
 }
 
 async function loadData() {
-  const res = await fetch('/api/dashboard');
-  DATA = await res.json();
-  render();
+  try {
+    const res = await fetch('/api/dashboard');
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      document.getElementById('hdr-trainer').textContent = 'Error: ' + (data.error || res.status);
+      document.getElementById('hdr-trainer').className = 'pill warn';
+      return;
+    }
+    DATA = data;
+    render();
+  } catch (e) {
+    document.getElementById('hdr-trainer').textContent = 'Load failed: ' + e;
+    document.getElementById('hdr-trainer').className = 'pill warn';
+  }
 }
 
 function render() {
