@@ -1309,9 +1309,17 @@ class AgentToolbox:
         self.memory.save_learning(topic=topic, lesson=lesson, category=category)
         return {"status": "learned", "topic": topic, "category": category, "lesson": lesson}
 
-    def recall_learnings(self, query: str = "") -> dict[str, Any]:
-        """Search or list previously learned lessons and preferences."""
-        return {"learnings": self.memory.get_learnings(query=query)}
+    def recall_learnings(self, query: str = "", category: str = "") -> dict[str, Any]:
+        """Search or list previously learned lessons, preferences, and owner instructions."""
+        cat = (category or "").strip()
+        if cat:
+            return {"learnings": self.memory.get_learnings_by_category(cat, limit=30)}
+        return {"learnings": self.memory.get_learnings(query=query, limit=30)}
+
+    def forget_learning(self, topic: str) -> dict[str, Any]:
+        """Delete a saved instruction or lesson by its topic slug."""
+        ok = self.memory.forget_learning(topic.strip())
+        return {"status": "deleted" if ok else "not_found", "topic": topic.strip()}
 
     def add_ai_provider(
         self,

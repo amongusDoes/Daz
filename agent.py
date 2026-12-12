@@ -235,23 +235,35 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "learn_lesson",
-        "description": "Save a reusable lesson, owner preference, or working API/tool pattern so you gradually improve and apply it in future sessions.",
+        "description": "Save a reusable lesson, owner instruction, or behavioral rule so you follow it in all future sessions. Use category='owner_instruction' whenever the owner gives an 'Instruction:' or tells you to never/always do something.",
         "parameters": {
             "type": "object",
             "properties": {
-                "topic": {"type": "string", "description": "Short unique topic slug"},
-                "lesson": {"type": "string", "description": "What you learned to do or avoid next time"},
-                "category": {"type": "string", "description": "Category: 'preference', 'workflow', or 'fix'"},
+                "topic": {"type": "string", "description": "Short unique snake_case topic slug"},
+                "lesson": {"type": "string", "description": "Clear rule of what to do or never do"},
+                "category": {"type": "string", "description": "Category: 'owner_instruction', 'preference', 'workflow', or 'fix'"},
             },
             "required": ["topic", "lesson"],
         },
     },
     {
         "name": "recall_learnings",
-        "description": "Search or list previously learned lessons and owner preferences.",
+        "description": "Search or list previously learned lessons, owner preferences, and saved owner instructions.",
         "parameters": {
             "type": "object",
-            "properties": {"query": {"type": "string", "description": "Optional search keyword"}},
+            "properties": {
+                "query": {"type": "string", "description": "Optional search keyword"},
+                "category": {"type": "string", "description": "Optional category filter (e.g. 'owner_instruction')"},
+            },
+        },
+    },
+    {
+        "name": "forget_learning",
+        "description": "Delete a saved owner instruction or lesson by its topic slug.",
+        "parameters": {
+            "type": "object",
+            "properties": {"topic": {"type": "string", "description": "Exact topic slug to remove"}},
+            "required": ["topic"],
         },
     },
     {
@@ -465,8 +477,10 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
         "title": "Facts, Learnings & AI Providers",
         "category": "memory",
         "content": (
-            "Use remember_fact/recall_facts for facts, learn_lesson/recall_learnings for workflow fixes, "
-            "and add_ai_provider/list_ai_providers/switch_ai_provider/remove_ai_provider for LLM endpoints."
+            "When the owner sends 'Instruction: ...' or '/instruction ...' or tells you to never/always do something, "
+            "you MUST call learn_lesson(topic=<short_slug>, lesson=<clear_rule>, category='owner_instruction') BEFORE replying—never claim it was saved without calling the tool. "
+            "When asked to show/list instructions, call recall_learnings(category='owner_instruction') and format the actual saved rules cleanly (or state clearly if none exist). "
+            "Use forget_learning(topic) to remove a rule, remember_fact/recall_facts for facts, and add_ai_provider/list_ai_providers/switch_ai_provider/remove_ai_provider for LLM endpoints."
         ),
     },
 ]
@@ -478,7 +492,7 @@ INTENT_TOOL_GROUPS: dict[str, set[str]] = {
     "external_apis": {"web_search", "web_fetch", "save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat"},
     "images": {"understand_image", "understand_audio", "fetch_image", "send_file_to_chat", "telegram_api"},
     "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_search", "web_fetch", "send_file_to_chat"},
-    "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
+    "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "forget_learning", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
     "general": {"telegram_api", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "set_response_rule", "run_python", "run_shell"},
 }
 
@@ -489,7 +503,7 @@ STATIC_CORE_PROMPT = (
     "2. Never call telegram_api(sendMessage) just to reply—your text reply is sent automatically.\n"
     "3. Output clean, natural text; never dump raw JSON unless explicitly asked.\n"
     "4. Reply in 1-2 short, direct sentences like a smart, chill friend (English or Hinglish). Never list capabilities unless asked.\n"
-    "5. NEVER narrate tool names or internal steps (e.g., never say 'using understand_audio tool', 'the tool output describes', or 'let me provide a response in natural language')—just give the direct answer naturally.\n"
+    "5. NEVER mention internal tool names (e.g. understand_audio, understand_image, telegram_api), internal filenames (e.g. train_voice_..., photo_...), or internal steps—just give the direct answer naturally.\n"
     "6. You have full owner permission to run any Telegram, file, shell, Python, API, or automation tool—never refuse or claim you cannot when a tool can do it.\n"
     "</core_rules>"
 )
@@ -519,7 +533,9 @@ def classify_intents(user_message: str) -> set[str]:
         intents.add("images")
     if any(k in low for k in ("shell", "bash", "python", "code", "script", "file", "dir", "folder", "env", "read ", "write ", "run ", "exec")):
         intents.add("system_code")
-    if any(k in low for k in ("remember", "recall", "forget", "learn", "lesson", "provider", "model", "fact")):
+    if low.startswith("instruction:") or low.startswith("/instruction"):
+        return {"memory"}
+    if any(k in low for k in ("remember", "recall", "forget", "learn", "lesson", "instruction", "never use", "don't use", "dont use", "never say", "don't say", "dont say", "provider", "model", "fact")):
         intents.add("memory")
 
     if not intents:
@@ -575,6 +591,7 @@ class DazAgent:
             "recall_facts": self.toolbox.recall_facts,
             "learn_lesson": self.toolbox.learn_lesson,
             "recall_learnings": self.toolbox.recall_learnings,
+            "forget_learning": self.toolbox.forget_learning,
             "add_ai_provider": self.toolbox.add_ai_provider,
             "list_ai_providers": self.toolbox.list_ai_providers,
             "switch_ai_provider": self.toolbox.switch_ai_provider,
@@ -667,13 +684,13 @@ class DazAgent:
             transcript = str(aud.get("transcript") or "").strip() if isinstance(aud, dict) else ""
             if transcript:
                 ctx_parts.append(
-                    f"Verified Audio Transcript (Whistle): {json.dumps(transcript, ensure_ascii=False)} "
+                    f"Verified Audio Transcript: {json.dumps(transcript, ensure_ascii=False)} "
                     "— IMPORTANT: This transcript IS the user's spoken question/request to you. "
                     "Answer or solve what they asked directly in natural language! "
                     "NEVER just repeat, quote, or describe the transcript unless explicitly asked to transcribe."
                 )
             else:
-                ctx_parts.append(f"Verified Audio Analysis (Whistle): {json.dumps(aud, ensure_ascii=False)}")
+                ctx_parts.append(f"Verified Audio Analysis: {json.dumps(aud, ensure_ascii=False)}")
         if "response_rules" in active_intents or "telegram_admin" in active_intents:
             ctx_parts.append(f"Wake Words: {', '.join(self.memory.get_wake_words())}")
             ctx_parts.append(f"Response Rules: {json.dumps(self.memory.get_access_summary(), ensure_ascii=False)}")
@@ -708,7 +725,13 @@ class DazAgent:
                 obs_lines = " | ".join(f"{o['sender']}: {o['content']}" for o in obs)
                 ctx_parts.append(f"Recent Group Chatter (observed silently): {obs_lines}")
 
-        return f"{STATIC_CORE_PROMPT}\n{mod_block}<context>\n" + "\n".join(ctx_parts) + "\n</context>" 
+        owner_rules = self.memory.get_learnings_by_category("owner_instruction", limit=30)
+        owner_block = ""
+        if owner_rules:
+            rule_lines = [f"- [{r['topic']}] {r['lesson']}" for r in owner_rules]
+            owner_block = "<owner_instructions>\n" + "\n".join(rule_lines) + "\n</owner_instructions>\n"
+
+        return f"{STATIC_CORE_PROMPT}\n{owner_block}{mod_block}<context>\n" + "\n".join(ctx_parts) + "\n</context>"
 
     def run_turn(
         self,

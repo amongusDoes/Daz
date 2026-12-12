@@ -575,6 +575,8 @@ def _should_respond_in_group(
 
     if text.startswith("/ask "):
         return True, text[5:].strip()
+    if re.match(r"^/instruction\b", text, re.IGNORECASE):
+        return True, text
 
     if re.match(r"^(?:trainer|agent\s*one)\b", text, re.IGNORECASE):
         return False, ""
@@ -989,6 +991,7 @@ def main() -> None:
     app.add_handler(CommandHandler("randomreply", cmd_randomreply))
     app.add_handler(CommandHandler("restart", cmd_restart))
     app.add_handler(CommandHandler("ask", handle_message))
+    app.add_handler(CommandHandler("instruction", handle_message))
     app.add_handler(ChatJoinRequestHandler(handle_chat_join_request))
     app.add_handler(ChatMemberHandler(handle_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(handle_confirmation, pattern=r"^(approve|deny):"))

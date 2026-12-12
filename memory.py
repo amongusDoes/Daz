@@ -1041,6 +1041,19 @@ class MemoryStore:
         with self._lock:
             self._learnings_cache = None
 
+    def get_learnings_by_category(self, category: str, limit: int = 30) -> list[dict[str, Any]]:
+        return self._exec(
+            """
+            SELECT topic, category, lesson, use_count
+            FROM learnings
+            WHERE category = ?
+            ORDER BY updated_at DESC, use_count DESC
+            LIMIT ?
+            """,
+            (category.strip(), limit),
+            fetch="all",
+        )
+
     def get_learnings(self, query: str = "", limit: int = 20) -> list[dict[str, Any]]:
         if query.strip():
             like = f"%{query.strip()}%"
@@ -1579,7 +1592,7 @@ class MemoryStore:
     def get_recent_training_episodes(self, limit: int = 8) -> list[dict[str, Any]]:
         return self._exec(
             """
-            SELECT id, category, prompt, score, passed, feedback, lesson_topic, created_at
+            SELECT id, category, prompt, daz_reply, score, passed, feedback, lesson_topic, created_at
             FROM training_episodes
             ORDER BY id DESC
             LIMIT ?
