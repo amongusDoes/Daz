@@ -2,7 +2,7 @@ import html
 import json
 from typing import Any
 
-from agent import PROMPT_MODULES, STATIC_CORE_PROMPT, TOOL_SCHEMAS
+from agent import SPECIALIZED_PROMPT_MODULES as PROMPT_MODULES, STATIC_CORE_PROMPT, TOOL_SCHEMAS
 
 
 _SECRET_FACT_KEYS = {
