@@ -831,6 +831,7 @@ class DazAgent:
         cleaned = re.sub(r'<tool_call\b(?:"[^"]*"|\'[^\']*\'|[^>"\'])*/?>', "", cleaned, flags=re.DOTALL | re.IGNORECASE)
         cleaned = re.sub(r"<function=[^>]+>.*?(?:</function>|</tool_call>|$)", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
         cleaned = re.sub(r"</?(?:tool_call|function)\b[^>]*>", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\b(?:photo|doc|voice|audio|video)_AQAD[A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?\b", "that file", cleaned)
         cleaned = re.sub(r"/(?:opt/render/project/src(?:/workspace)?|app/workspace|tmp)/", "", cleaned)
         return cleaned.strip()
 
@@ -839,14 +840,28 @@ class DazAgent:
             "telegram_api",
             "setMyDescription",
             "setMyName",
+            "setMyProfilePhoto",
+            "removeMyProfilePhoto",
             "setChatDescription",
+            "setChatTitle",
             "setChatPhoto",
+            "set_response_rule",
+            "create_automation",
             "save_api",
             "call_api",
             "run_python",
             "run_shell",
         )
-        return any(m in text for m in markers)
+        low = text.lower()
+        nudge_echoes = (
+            "you must call a tool",
+            "didn't send any tool call",
+            "did not send any tool call",
+            "don't see any request to call a tool",
+            "provide the tool name",
+            "you should call ",
+        )
+        return any(m in text for m in markers) or any(ne in low for ne in nudge_echoes)
 
     def _format_telegram_result(self, method: str, result: dict[str, Any]) -> str:
         if result.get("ok") is True:
@@ -988,6 +1003,7 @@ class DazAgent:
                     w in final_text.lower()
                     for w in (
                         "success", "done", "updated", "has been set", "was set",
+                        "already set", "already updated", "already done", "already saved",
                         "new name", "changed", "i set ", "i've set ", "saved",
                         "i've saved", "i saved", "found a", "i've found", "i found",
                         "sent", "i've sent", "i sent", "pinned", "deleted", "removed",
@@ -1014,8 +1030,12 @@ class DazAgent:
                         })
                     else:
                         messages.append({
-                            "role": "user",
-                            "content": 'You must call a tool now. Output ONLY: {"tool_call":{"name":"<tool_name>","arguments":{...}}}',
+                            "role": "system",
+                            "content": (
+                                "INTERNAL INSTRUCTION: Do NOT reply to this note and do NOT tell the user to call a tool. "
+                                "Execute the required tool call right now to fulfill the user's latest request. "
+                                'If using JSON, output ONLY: {"tool_call":{"name":"<tool_name>","arguments":{...}}}'
+                            ),
                         })
                     continue
 
@@ -1024,8 +1044,8 @@ class DazAgent:
                         final_text = "I don't have the required Telegram admin permission for that action—please grant me the needed right and try again."
                     else:
                         final_text = "I ran into an issue completing that action—please check my permissions or inputs and try again."
-                elif no_tool_fake_claim:
-                    final_text = "I didn't run any tool for that yet—please rephrase or confirm what you'd like me to do."
+                elif no_tool_fake_claim or (not turn_trace and self._looks_like_fake_tool_claim(final_text)):
+                    final_text = "I couldn't run that action yet—please reply directly to the photo or message you want me to use and try again."
 
                 final_text = self._sanitize_reply(final_text) or "Done."
                 turn_trace.append({"final_text": final_text[:500]})

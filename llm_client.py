@@ -625,7 +625,7 @@ class UnifiedLLMClient:
                 content_str = str(m.get("content", ""))
                 if m["role"] == "assistant" and ("<tool_call" in content_str or any(pm in content_str.lower() for pm in poison_markers)):
                     continue
-                label = "User" if m["role"] == "user" else "Assistant"
+                label = "System" if m["role"] == "system" else ("User" if m["role"] == "user" else "Assistant")
                 convo_lines.append(f"{label}: {content_str}")
 
         static_prefix = (

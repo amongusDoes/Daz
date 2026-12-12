@@ -202,5 +202,28 @@ class DazRegressionTests(unittest.TestCase):
         self.assertNotEqual(resp.text.strip().lower(), "none")
         self.assertFalse(self.mem.should_require_wake_word(-1006018475534))
 
+    def test_no_nudge_echo_or_internal_filename_leak(self) -> None:
+        from llm_client import LLMResponse
+
+        self.assertEqual(
+            self.agent._sanitize_reply("The image photo_AQADVxJrG8Co6FR-.jpg is a cat."),
+            "The image that file is a cat.",
+        )
+
+        # Simulate LLM returning "It seems I already set your profile picture." then echoing nudge text
+        responses = [
+            LLMResponse(text="It seems I already set your profile picture.", tool_calls=[]),
+            LLMResponse(text="You must call a tool now. However, I don't see any request to call a tool.", tool_calls=[]),
+        ]
+        with patch.object(self.agent.llm, "generate", side_effect=responses):
+            resp = self.agent.run_turn(
+                chat_id=-1006018475534,
+                user_message="Daz set this as ur Pfp now",
+                chat_type="supergroup",
+                chat_ctx={"chat_id": -1006018475534, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertNotIn("you must call a tool", resp.text.lower())
+        self.assertNotIn("already set", resp.text.lower())
+
 if __name__ == "__main__":
     unittest.main()
