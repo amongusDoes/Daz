@@ -97,6 +97,7 @@ class _HealthHandler(BaseHTTPRequestHandler):
                 "sender_name": "DaZ (Trainer)",
                 "sender_username": "TrainerBot",
                 "is_owner": True,
+                "is_trainer_bridge": True,
                 "latest_media_path": latest_media_path,
             }
             resp = agent.run_turn(chat_id, prompt, chat_type, chat_ctx)

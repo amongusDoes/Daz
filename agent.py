@@ -662,6 +662,8 @@ class DazAgent:
             ctx_parts.append(f"Active Media File (ready for multipart upload): {media_name}")
         if chat_ctx.get("pre_analyzed_image"):
             ctx_parts.append(f"Verified Image Analysis (Mirage): {json.dumps(chat_ctx['pre_analyzed_image'], ensure_ascii=False)}")
+        if chat_ctx.get("pre_analyzed_audio"):
+            ctx_parts.append(f"Verified Audio Transcript (Whistle): {json.dumps(chat_ctx['pre_analyzed_audio'], ensure_ascii=False)}")
         if "response_rules" in active_intents or "telegram_admin" in active_intents:
             ctx_parts.append(f"Wake Words: {', '.join(self.memory.get_wake_words())}")
             ctx_parts.append(f"Response Rules: {json.dumps(self.memory.get_access_summary(), ensure_ascii=False)}")
@@ -685,11 +687,12 @@ class DazAgent:
         if learnings:
             ctx_parts.append("Learned Lessons: " + "; ".join(f"[{l['category']}] {l['topic']}: {l['lesson']}" for l in learnings))
 
-        if isinstance(chat_id, int) and user_query.strip():
+        is_isolated = bool(chat_ctx.get("is_trainer_bridge")) or bool(chat_ctx.get("latest_media_path"))
+        if not is_isolated and isinstance(chat_id, int) and user_query.strip():
             past_mems = self.memory.search_chat_memories(chat_id, user_query, limit=2)
             if past_mems:
                 ctx_parts.append("Past Context Summaries: " + " || ".join(past_mems))
-        if chat_type != "private" and isinstance(chat_id, int):
+        if not is_isolated and chat_type != "private" and isinstance(chat_id, int):
             obs = self.memory.get_recent_group_context(chat_id, limit=6)
             if obs:
                 obs_lines = " | ".join(f"{o['sender']}: {o['content']}" for o in obs)
@@ -720,11 +723,22 @@ class DazAgent:
                         ctx["pre_analyzed_image"] = clean_res
                 except Exception:
                     pass
+            elif media_ext in {".ogg", ".oga", ".mp3", ".wav", ".m4a", ".flac", ".aac", ".opus", ".webm"}:
+                try:
+                    aud_res = self.toolbox.understand_audio(media_str)
+                    if isinstance(aud_res, dict):
+                        clean_res = {k: v for k, v in aud_res.items() if k != "path"}
+                        ctx["pre_analyzed_audio"] = clean_res
+                except Exception:
+                    pass
         ctx.setdefault("chat_id", chat_id)
         ctx.setdefault("chat_type", chat_type)
-        self.memory.compact_chat_history(chat_id, keep_last=self.config.max_history_turns, trigger_at=12)
-        history = self.memory.get_history(chat_id, limit=self.config.max_history_turns)
-        self.memory.add_message(chat_id, "user", user_message)
+        if ctx.get("is_trainer_bridge"):
+            history = []
+        else:
+            self.memory.compact_chat_history(chat_id, keep_last=self.config.max_history_turns, trigger_at=12)
+            history = self.memory.get_history(chat_id, limit=self.config.max_history_turns)
+            self.memory.add_message(chat_id, "user", user_message)
 
         messages: list[dict[str, Any]] = [
             {"role": "assistant" if m["role"] == "model" else m["role"], "content": m["content"]}
@@ -956,7 +970,8 @@ class DazAgent:
                 final_text = self._sanitize_reply(final_text) or "Done."
                 turn_trace.append({"final_text": final_text[:500]})
                 self.last_trace = turn_trace
-                self.memory.add_message(chat_id, "assistant", final_text)
+                if not chat_ctx.get("is_trainer_bridge"):
+                    self.memory.add_message(chat_id, "assistant", final_text)
                 return AgentResponse(
                     text=final_text,
                     attachments=list(self.toolbox.pending_files),
@@ -1053,7 +1068,8 @@ class DazAgent:
                         verified_text = self._format_telegram_result(tg_method, result)
                         turn_trace.append({"final_text": verified_text[:500]})
                         self.last_trace = turn_trace
-                        self.memory.add_message(chat_id, "assistant", verified_text)
+                        if not chat_ctx.get("is_trainer_bridge"):
+                            self.memory.add_message(chat_id, "assistant", verified_text)
                         return AgentResponse(
                             text=verified_text,
                             attachments=list(self.toolbox.pending_files),
@@ -1093,7 +1109,8 @@ class DazAgent:
             if synth_text:
                 turn_trace.append({"final_text": synth_text[:500], "synthesized": True})
                 self.last_trace = turn_trace
-                self.memory.add_message(chat_id, "assistant", synth_text)
+                if not chat_ctx.get("is_trainer_bridge"):
+                    self.memory.add_message(chat_id, "assistant", synth_text)
                 return AgentResponse(
                     text=synth_text,
                     attachments=list(self.toolbox.pending_files),
@@ -1104,7 +1121,8 @@ class DazAgent:
 
         fallback = "I couldn't finish all steps for that—could you rephrase or narrow down what you need?"
         self.last_trace = turn_trace
-        self.memory.add_message(chat_id, "assistant", fallback)
+        if not chat_ctx.get("is_trainer_bridge"):
+            self.memory.add_message(chat_id, "assistant", fallback)
         return AgentResponse(
             text=fallback,
             attachments=list(self.toolbox.pending_files),
