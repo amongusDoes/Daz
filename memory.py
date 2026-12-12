@@ -340,6 +340,25 @@ class MemoryStore:
                 )
                 """
             )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS activity_logs (
+                    id SERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL DEFAULT 0,
+                    action_type TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    source TEXT NOT NULL DEFAULT 'agent',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            self._exec(
+                """
+                CREATE INDEX IF NOT EXISTS idx_activity_logs_chat
+                ON activity_logs (chat_id, id)
+                """
+            )
             if self.has_pgvector:
                 try:
                     self._exec(f"ALTER TABLE learnings ADD COLUMN IF NOT EXISTS embedding vector(256)")
@@ -540,6 +559,25 @@ class MemoryStore:
                         lesson_topic TEXT NOT NULL DEFAULT '',
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS activity_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        chat_id INTEGER NOT NULL DEFAULT 0,
+                        action_type TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        details_json TEXT NOT NULL DEFAULT '{}',
+                        source TEXT NOT NULL DEFAULT 'agent',
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_activity_logs_chat
+                    ON activity_logs (chat_id, id)
                     """
                 )
         finally:
@@ -1600,3 +1638,63 @@ class MemoryStore:
             (limit,),
             fetch="all",
         )
+
+    # --- Activity & Root-Cause Audit Logs ---
+
+    def log_activity(
+        self,
+        chat_id: int,
+        action_type: str,
+        summary: str,
+        details: dict[str, Any] | None = None,
+        source: str = "agent",
+    ) -> None:
+        try:
+            self._exec(
+                """
+                INSERT INTO activity_logs (chat_id, action_type, summary, details_json, source)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    int(chat_id or 0),
+                    action_type.strip()[:80],
+                    summary.strip()[:500],
+                    json.dumps(details or {}, ensure_ascii=False, default=str)[:3000],
+                    source.strip()[:40],
+                ),
+            )
+        except Exception:
+            pass
+
+    def get_activity_logs(
+        self,
+        chat_id: int | None = None,
+        query: str = "",
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+        if chat_id is not None and int(chat_id) != 0:
+            clauses.append("(chat_id = ? OR chat_id = 0)")
+            params.append(int(chat_id))
+        if query.strip():
+            like = f"%{query.strip()}%"
+            clauses.append("(action_type LIKE ? OR summary LIKE ? OR details_json LIKE ?)")
+            params.extend([like, like, like])
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(max(1, min(int(limit), 50)))
+        rows = self._exec(
+            f"""
+            SELECT id, chat_id, action_type, summary, details_json, source, created_at
+            FROM activity_logs
+            {where}
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            tuple(params),
+            fetch="all",
+        )
+        for r in rows:
+            if r.get("created_at") is not None:
+                r["created_at"] = str(r["created_at"])
+        return rows

@@ -335,6 +335,8 @@ class AgentToolbox:
         clean_method = method.strip().lstrip("/")
         if not clean_method:
             return {"ok": False, "description": "Telegram API method name is required."}
+        if clean_method.lower() == "deletemyprofilephoto":
+            clean_method = "removeMyProfilePhoto"
         url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/{clean_method}"
         raw_params = dict(params or {})
         ml = clean_method.lower()
@@ -410,9 +412,23 @@ class AgentToolbox:
 
             err = dict(resp) if isinstance(resp, dict) else {"ok": False, "description": str(resp)}
             err.setdefault("ok", False)
+            desc_low = str(err.get("description") or "").lower()
+            if err.get("error_code") == 403 or any(
+                k in desc_low for k in ("not enough rights", "administrator", "admin", "permission", "forbidden", "chat_admin_required")
+            ):
+                err["permission_issue"] = True
+                err["hint"] = "Missing Telegram permission or admin right. Tell the user clearly which permission is needed."
             extra = self._suggest_tg_api_help(clean_method, err.get("error_code"))
             if extra:
                 err.update(extra)
+            cid_log = int(raw_params.get("chat_id") or 0) if str(raw_params.get("chat_id") or "").lstrip("-").isdigit() else 0
+            self.memory.log_activity(
+                chat_id=cid_log,
+                action_type="telegram_api_error",
+                summary=f"Telegram {clean_method} failed: {err.get('description', 'error')}",
+                details={"method": clean_method, "error_code": err.get("error_code"), "permission_issue": bool(err.get("permission_issue"))},
+                source="telegram_api",
+            )
             return err
 
         out: dict[str, Any] = {"ok": True, "method": clean_method}
@@ -451,6 +467,15 @@ class AgentToolbox:
                     out["filename"] = target.name
                 except Exception as exc:
                     out["download_error"] = str(exc)
+        if not clean_method.lower().startswith(("get", "send")):
+            cid_log = int(raw_params.get("chat_id") or 0) if str(raw_params.get("chat_id") or "").lstrip("-").isdigit() else 0
+            self.memory.log_activity(
+                chat_id=cid_log,
+                action_type="telegram_api_success",
+                summary=f"Executed Telegram {clean_method}",
+                details={"method": clean_method, "chat_id": cid_log},
+                source="telegram_api",
+            )
         out["telegram_response"] = resp
         return out
 
@@ -1319,7 +1344,14 @@ class AgentToolbox:
     def forget_learning(self, topic: str) -> dict[str, Any]:
         """Delete a saved instruction or lesson by its topic slug."""
         ok = self.memory.forget_learning(topic.strip())
+        if ok:
+            self.memory.log_activity(0, "forget_learning", f"Removed rule/lesson '{topic.strip()}'", {"topic": topic.strip()}, source="tool")
         return {"status": "deleted" if ok else "not_found", "topic": topic.strip()}
+
+    def get_activity_log(self, query: str = "", chat_id: int = 0, limit: int = 15) -> dict[str, Any]:
+        """Retrieve recent activity, scheduled reminder triggers, automation events, and error root causes."""
+        logs = self.memory.get_activity_logs(chat_id=int(chat_id) if chat_id else None, query=query, limit=limit)
+        return {"activities": logs, "count": len(logs)}
 
     def add_ai_provider(
         self,
@@ -1559,7 +1591,7 @@ class AgentToolbox:
             one_shot=one_shot,
             notify_owner=notify_owner,
         )
-        return {
+        _auto_res = {
             "status": "automation_created",
             "rule_id": rule_id,
             "trigger_type": t_type,
@@ -1570,6 +1602,14 @@ class AgentToolbox:
             "keyword_filter": keyword_filter,
             "one_shot": one_shot,
         }
+        self.memory.log_activity(
+            chat_id=int(chat_id),
+            action_type="automation_created",
+            summary=f"Created automation #{rule_id}: {t_type} -> {a_type}",
+            details=_auto_res,
+            source="tool",
+        )
+        return _auto_res
 
     def list_automations(self) -> dict[str, Any]:
         return {"automations": self.memory.list_automation_rules(active_only=True)}
@@ -1615,7 +1655,7 @@ class AgentToolbox:
             repeat_interval_sec=max(0, int(repeat_seconds)),
         )
         run_utc = datetime.fromtimestamp(run_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        return {
+        _sched_res = {
             "status": "scheduled",
             "task_id": task_id,
             "target_chat_id": int(target_chat_id),
@@ -1623,6 +1663,14 @@ class AgentToolbox:
             "in_seconds": max(0, round(run_ts - now)),
             "repeat_seconds": max(0, int(repeat_seconds)),
         }
+        self.memory.log_activity(
+            chat_id=int(target_chat_id),
+            action_type="scheduled_reminder_created",
+            summary=f"Scheduled reminder #{task_id}: {message[:150]}",
+            details={**_sched_res, "message": message},
+            source="tool",
+        )
+        return _sched_res
 
     def list_reminders(self) -> dict[str, Any]:
         return {"reminders": self.memory.list_scheduled_tasks(active_only=True)}

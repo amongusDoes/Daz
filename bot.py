@@ -856,6 +856,13 @@ async def handle_chat_join_request(update: Update, context: ContextTypes.DEFAULT
             try:
                 await context.bot.approve_chat_join_request(chat_id=req.chat.id, user_id=u.id)
                 memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+                memory.log_activity(
+                    chat_id=req.chat.id,
+                    action_type="join_request_approved",
+                    summary=f"Auto-approved join request from {u.full_name or u.first_name} (id={u.id})",
+                    details={"rule_id": rule["id"], "user_id": u.id, "username": u.username or ""},
+                    source="automation",
+                )
                 if rule.get("notify_owner", 1):
                     who = f"{u.full_name or u.first_name} (@{u.username})" if u.username else f"{u.full_name or u.first_name} (id={u.id})"
                     await _notify_owners(
@@ -893,6 +900,13 @@ async def handle_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 rights = params.get("rights") or {"can_manage_chat": True}
                 await context.bot.promote_chat_member(chat_id=cm.chat.id, user_id=u.id, **rights)
                 memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+                memory.log_activity(
+                    chat_id=cm.chat.id,
+                    action_type="member_promoted",
+                    summary=f"Auto-promoted {u.full_name or u.first_name} (id={u.id}) to admin",
+                    details={"rule_id": rule["id"], "user_id": u.id, "username": u.username or ""},
+                    source="automation",
+                )
                 if rule.get("notify_owner", 1):
                     who = f"{u.full_name or u.first_name} (@{u.username})" if u.username else f"{u.full_name or u.first_name} (id={u.id})"
                     await _notify_owners(
@@ -918,12 +932,28 @@ async def _reminder_worker(application: Application) -> None:
             due = memory.get_due_tasks(now_ts)
             for task in due:
                 try:
+                    tcid = int(task["target_chat_id"])
                     await application.bot.send_message(
-                        chat_id=int(task["target_chat_id"]),
+                        chat_id=tcid,
                         text=f"⏰ {task['message']}",
+                    )
+                    memory.add_message(tcid, "assistant", f"[Scheduled reminder #{task['id']}]: ⏰ {task['message']}")
+                    memory.log_activity(
+                        chat_id=tcid,
+                        action_type="scheduled_reminder_fired",
+                        summary=f"Sent scheduled reminder #{task['id']}: {str(task['message'])[:150]}",
+                        details={"task_id": task["id"], "message": task["message"], "repeat_interval_sec": int(task.get("repeat_interval_sec") or 0)},
+                        source="reminder_worker",
                     )
                 except Exception as send_exc:
                     logger.warning("Reminder %s send failed: %s", task["id"], send_exc)
+                    memory.log_activity(
+                        chat_id=int(task["target_chat_id"]),
+                        action_type="scheduled_reminder_error",
+                        summary=f"Scheduled reminder #{task['id']} failed: {send_exc}",
+                        details={"task_id": task["id"], "error": str(send_exc)},
+                        source="reminder_worker",
+                    )
                 repeat = int(task.get("repeat_interval_sec") or 0)
                 next_run = (now_ts + repeat) if repeat > 0 else None
                 memory.mark_task_done(int(task["id"]), next_run_at=next_run)

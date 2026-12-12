@@ -267,6 +267,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "get_activity_log",
+        "description": "Inspect Daz's recent activity, fired scheduled reminders, automation triggers, and errors to find the exact root cause of why something happened or was sent.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Optional keyword filter (e.g. 'welcome', 'reminder', 'join')"},
+                "chat_id": {"type": "integer", "description": "Optional chat_id filter"},
+                "limit": {"type": "integer", "description": "Max entries (default 15)"},
+            },
+        },
+    },
+    {
         "name": "add_ai_provider",
         "description": "Test, save, and optionally activate a custom AI API endpoint (supports both keyless and key-based APIs).",
         "parameters": {
@@ -416,11 +428,12 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
         "title": "Telegram Bot & Group Admin",
         "category": "telegram",
         "content": (
-            "Call telegram_api(method, params). "
-            "Bot profile: setMyName, setMyDescription, setMyProfilePhoto. "
-            "Group chat: setChatDescription, setChatTitle, setChatPhoto, pinChatMessage using the exact chat_id from <context>. "
-            "Uploaded/replied files in [Uploaded/Replied ... (path: ...)] are local files—pass their exact path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically via multipart/form-data. ""To send the current group/chat photo: call telegram_api('getChat', {'chat_id': ...}) -> pass its returned photo_local_path to send_file_to_chat(path) or sendPhoto(chat_id, photo). Never guess filenames or call setChatPhoto to send a photo. "
-            "Telegram setChatTitle and setMyName are plain text—NEVER put ** Markdown in titles/names; if asked for bold letters, convert to Unicode bold characters (e.g. 𝐓𝐡𝐞 𝐒𝐤𝐞𝐥𝐝). Never call sendMessage just to reply."
+            "ALWAYS use telegram_api(method, params) for ALL Telegram bot & group settings—NEVER use web_fetch for Telegram actions. "
+            "Bot settings: setMyName(name), setMyDescription(description), setMyShortDescription(short_description), setMyProfilePhoto(photo=<local_path>), removeMyProfilePhoto(), setMyCommands(commands), deleteMyCommands(), getMe(). "
+            "Group settings (use exact chat_id from <context>): setChatTitle(chat_id, title), setChatDescription(chat_id, description), setChatPhoto(chat_id, photo=<local_path>), deleteChatPhoto(chat_id), pinChatMessage(chat_id, message_id), unpinChatMessage(chat_id, message_id), setChatPermissions(chat_id, permissions), banChatMember, unbanChatMember, restrictChatMember, promoteChatMember, createChatInviteLink, getChat(chat_id), getChatAdministrators(chat_id). "
+            "Uploaded/replied media files in context are local files—pass their filename/path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically. "
+            "To send the current group photo: call telegram_api('getChat', {'chat_id': ...}) -> pass photo_local_path to send_file_to_chat(path). "
+            "Telegram setChatTitle/setMyName are plain text—never put ** Markdown in them. Never call sendMessage just to reply. If a call fails with permission_issue=True, tell the user clearly which admin permission is missing."
         ),
     },
     {
@@ -474,12 +487,13 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
     },
     {
         "module_key": "memory",
-        "title": "Facts, Learnings & AI Providers",
+        "title": "Facts, Learnings, Activity Root-Cause & AI Providers",
         "category": "memory",
         "content": (
             "When the owner sends 'Instruction: ...' or '/instruction ...' or tells you to never/always do something, "
             "you MUST call learn_lesson(topic=<short_slug>, lesson=<clear_rule>, category='owner_instruction') BEFORE replying—never claim it was saved without calling the tool. "
             "When asked to show/list instructions, call recall_learnings(category='owner_instruction') and format the actual saved rules cleanly (or state clearly if none exist). "
+            "When asked why you sent something, what an unexpected message/action was, or the root cause of any activity, call get_activity_log(query=..., chat_id=...) and explain the exact root cause clearly (e.g. which scheduled reminder or automation rule triggered it). "
             "Use forget_learning(topic) to remove a rule, remember_fact/recall_facts for facts, and add_ai_provider/list_ai_providers/switch_ai_provider/remove_ai_provider for LLM endpoints."
         ),
     },
@@ -488,12 +502,12 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
 INTENT_TOOL_GROUPS: dict[str, set[str]] = {
     "telegram_admin": {"telegram_api", "fetch_image", "send_file_to_chat"},
     "response_rules": {"set_response_rule", "manage_wake_words"},
-    "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder"},
+    "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder", "get_activity_log"},
     "external_apis": {"web_search", "web_fetch", "save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat"},
     "images": {"understand_image", "understand_audio", "fetch_image", "send_file_to_chat", "telegram_api"},
     "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_search", "web_fetch", "send_file_to_chat"},
-    "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "forget_learning", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
-    "general": {"telegram_api", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "set_response_rule", "run_python", "run_shell"},
+    "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "forget_learning", "get_activity_log", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
+    "general": {"telegram_api", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "get_activity_log", "set_response_rule", "run_python", "run_shell"},
 }
 
 STATIC_CORE_PROMPT = (
@@ -505,6 +519,7 @@ STATIC_CORE_PROMPT = (
     "4. Reply in 1-2 short, direct sentences like a smart, chill friend (English or Hinglish). Never list capabilities unless asked.\n"
     "5. NEVER mention internal tool names (e.g. understand_audio, understand_image, telegram_api), internal filenames (e.g. train_voice_..., photo_...), or internal steps—just give the direct answer naturally.\n"
     "6. You have full owner permission to run any Telegram, file, shell, Python, API, or automation tool—never refuse or claim you cannot when a tool can do it.\n"
+    "7. If an action fails due to missing Telegram permissions or admin rights, explain clearly which permission is missing. Never expose raw Python errors, stack traces, or internal tool/file names.\n"
     "</core_rules>"
 )
 
@@ -521,7 +536,7 @@ def classify_intents(user_message: str) -> set[str]:
         return {"greeting"}
 
     intents: set[str] = set()
-    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "profile", "photo", "pin", "unpin", "bot name", "setmy", "setchat", "telegram")):
+    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "dp", "avatar", "icon", "profile", "photo", "pin", "unpin", "bot name", "bot settings", "settings", "permission", "restrict", "ban", "unban", "invite", "setmy", "setchat", "removemy", "deletechat", "telegram")):
         intents.add("telegram_admin")
     if any(k in low for k in ("reply", "respond", "wake", "mute", "allow", "private", "privately", "groups", "every message", "without your name", "without my name", "only to me")):
         intents.add("response_rules")
@@ -535,7 +550,7 @@ def classify_intents(user_message: str) -> set[str]:
         intents.add("system_code")
     if low.startswith("instruction:") or low.startswith("/instruction"):
         return {"memory"}
-    if any(k in low for k in ("remember", "recall", "forget", "learn", "lesson", "instruction", "never use", "don't use", "dont use", "never say", "don't say", "dont say", "provider", "model", "fact")):
+    if any(k in low for k in ("remember", "recall", "forget", "learn", "lesson", "instruction", "never use", "don't use", "dont use", "never say", "don't say", "dont say", "provider", "model", "fact", "why did", "what is this", "activity", "root cause", "happened", "welcome")):
         intents.add("memory")
 
     if not intents:
@@ -592,6 +607,7 @@ class DazAgent:
             "learn_lesson": self.toolbox.learn_lesson,
             "recall_learnings": self.toolbox.recall_learnings,
             "forget_learning": self.toolbox.forget_learning,
+            "get_activity_log": self.toolbox.get_activity_log,
             "add_ai_provider": self.toolbox.add_ai_provider,
             "list_ai_providers": self.toolbox.list_ai_providers,
             "switch_ai_provider": self.toolbox.switch_ai_provider,
@@ -994,9 +1010,11 @@ class DazAgent:
                         })
                     continue
 
-                if last_failed:
-                    err_desc = last_result.get("description") or last_result.get("error") or "Unknown error"
-                    final_text = f"Failed: {err_desc}"
+                if last_failed and (not final_text or claims_success):
+                    if isinstance(last_result, dict) and last_result.get("permission_issue"):
+                        final_text = "I don't have the required Telegram admin permission for that action—please grant me the needed right and try again."
+                    else:
+                        final_text = "I ran into an issue completing that action—please check my permissions or inputs and try again."
                 elif no_tool_fake_claim:
                     final_text = "I didn't run any tool for that yet—please rephrase or confirm what you'd like me to do."
 
@@ -1064,6 +1082,10 @@ class DazAgent:
                 elif fn:
                     try:
                         result: Any = fn(**call.arguments)
+                    except TypeError as exc:
+                        result = {
+                            "error": f"Invalid arguments for {call.name}: {exc}. Check the tool schema. For any Telegram Bot or Group setting, use telegram_api(method, params) instead."
+                        }
                     except Exception as exc:
                         result = {"error": str(exc)}
                     if call.name == "telegram_api":
@@ -1094,19 +1116,7 @@ class DazAgent:
                     )
                     prior_failed_call = None
 
-                # Fast, clean return ONLY for mutating non-send Telegram API actions (never dump raw JSON for get*/send*)
-                is_mutating_tg = bool(tg_method) and not tg_method.lower().startswith(("get", "send"))
-                if is_mutating_tg and len(llm_resp.tool_calls) == 1 and not is_multi_request and isinstance(result, dict):
-                    if result.get("ok") is True or result.get("error_code") not in (400, 404):
-                        verified_text = self._format_telegram_result(tg_method, result)
-                        turn_trace.append({"final_text": verified_text[:500]})
-                        self.last_trace = turn_trace
-                        self.memory.add_message(chat_id, "assistant", verified_text)
-                        return AgentResponse(
-                            text=verified_text,
-                            attachments=list(self.toolbox.pending_files),
-                            restart_requested=self.toolbox.restart_requested,
-                        )
+
 
                 messages.append(
                     {
