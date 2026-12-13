@@ -103,14 +103,14 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
 ]
 
 INTENT_TOOL_GROUPS: dict[str, set[str]] = {
-    "telegram_admin": {"discover_telegram_api", "telegram_api", "fetch_image", "send_file_to_chat"},
+    "telegram_admin": {"discover_telegram_api", "telegram_api", "save_telegram_method", "export_telegram_methods", "fetch_image", "send_file_to_chat"},
     "response_rules": {"set_response_rule", "manage_wake_words"},
     "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder", "get_activity_log"},
     "external_apis": {"web_search", "web_fetch", "save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat"},
     "images": {"understand_image", "understand_audio", "fetch_image", "send_file_to_chat", "discover_telegram_api", "telegram_api"},
     "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_search", "web_fetch", "send_file_to_chat"},
     "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "forget_learning", "get_activity_log", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
-    "general": {"discover_telegram_api", "telegram_api", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "get_activity_log", "set_response_rule", "run_python", "run_shell"},
+    "general": {"discover_telegram_api", "telegram_api", "save_telegram_method", "export_telegram_methods", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "get_activity_log", "set_response_rule", "run_python", "run_shell"},
 }
 
 STATIC_CORE_PROMPT = (
@@ -139,7 +139,7 @@ def classify_intents(user_message: str) -> set[str]:
         return {"greeting"}
 
     intents: set[str] = set()
-    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "dp", "avatar", "icon", "profile", "photo", "pin", "unpin", "forum", "topic", "reaction", "react", "poll", "commands", "bot name", "bot settings", "settings", "permission", "restrict", "ban", "unban", "invite", "setmy", "setchat", "removemy", "deletechat", "telegram")):
+    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "dp", "avatar", "icon", "profile", "photo", "pin", "unpin", "forum", "topic", "reaction", "react", "poll", "commands", "bot name", "bot settings", "settings", "permission", "restrict", "ban", "unban", "invite", "setmy", "setchat", "removemy", "deletechat", "telegram", "method", "methods", "catalog")):
         intents.add("telegram_admin")
     if any(k in low for k in ("reply", "respond", "wake", "mute", "allow", "private", "privately", "groups", "every message", "every messages", "all messages", "always reply", "always respond", "without your name", "without my name", "only to me", "owner only", "everyone", "stop replying", "dont reply", "don't reply")):
         intents.add("response_rules")
@@ -182,7 +182,10 @@ FAST_REPLY_TG_METHODS = {
     "approvechatjoinrequest", "declinechatjoinrequest",
     "banchatmember", "unbanchatmember", "restrictchatmember", "promotechatmember",
     "leavechat", "setchatpermissions", "setchatstickerset", "deletechatstickerset",
-    "deletemessage",
+    "deletemessage", "deletemessages", "hidegeneralforumtopic", "unhidegeneralforumtopic",
+    "unpinallgeneralforumtopicmessages", "setchatadministratorcustomtitle",
+    "banchatsenderchat", "unbanchatsenderchat", "setuseremojistatus",
+    "verifyuser", "verifychat", "removeuserverification", "removechatverification",
 }
 
 
@@ -206,6 +209,8 @@ class DazAgent:
             "inspect_environment": self.toolbox.inspect_environment,
             "discover_telegram_api": self.toolbox.discover_telegram_api,
             "telegram_api": self.toolbox.telegram_api,
+            "save_telegram_method": self.toolbox.save_telegram_method,
+            "export_telegram_methods": self.toolbox.export_telegram_methods,
             "fetch_image": self.toolbox.fetch_image,
             "understand_image": self.toolbox.understand_image,
             "understand_audio": self.toolbox.understand_audio,
@@ -540,6 +545,18 @@ class DazAgent:
                 "setchatstickerset": "Done. Updated the group sticker set.",
                 "deletechatstickerset": "Done. Removed the group sticker set.",
                 "deletemessage": "Done. Deleted the message.",
+                "deletemessages": "Done. Deleted the messages.",
+                "hidegeneralforumtopic": "Done. Hid the General topic.",
+                "unhidegeneralforumtopic": "Done. Unhid the General topic.",
+                "unpinallgeneralforumtopicmessages": "Done. Unpinned all General topic messages.",
+                "setchatadministratorcustomtitle": "Done. Updated the admin custom title.",
+                "banchatsenderchat": "Done. Banned the sender chat.",
+                "unbanchatsenderchat": "Done. Unbanned the sender chat.",
+                "setuseremojistatus": "Done. Updated the user emoji status.",
+                "verifyuser": "Done. Verified the user.",
+                "verifychat": "Done. Verified the chat.",
+                "removeuserverification": "Done. Removed user verification.",
+                "removechatverification": "Done. Removed chat verification.",
             }
             return friendly.get(ml, f"Done ({method}).")
         desc = result.get("description") or "Telegram API error"
@@ -769,7 +786,7 @@ class DazAgent:
                     "run_shell", "run_python", "write_file", "add_ai_provider",
                     "switch_ai_provider", "remove_ai_provider", "save_api", "delete_api",
                     "manage_wake_words", "set_response_rule", "create_automation",
-                    "delete_automation", "schedule_reminder", "cancel_reminder", "telegram_api",
+                    "delete_automation", "schedule_reminder", "cancel_reminder", "telegram_api", "save_telegram_method",
                 }
                 fn = self._tool_map.get(call.name)
                 tg_method: str | None = None
