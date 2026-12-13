@@ -225,5 +225,141 @@ class DazRegressionTests(unittest.TestCase):
         self.assertNotIn("you must call a tool", resp.text.lower())
         self.assertNotIn("already set", resp.text.lower())
 
+
+    def test_two_layer_discovery_and_registry_persistence(self) -> None:
+        from unittest.mock import MagicMock
+        from telegram_layer2 import DynamicMethodRegistry
+
+        sample_html = (
+            "<html><body>"
+            "<h4>createForumTopic</h4>"
+            "<p>Use this method to create a topic in a forum supergroup chat.</p>"
+            "<table>"
+            "<tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>"
+            "<tr><td>chat_id</td><td>Integer</td><td>Yes</td><td>Unique identifier</td></tr>"
+            "<tr><td>name</td><td>String</td><td>Yes</td><td>Topic name</td></tr>"
+            "<tr><td>icon_color</td><td>Integer</td><td>Optional</td><td>Color</td></tr>"
+            "</table>"
+            "</body></html>"
+        )
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.ok = True
+        fake_resp.headers = {"content-type": "text/html"}
+        fake_resp.text = sample_html
+        fake_resp.raise_for_status = MagicMock()
+
+        fake_sess = MagicMock()
+        fake_sess.get.return_value = fake_resp
+
+        with patch.object(self.tb.tg_layer2.registry, "_http_getter", return_value=fake_sess):
+            disc = self.tb.discover_telegram_api("createForumTopic")
+        self.assertTrue(disc["ok"])
+        self.assertIn("docs-bot-ycm4.onrender.com", disc["docs_url"])
+        self.assertTrue(any(m["name"] == "createForumTopic" for m in disc["methods"]))
+
+        # Verify persisted in MemoryStore and loaded by a fresh registry instance
+        fresh_reg = DynamicMethodRegistry(self.mem, lambda: fake_sess)
+        spec = fresh_reg.get("createForumTopic")
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec["required"], ["chat_id", "name"])
+        self.assertIn("icon_color", spec["optional"])
+
+    def test_layer2_validation_permissions_dedup_ratelimit_and_token_security(self) -> None:
+        # 1. Parameter validation blocks missing required params before network
+        with patch.object(self.tb, "_tg_post_with_retry") as mock_post:
+            res_missing = self.tb.telegram_api("setChatTitle", {"chat_id": -1001})
+            self.assertFalse(res_missing["ok"])
+            self.assertTrue(res_missing.get("validation_error"))
+            self.assertIn("title", res_missing.get("missing_params", []))
+            mock_post.assert_not_called()
+
+        # 2. Permission validation blocks non-owner admin call
+        with patch.object(self.tb, "_tg_post_with_retry") as mock_post:
+            res_perm = self.tb.tg_layer2.execute("setChatTitle", {"chat_id": -1001, "title": "Hack"}, is_owner=False)
+            self.assertFalse(res_perm["ok"])
+            self.assertTrue(res_perm.get("permission_issue"))
+            mock_post.assert_not_called()
+
+        # 3. Duplicate prevention caches mutating calls
+        with patch.object(self.tb, "_tg_post_with_retry", return_value={"ok": True, "result": True}) as mock_post:
+            r1 = self.tb.telegram_api("setChatTitle", {"chat_id": -1001, "title": "Skeld"}, request_id="req-1")
+            r2 = self.tb.telegram_api("setChatTitle", {"chat_id": -1001, "title": "Skeld"}, request_id="req-1")
+            self.assertTrue(r1["ok"])
+            self.assertTrue(r2["ok"])
+            self.assertTrue(r2.get("deduplicated"))
+            self.assertEqual(mock_post.call_count, 1)
+
+        # 4. Rate-limit 429 retry_after handling
+        side_fx = [
+            {"ok": False, "error_code": 429, "description": "Too Many Requests: retry after 0", "parameters": {"retry_after": 0.01}},
+            {"ok": True, "result": True},
+        ]
+        with patch.object(self.tb, "_tg_post_with_retry", side_effect=side_fx) as mock_post:
+            r_rl = self.tb.telegram_api("setChatDescription", {"chat_id": -1001, "description": "Hi"}, force=True)
+            self.assertTrue(r_rl["ok"])
+            self.assertEqual(mock_post.call_count, 2)
+
+        # 5. Token redaction on error
+        with patch.object(self.tb, "_tg_post_with_retry", side_effect=RuntimeError("Failed at https://api.telegram.org/bot123456:TESTTOKEN/getMe")):
+            r_tok = self.tb.telegram_api("getMe", {})
+            self.assertFalse(r_tok["ok"])
+            self.assertNotIn("123456:TESTTOKEN", r_tok["description"])
+            self.assertIn("[REDACTED_TOKEN]", r_tok["description"])
+
+    def test_two_layer_end_to_end_agent_flow(self) -> None:
+        from unittest.mock import MagicMock
+        from llm_client import LLMResponse, ToolCallRequest
+
+        sample_html = (
+            "<html><body><h4>createForumTopic</h4>"
+            "<table><tr><th>Parameter</th><th>Required</th></tr>"
+            "<tr><td>chat_id</td><td>Yes</td></tr><tr><td>name</td><td>Yes</td></tr>"
+            "</table></body></html>"
+        )
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.ok = True
+        fake_resp.headers = {"content-type": "text/html"}
+        fake_resp.text = sample_html
+        fake_resp.raise_for_status = MagicMock()
+        fake_sess = MagicMock()
+        fake_sess.get.return_value = fake_resp
+
+        llm_steps = [
+            LLMResponse(
+                text="",
+                tool_calls=[ToolCallRequest(id="t1", name="discover_telegram_api", arguments={"query": "createForumTopic"})],
+            ),
+            LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCallRequest(
+                        id="t2",
+                        name="telegram_api",
+                        arguments={"method": "createForumTopic", "params": {"chat_id": -1006018475534, "name": "General"}},
+                    )
+                ],
+            ),
+            LLMResponse(text="Created the General forum topic.", tool_calls=[]),
+        ]
+
+        with (
+            patch.object(self.agent.toolbox.tg_layer2.registry, "_http_getter", return_value=fake_sess),
+            patch.object(self.agent.toolbox, "_tg_post_with_retry", return_value={"ok": True, "result": {"message_thread_id": 42, "name": "General"}}),
+            patch.object(self.agent.llm, "generate", side_effect=llm_steps),
+        ):
+            resp = self.agent.run_turn(
+                chat_id=-1006018475534,
+                user_message="Create a forum topic named General in this group",
+                chat_type="supergroup",
+                chat_ctx={"chat_id": -1006018475534, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertEqual(resp.text, "Created the General forum topic.")
+        self.assertEqual(len(self.agent.last_trace), 3)
+        self.assertEqual(self.agent.last_trace[0]["tool"], "discover_telegram_api")
+        self.assertEqual(self.agent.last_trace[1]["tool"], "telegram_api")
+        self.assertTrue(self.agent.last_trace[1]["result"]["ok"])
+
 if __name__ == "__main__":
     unittest.main()

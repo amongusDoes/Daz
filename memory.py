@@ -359,6 +359,21 @@ class MemoryStore:
                 ON activity_logs (chat_id, id)
                 """
             )
+            self._exec(
+                """
+                CREATE TABLE IF NOT EXISTS tg_method_registry (
+                    name TEXT PRIMARY KEY,
+                    required_json TEXT NOT NULL DEFAULT '[]',
+                    optional_json TEXT NOT NULL DEFAULT '[]',
+                    requires_owner INTEGER NOT NULL DEFAULT 0,
+                    mutating INTEGER NOT NULL DEFAULT 1,
+                    idempotent INTEGER NOT NULL DEFAULT 1,
+                    description TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'docs_bot',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
             if self.has_pgvector:
                 try:
                     self._exec(f"ALTER TABLE learnings ADD COLUMN IF NOT EXISTS embedding vector(256)")
@@ -578,6 +593,21 @@ class MemoryStore:
                     """
                     CREATE INDEX IF NOT EXISTS idx_activity_logs_chat
                     ON activity_logs (chat_id, id)
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS tg_method_registry (
+                        name TEXT PRIMARY KEY,
+                        required_json TEXT NOT NULL DEFAULT '[]',
+                        optional_json TEXT NOT NULL DEFAULT '[]',
+                        requires_owner INTEGER NOT NULL DEFAULT 0,
+                        mutating INTEGER NOT NULL DEFAULT 1,
+                        idempotent INTEGER NOT NULL DEFAULT 1,
+                        description TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT 'docs_bot',
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
                     """
                 )
         finally:
@@ -1698,3 +1728,69 @@ class MemoryStore:
             if r.get("created_at") is not None:
                 r["created_at"] = str(r["created_at"])
         return rows
+
+    # --- Dynamic Telegram Method Registry ---
+
+    def save_tg_method(self, spec: dict[str, Any]) -> None:
+        name = str(spec.get("name", "")).strip()
+        if not name:
+            return
+        self._exec(
+            """
+            INSERT INTO tg_method_registry
+                (name, required_json, optional_json, requires_owner, mutating, idempotent, description, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(name) DO UPDATE SET
+                required_json = excluded.required_json,
+                optional_json = excluded.optional_json,
+                requires_owner = excluded.requires_owner,
+                mutating = excluded.mutating,
+                idempotent = excluded.idempotent,
+                description = excluded.description,
+                source = excluded.source,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                name,
+                json.dumps(list(spec.get("required") or []), ensure_ascii=False),
+                json.dumps(list(spec.get("optional") or []), ensure_ascii=False),
+                1 if spec.get("requires_owner") else 0,
+                1 if spec.get("mutating", True) else 0,
+                1 if spec.get("idempotent", True) else 0,
+                str(spec.get("description") or "")[:400],
+                str(spec.get("source") or "docs_bot")[:40],
+            ),
+        )
+
+    def list_tg_methods(self) -> list[dict[str, Any]]:
+        rows = self._exec(
+            """
+            SELECT name, required_json, optional_json, requires_owner, mutating, idempotent, description, source
+            FROM tg_method_registry
+            ORDER BY name ASC
+            """,
+            fetch="all",
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                req = json.loads(r.get("required_json") or "[]")
+            except Exception:
+                req = []
+            try:
+                opt = json.loads(r.get("optional_json") or "[]")
+            except Exception:
+                opt = []
+            out.append(
+                {
+                    "name": r["name"],
+                    "required": req,
+                    "optional": opt,
+                    "requires_owner": bool(r.get("requires_owner")),
+                    "mutating": bool(r.get("mutating", 1)),
+                    "idempotent": bool(r.get("idempotent", 1)),
+                    "description": r.get("description") or "",
+                    "source": r.get("source") or "docs_bot",
+                }
+            )
+        return out

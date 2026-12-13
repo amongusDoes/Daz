@@ -22,6 +22,7 @@ from requests.adapters import HTTPAdapter
 from config import Config
 from llm_client import probe_endpoint
 from memory import MemoryStore
+from telegram_layer2 import TelegramExecutionLayer
 
 _THREAD_LOCAL = threading.local()
 logger = logging.getLogger("Daz.tools")
@@ -130,6 +131,18 @@ class AgentToolbox:
         self._sherpa: Any = None
         self._sherpa_lock = threading.Lock()
         self._sherpa_model_dir = self.config.workspace_dir / ".models" / "sherpa-onnx-moonshine-tiny-en-int8"
+        self.tg_layer2 = TelegramExecutionLayer(
+            config=self.config,
+            memory=self.memory,
+            http_getter=_get_http,
+            http_resetter=_reset_http,
+            find_file_fn=self._find_existing_file,
+            resolve_path_fn=self._resolve_path,
+            fetch_image_fn=self.fetch_image,
+            post_fn=lambda url, raw_params, req_jpg: self._tg_post_with_retry(
+                url, raw_params, require_jpg_images=req_jpg
+            ),
+        )
 
     @property
     def pending_files(self) -> list[dict[str, str]]:
@@ -154,10 +167,25 @@ class AgentToolbox:
     def set_turn_media(self, path: str) -> None:
         self._turn_state.turn_media_path = (path or "").strip()
 
+    @property
+    def turn_chat_id(self) -> int:
+        return int(getattr(self._turn_state, "turn_chat_id", 0) or 0)
+
+    @property
+    def turn_is_owner(self) -> bool:
+        val = getattr(self._turn_state, "turn_is_owner", None)
+        return True if val is None else bool(val)
+
+    def set_turn_context(self, chat_id: int = 0, is_owner: bool = True) -> None:
+        self._turn_state.turn_chat_id = int(chat_id or 0)
+        self._turn_state.turn_is_owner = bool(is_owner)
+
     def reset_turn_state(self) -> None:
         self._turn_state.pending_files = []
         self._turn_state.restart_requested = False
         self._turn_state.turn_media_path = ""
+        self._turn_state.turn_chat_id = 0
+        self._turn_state.turn_is_owner = True
 
     def _resolve_path(self, raw_path: str) -> Path:
         p = Path(raw_path).expanduser()
@@ -330,154 +358,27 @@ class AgentToolbox:
             raise last_exc
         raise RuntimeError("Telegram request failed")
 
-    def telegram_api(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Call ANY Telegram Bot API method (JSON or multipart file upload), verify resp['ok'] == True."""
-        clean_method = method.strip().lstrip("/")
-        if not clean_method:
-            return {"ok": False, "description": "Telegram API method name is required."}
-        if clean_method.lower() == "deletemyprofilephoto":
-            clean_method = "removeMyProfilePhoto"
-        url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/{clean_method}"
-        raw_params = dict(params or {})
-        ml = clean_method.lower()
-        require_jpg = ml == "setmyprofilephoto"
-        if ml in {"setchattitle", "setmyname"}:
-            tkey = "title" if ml == "setchattitle" else "name"
-            if isinstance(raw_params.get(tkey), str) and "**" in raw_params[tkey]:
-                raw_params[tkey] = re.sub(r"\*\*(.+?)\*\*", lambda m: _to_unicode_bold(m.group(1)), raw_params[tkey])
+    def discover_telegram_api(self, query: str) -> dict[str, Any]:
+        """Layer 1 discovery tool: search docs-bot-ycm4.onrender.com and the dynamic registry for Telegram Bot API methods and parameters."""
+        return self.tg_layer2.registry.discover(query)
 
-        media_key_map = {
-            "sendphoto": "photo",
-            "setchatphoto": "photo",
-            "setmyprofilephoto": "photo",
-            "senddocument": "document",
-            "sendvideo": "video",
-            "sendanimation": "animation",
-        }
-        if ml in media_key_map:
-            mkey = media_key_map[ml]
-            if not raw_params.get(mkey):
-                for alias in ("path", "file", "image", "photo_path", "local_path", "file_path", "image_path", "filepath", "filename", "file_name", "input_file", "url", "file_id", "media"):
-                    if raw_params.get(alias):
-                        raw_params[mkey] = raw_params.pop(alias)
-                        break
-            val = raw_params.get(mkey)
-            if isinstance(val, dict) and mkey == "photo":
-                if ml == "setmyprofilephoto" and val.get("photo"):
-                    val = val.get("photo")
-                else:
-                    fid = val.get("big_file_id") or val.get("small_file_id") or val.get("file_id")
-                    if isinstance(fid, str) and fid:
-                        raw_params[mkey] = fid
-                        val = fid
-            if ml in {"setchatphoto", "setmyprofilephoto"} and isinstance(val, str) and val.startswith(("http://", "https://")):
-                fetched = self.fetch_image(val)
-                if fetched.get("path"):
-                    raw_params[mkey] = fetched["path"]
-                    val = fetched["path"]
-            if ml in {"setchatphoto", "setmyprofilephoto", "sendphoto"}:
-                if (not isinstance(val, str) or not val.strip() or (ml in {"setchatphoto", "setmyprofilephoto"} and self._find_existing_file(val) is None)) and self.turn_media_path:
-                    if self._find_existing_file(self.turn_media_path) is not None:
-                        val = self.turn_media_path
-                        raw_params[mkey] = val
-                elif ml in {"setchatphoto", "setmyprofilephoto"} and isinstance(val, str) and val.strip() and self._find_existing_file(val) is None and not val.startswith(("http://", "https://")):
-                    dl = self.telegram_api("getFile", {"file_id": val.strip()})
-                    if dl.get("ok") and dl.get("local_path"):
-                        val = dl["local_path"]
-                        raw_params[mkey] = val
-            if ml == "setmyprofilephoto" and isinstance(val, str) and val:
-                raw_params[mkey] = {"type": "static", "photo": val}
-
-        try:
-            resp = self._tg_post_with_retry(url, raw_params, require_jpg_images=require_jpg)
-            logger.info("Telegram API %s response: %s", clean_method, json.dumps(resp, ensure_ascii=False))
-        except Exception as exc:
-            logger.exception("Telegram API %s request error", clean_method)
-            return {"ok": False, "description": str(exc)}
-
-        if not isinstance(resp, dict) or resp.get("ok") is not True:
-            desc = str(resp.get("description") or "") if isinstance(resp, dict) else ""
-            if (
-                "inputfile" in desc.lower()
-                and clean_method.lower() in {"sendphoto", "senddocument", "sendvideo", "sendanimation"}
-            ):
-                media_key = {"sendphoto": "photo", "senddocument": "document", "sendvideo": "video", "sendanimation": "animation"}[clean_method.lower()]
-                fid = raw_params.get(media_key)
-                if isinstance(fid, str) and fid and not fid.startswith(("http://", "https://")) and not self._find_existing_file(fid):
-                    dl = self.telegram_api("getFile", {"file_id": fid})
-                    if dl.get("ok") and dl.get("local_path"):
-                        retry_params = dict(raw_params)
-                        retry_params[media_key] = dl["local_path"]
-                        return self.telegram_api(clean_method, retry_params)
-
-            err = dict(resp) if isinstance(resp, dict) else {"ok": False, "description": str(resp)}
-            err.setdefault("ok", False)
-            desc_low = str(err.get("description") or "").lower()
-            if err.get("error_code") == 403 or any(
-                k in desc_low for k in ("not enough rights", "administrator", "admin", "permission", "forbidden", "chat_admin_required")
-            ):
-                err["permission_issue"] = True
-                err["hint"] = "Missing Telegram permission or admin right. Tell the user clearly which permission is needed."
-            extra = self._suggest_tg_api_help(clean_method, err.get("error_code"))
-            if extra:
-                err.update(extra)
-            cid_log = int(raw_params.get("chat_id") or 0) if str(raw_params.get("chat_id") or "").lstrip("-").isdigit() else 0
-            self.memory.log_activity(
-                chat_id=cid_log,
-                action_type="telegram_api_error",
-                summary=f"Telegram {clean_method} failed: {err.get('description', 'error')}",
-                details={"method": clean_method, "error_code": err.get("error_code"), "permission_issue": bool(err.get("permission_issue"))},
-                source="telegram_api",
-            )
-            return err
-
-        out: dict[str, Any] = {"ok": True, "method": clean_method}
-        if clean_method.lower() == "setmyname":
-            me_url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/getMe"
-            try:
-                me_resp = self._tg_post_with_retry(me_url, {})
-                logger.info("Telegram API getMe (verify setMyName) response: %s", json.dumps(me_resp, ensure_ascii=False))
-                out["getMe_response"] = me_resp
-                if isinstance(me_resp, dict) and me_resp.get("ok") is True:
-                    out["verified_name"] = me_resp.get("result", {}).get("first_name", "")
-            except Exception as exc:
-                logger.exception("Telegram API getMe verification error")
-                out["getMe_error"] = str(exc)
-        elif clean_method.lower() == "getchat":
-            photo_obj = (resp.get("result") or {}).get("photo")
-            if isinstance(photo_obj, dict):
-                fid = photo_obj.get("big_file_id") or photo_obj.get("small_file_id")
-                if isinstance(fid, str) and fid:
-                    dl = self.telegram_api("getFile", {"file_id": fid})
-                    if dl.get("ok") and dl.get("local_path"):
-                        out["photo_local_path"] = dl["local_path"]
-                        out["photo_filename"] = dl.get("filename", "")
-        elif clean_method.lower() == "getfile":
-            file_path = (resp.get("result") or {}).get("file_path")
-            if file_path:
-                try:
-                    dl_url = f"https://api.telegram.org/file/bot{self.config.telegram_bot_token}/{file_path}"
-                    dl_resp = _get_http().get(dl_url, timeout=20)
-                    dl_resp.raise_for_status()
-                    local_name = Path(file_path).name or "telegram_file"
-                    target = self._resolve_path(local_name)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(dl_resp.content)
-                    out["local_path"] = str(target)
-                    out["filename"] = target.name
-                except Exception as exc:
-                    out["download_error"] = str(exc)
-        if not clean_method.lower().startswith(("get", "send")):
-            cid_log = int(raw_params.get("chat_id") or 0) if str(raw_params.get("chat_id") or "").lstrip("-").isdigit() else 0
-            self.memory.log_activity(
-                chat_id=cid_log,
-                action_type="telegram_api_success",
-                summary=f"Executed Telegram {clean_method}",
-                details={"method": clean_method, "chat_id": cid_log},
-                source="telegram_api",
-            )
-        out["telegram_response"] = resp
-        return out
+    def telegram_api(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        request_id: str = "",
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Layer 1 -> Layer 2 bridge: send structured execution request to deterministic Layer 2 engine."""
+        return self.tg_layer2.execute(
+            method=method,
+            params=params,
+            request_id=request_id,
+            chat_id=self.turn_chat_id,
+            is_owner=self.turn_is_owner,
+            turn_media_path=self.turn_media_path,
+            force=force,
+        )
 
     def fetch_image(self, url: str, filename: str = "") -> dict[str, Any]:
         """Download an image from any URL in any format and save it to the workspace."""

@@ -28,13 +28,25 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "parameters": {"type": "object", "properties": {}},
     },
     {
+        "name": "discover_telegram_api",
+        "description": "Layer 1 discovery tool: search Telegram Bot API docs (docs-bot) for any method name and required/optional parameters before calling telegram_api.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Method name or keyword (e.g. 'setMyProfilePhoto', 'forum topic', 'promoteChatMember')"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
         "name": "telegram_api",
-        "description": "Dynamically call ANY Telegram Bot API method (e.g. setMyDescription, setMyName, setMyProfilePhoto, setChatDescription, setChatTitle, setChatPhoto, getChat, getFile, pinChatMessage). Local workspace file paths in params are automatically uploaded as multipart files.",
+        "description": "Layer 2 deterministic executor for ANY Telegram Bot API method. Validates parameters, permissions, rate limits, and duplicates, and executes with bot token kept secure inside Layer 2. Local workspace file paths in params are automatically uploaded as multipart files.",
         "parameters": {
             "type": "object",
             "properties": {
                 "method": {"type": "string", "description": "Telegram Bot API method name"},
                 "params": {"type": "object", "description": "JSON parameters for the method"},
+                "request_id": {"type": "string", "description": "Optional idempotency key for duplicate prevention"},
             },
             "required": ["method"],
         },
@@ -428,7 +440,7 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
         "title": "Telegram Bot & Group Admin",
         "category": "telegram",
         "content": (
-            "ALWAYS use telegram_api(method, params) for ALL Telegram bot & group settings—NEVER use web_fetch for Telegram actions. "
+            "Two-layer Telegram execution: if unsure of a method or its parameters, call discover_telegram_api(query) first, then send a structured request to Layer 2 via telegram_api(method, params)—NEVER use web_fetch for Telegram actions. "
             "Bot settings: setMyName(name), setMyDescription(description), setMyShortDescription(short_description), setMyProfilePhoto(photo=<local_path>), removeMyProfilePhoto(), setMyCommands(commands), deleteMyCommands(), getMe(). "
             "Group settings (use exact chat_id from <context>): setChatTitle(chat_id, title), setChatDescription(chat_id, description), setChatPhoto(chat_id, photo=<local_path>), deleteChatPhoto(chat_id), pinChatMessage(chat_id, message_id), unpinChatMessage(chat_id, message_id), setChatPermissions(chat_id, permissions), banChatMember, unbanChatMember, restrictChatMember, promoteChatMember, createChatInviteLink, getChat(chat_id), getChatAdministrators(chat_id). "
             "Uploaded/replied media files in context are local files—pass their filename/path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically. "
@@ -502,14 +514,14 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
 ]
 
 INTENT_TOOL_GROUPS: dict[str, set[str]] = {
-    "telegram_admin": {"telegram_api", "fetch_image", "send_file_to_chat"},
+    "telegram_admin": {"discover_telegram_api", "telegram_api", "fetch_image", "send_file_to_chat"},
     "response_rules": {"set_response_rule", "manage_wake_words"},
     "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder", "get_activity_log"},
     "external_apis": {"web_search", "web_fetch", "save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat"},
     "images": {"understand_image", "understand_audio", "fetch_image", "send_file_to_chat", "telegram_api"},
     "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_search", "web_fetch", "send_file_to_chat"},
     "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "forget_learning", "get_activity_log", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
-    "general": {"telegram_api", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "get_activity_log", "set_response_rule", "run_python", "run_shell"},
+    "general": {"discover_telegram_api", "telegram_api", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "get_activity_log", "set_response_rule", "run_python", "run_shell"},
 }
 
 STATIC_CORE_PROMPT = (
@@ -585,9 +597,9 @@ class DazAgent:
         self._env_profile = get_environment_profile(self.config.workspace_dir, self.config.base_dir)
         self._seed_default_provider()
         self.memory.seed_prompt_modules(SPECIALIZED_PROMPT_MODULES)
-
         self._tool_map = {
             "inspect_environment": self.toolbox.inspect_environment,
+            "discover_telegram_api": self.toolbox.discover_telegram_api,
             "telegram_api": self.toolbox.telegram_api,
             "fetch_image": self.toolbox.fetch_image,
             "understand_image": self.toolbox.understand_image,
@@ -837,6 +849,7 @@ class DazAgent:
 
     def _looks_like_fake_tool_claim(self, text: str) -> bool:
         markers = (
+            "discover_telegram_api",
             "telegram_api",
             "setMyDescription",
             "setMyName",
@@ -931,6 +944,7 @@ class DazAgent:
         chat_ctx: dict[str, Any],
     ) -> AgentResponse:
         chat_type = str(chat_ctx.get("chat_type", "private"))
+        self.toolbox.set_turn_context(chat_id=chat_id, is_owner=bool(chat_ctx.get("is_owner", True)))
         provider = self._get_active_provider()
         user_query = str(messages[-1].get("content", "")) if messages else ""
         intents = classify_intents(user_query)

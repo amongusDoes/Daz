@@ -383,7 +383,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
     # 0b. XML-attribute style: <telegram_api method="sendPhoto" params={...}> or <tool_call name="..." arguments="..." />
     schema_names = {t["name"] for t in (tool_schemas or [])} | {
         "tool_call",
-        "telegram_api", "send_file_to_chat", "fetch_image", "understand_image", "understand_audio",
+        "discover_telegram_api", "telegram_api", "send_file_to_chat", "fetch_image", "understand_image", "understand_audio",
         "save_api", "list_apis", "call_api", "delete_api", "run_shell", "run_python",
         "read_file", "write_file", "list_directory", "web_search", "web_fetch", "remember_fact",
         "recall_facts", "learn_lesson", "recall_learnings", "forget_learning", "get_activity_log",
@@ -514,7 +514,7 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
             schema_map[t["name"]] = list(t.get("parameters", {}).get("properties", {}).keys())
 
     known_names = set(schema_map.keys()) | {
-        "inspect_environment", "telegram_api", "fetch_image", "understand_image", "understand_audio",
+        "inspect_environment", "discover_telegram_api", "telegram_api", "fetch_image", "understand_image", "understand_audio",
         "save_api", "list_apis", "call_api", "delete_api",
         "run_shell", "run_python", "read_file", "write_file", "list_directory",
         "web_search", "web_fetch", "send_file_to_chat", "remember_fact", "recall_facts",
