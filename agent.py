@@ -4,6 +4,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,7 +30,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "discover_telegram_api",
-        "description": "Layer 1 discovery tool: search Telegram Bot API docs (docs-bot) for any method name and required/optional parameters before calling telegram_api.",
+        "description": "Layer 1 discovery tool: search Telegram Bot API docs (docs-bot) ONLY when unsure of a method name or its required parameters. For standard/known methods, call telegram_api directly.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -440,9 +441,9 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
         "title": "Telegram Bot & Group Admin",
         "category": "telegram",
         "content": (
-            "Two-layer Telegram execution: if unsure of a method or its parameters, call discover_telegram_api(query) first, then send a structured request to Layer 2 via telegram_api(method, params)—NEVER use web_fetch for Telegram actions. "
+            "Two-layer Telegram execution: call telegram_api(method, params) DIRECTLY for standard/known methods—only call discover_telegram_api(query) first when unsure of a method or its parameters. NEVER use web_fetch for Telegram actions. "
             "Bot settings: setMyName(name), setMyDescription(description), setMyShortDescription(short_description), setMyProfilePhoto(photo=<local_path>), removeMyProfilePhoto(), setMyCommands(commands), deleteMyCommands(), getMe(). "
-            "Group settings (use exact chat_id from <context>): setChatTitle(chat_id, title), setChatDescription(chat_id, description), setChatPhoto(chat_id, photo=<local_path>), deleteChatPhoto(chat_id), pinChatMessage(chat_id, message_id), unpinChatMessage(chat_id, message_id), setChatPermissions(chat_id, permissions), banChatMember, unbanChatMember, restrictChatMember, promoteChatMember, createChatInviteLink, getChat(chat_id), getChatAdministrators(chat_id). "
+            "Group & forum settings (use exact chat_id from <context>): setChatTitle(chat_id, title), setChatDescription(chat_id, description), setChatPhoto(chat_id, photo=<local_path>), deleteChatPhoto(chat_id), pinChatMessage(chat_id, message_id), unpinChatMessage(chat_id, message_id), createForumTopic(chat_id, name), editForumTopic(chat_id, message_thread_id, name), closeForumTopic(chat_id, message_thread_id), reopenForumTopic(chat_id, message_thread_id), deleteForumTopic(chat_id, message_thread_id), setMessageReaction(chat_id, message_id, reaction), setChatPermissions(chat_id, permissions), banChatMember, unbanChatMember, restrictChatMember, promoteChatMember, createChatInviteLink, getChat(chat_id), getChatAdministrators(chat_id). "
             "Uploaded/replied media files in context are local files—pass their filename/path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically. "
             "To send the current group photo: call telegram_api('getChat', {'chat_id': ...}) -> pass photo_local_path to send_file_to_chat(path). "
             "Telegram setChatTitle/setMyName are plain text—never put ** Markdown in them. Never call sendMessage just to reply. If a call fails with permission_issue=True, tell the user clearly which admin permission is missing."
@@ -594,6 +595,7 @@ class DazAgent:
         self.pending_approvals: dict[str, dict[str, Any]] = {}
         self.last_trace: list[dict[str, Any]] = []
         self._last_action_by_chat: dict[int, tuple[str, str, bool]] = {}
+        self._bg_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daz_async_db")
         self._env_profile = get_environment_profile(self.config.workspace_dir, self.config.base_dir)
         self._seed_default_provider()
         self.memory.seed_prompt_modules(SPECIALIZED_PROMPT_MODULES)
@@ -778,7 +780,14 @@ class DazAgent:
             self.toolbox.set_turn_media(media_str)
             media_ext = Path(media_str).suffix.lower()
             low_msg = user_message.lower()
-            is_photo_set = any(w in low_msg for w in ("setchatphoto", "setmyprofilephoto", "profile photo", "group photo", "set photo", "set this as"))
+            is_photo_set = any(
+                w in low_msg
+                for w in (
+                    "setchatphoto", "setmyprofilephoto", "profile photo", "profile pic",
+                    "group photo", "set photo", "change photo", "update photo",
+                    "set this", "use this", "pfp", "dp", "avatar", "icon",
+                )
+            )
             if media_ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp"} and not is_photo_set:
                 try:
                     img_res = self.toolbox.understand_image(media_str)
@@ -800,9 +809,14 @@ class DazAgent:
         if ctx.get("is_trainer_bridge"):
             history = []
         else:
-            self.memory.compact_chat_history(chat_id, keep_last=self.config.max_history_turns, trigger_at=12)
             history = self.memory.get_history(chat_id, limit=self.config.max_history_turns)
-            self.memory.add_message(chat_id, "user", user_message)
+            def _persist_user_and_compact() -> None:
+                try:
+                    self.memory.add_message(chat_id, "user", user_message)
+                    self.memory.compact_chat_history(chat_id, keep_last=self.config.max_history_turns, trigger_at=12)
+                except Exception:
+                    pass
+            self._bg_executor.submit(_persist_user_and_compact)
 
         messages: list[dict[str, Any]] = [
             {"role": "assistant" if m["role"] == "model" else m["role"], "content": m["content"]}
@@ -1077,7 +1091,7 @@ class DazAgent:
                 turn_trace.append({"final_text": final_text[:500]})
                 self.last_trace = turn_trace
                 if not chat_ctx.get("is_trainer_bridge"):
-                    self.memory.add_message(chat_id, "assistant", final_text)
+                    self._bg_executor.submit(self.memory.add_message, chat_id, "assistant", final_text)
                 return AgentResponse(
                     text=final_text,
                     attachments=list(self.toolbox.pending_files),
@@ -1172,11 +1186,12 @@ class DazAgent:
                 if call_failed:
                     prior_failed_call = (call.name, str(tg_method or call.name))
                 else:
-                    self._record_success_learning(
+                    self._bg_executor.submit(
+                        self._record_success_learning,
                         chat_id=chat_id,
                         chat_type=chat_type,
                         call_name=call.name,
-                        call_args=call.arguments,
+                        call_args=dict(call.arguments),
                         tg_method=tg_method,
                         prior_failed=prior_failed_call,
                         is_correction_turn=is_correction_turn,
@@ -1218,7 +1233,7 @@ class DazAgent:
             if synth_text:
                 turn_trace.append({"final_text": synth_text[:500], "synthesized": True})
                 self.last_trace = turn_trace
-                self.memory.add_message(chat_id, "assistant", synth_text)
+                self._bg_executor.submit(self.memory.add_message, chat_id, "assistant", synth_text)
                 return AgentResponse(
                     text=synth_text,
                     attachments=list(self.toolbox.pending_files),
@@ -1229,7 +1244,7 @@ class DazAgent:
 
         fallback = "I couldn't finish all steps for that—could you rephrase or narrow down what you need?"
         self.last_trace = turn_trace
-        self.memory.add_message(chat_id, "assistant", fallback)
+        self._bg_executor.submit(self.memory.add_message, chat_id, "assistant", fallback)
         return AgentResponse(
             text=fallback,
             attachments=list(self.toolbox.pending_files),

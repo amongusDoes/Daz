@@ -113,6 +113,23 @@ SEEDED_METHODS: dict[str, dict[str, Any]] = {
     "forwardMessage": {"required": ["chat_id", "from_chat_id", "message_id"], "optional": ["message_thread_id", "disable_notification"], "requires_owner": False, "mutating": True, "idempotent": False},
     "copyMessage": {"required": ["chat_id", "from_chat_id", "message_id"], "optional": ["caption", "parse_mode", "reply_markup", "message_thread_id"], "requires_owner": False, "mutating": True, "idempotent": False},
     "answerCallbackQuery": {"required": ["callback_query_id"], "optional": ["text", "show_alert", "url", "cache_time"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "createForumTopic": {"required": ["chat_id", "name"], "optional": ["icon_color", "icon_custom_emoji_id"], "requires_owner": True, "mutating": True, "idempotent": False},
+    "editForumTopic": {"required": ["chat_id", "message_thread_id"], "optional": ["name", "icon_custom_emoji_id"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "closeForumTopic": {"required": ["chat_id", "message_thread_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "reopenForumTopic": {"required": ["chat_id", "message_thread_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "deleteForumTopic": {"required": ["chat_id", "message_thread_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "unpinAllForumTopicMessages": {"required": ["chat_id", "message_thread_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "getForumTopicIconStickers": {"required": [], "optional": [], "requires_owner": False, "mutating": False, "idempotent": True},
+    "setMessageReaction": {"required": ["chat_id", "message_id"], "optional": ["reaction", "is_big"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "sendMediaGroup": {"required": ["chat_id", "media"], "optional": ["business_connection_id", "message_thread_id", "disable_notification", "protect_content", "reply_parameters"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "sendLocation": {"required": ["chat_id", "latitude", "longitude"], "optional": ["horizontal_accuracy", "live_period", "heading", "proximity_alert_radius", "message_thread_id", "reply_parameters", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "stopPoll": {"required": ["chat_id", "message_id"], "optional": ["business_connection_id", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "exportChatInviteLink": {"required": ["chat_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": False},
+    "editChatInviteLink": {"required": ["chat_id", "invite_link"], "optional": ["name", "expire_date", "member_limit", "creates_join_request"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "getUserProfilePhotos": {"required": ["user_id"], "optional": ["offset", "limit"], "requires_owner": False, "mutating": False, "idempotent": True},
+    "setChatAdministratorCustomTitle": {"required": ["chat_id", "user_id", "custom_title"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "deleteMessages": {"required": ["chat_id", "message_ids"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "sendChatAction": {"required": ["chat_id", "action"], "optional": ["business_connection_id", "message_thread_id"], "requires_owner": False, "mutating": True, "idempotent": True},
 }
 
 
@@ -340,7 +357,7 @@ class DynamicMethodRegistry:
         fetch_error = ""
         url = f"{DOCS_SEARCH_URL}{quote_plus(q)}"
         try:
-            resp = self._http_getter().get(url, timeout=10, headers={"User-Agent": "DazAIAgent/1.0"})
+            resp = self._http_getter().get(url, timeout=3.5, headers={"User-Agent": "DazAIAgent/1.0"})
             resp.raise_for_status()
             ctype = (resp.headers.get("content-type") or "").lower()
             if "json" in ctype:
@@ -367,7 +384,7 @@ class DynamicMethodRegistry:
         # Fallback to official core.telegram.org/bots/api if docs-bot failed or returned nothing
         if not discovered_items:
             try:
-                core_resp = self._http_getter().get(CORE_DOCS_URL, timeout=8, headers={"User-Agent": "DazAIAgent/1.0"})
+                core_resp = self._http_getter().get(CORE_DOCS_URL, timeout=3.5, headers={"User-Agent": "DazAIAgent/1.0"})
                 if core_resp.ok:
                     all_core = self._parse_docs_html(core_resp.text)
                     q_tokens = [t for t in re.split(r"[\s_-]+", q.lower()) if t]
@@ -381,10 +398,12 @@ class DynamicMethodRegistry:
                     fetch_error = str(exc2)
 
         registered: list[dict[str, Any]] = []
+        to_persist: list[dict[str, Any]] = []
         with self._lock:
             for item in discovered_items[:25]:
-                merged = self._register_locked(item, persist=True)
+                merged = self._register_locked(item, persist=False)
                 if merged:
+                    to_persist.append(merged)
                     registered.append(
                         {
                             "name": merged["name"],
@@ -393,6 +412,15 @@ class DynamicMethodRegistry:
                             "description": merged["description"],
                         }
                     )
+        if to_persist and self.memory is not None:
+            try:
+                if hasattr(self.memory, "save_tg_methods"):
+                    self.memory.save_tg_methods(to_persist)
+                elif hasattr(self.memory, "save_tg_method"):
+                    for m in to_persist:
+                        self.memory.save_tg_method(m)
+            except Exception:
+                pass
 
         # Also include local registry matches so Layer 1 always gets useful results even offline
         if not registered:
@@ -523,7 +551,16 @@ class TelegramExecutionLayer:
     ) -> ParsedTelegramRequest:
         raw_method = (method or "").strip().lstrip("/")
         canon = self.registry.canonical_name(raw_method)
-        spec = self.registry.resolve_or_discover(canon) if canon else None
+        spec = self.registry.get(canon) if canon else None
+        if spec is None and canon:
+            if re.fullmatch(r"[a-z][A-Za-z0-9]{2,}", canon):
+                threading.Thread(
+                    target=self.registry.discover,
+                    args=(canon,),
+                    daemon=True,
+                ).start()
+            else:
+                spec = self.registry.resolve_or_discover(canon)
         if spec:
             canon = spec["name"]
 
@@ -877,16 +914,23 @@ class TelegramExecutionLayer:
     def _log_activity(self, req: ParsedTelegramRequest, ok: bool, summary: str, details: dict[str, Any]) -> None:
         if self._memory is None or not hasattr(self._memory, "log_activity"):
             return
-        try:
-            self._memory.log_activity(
-                chat_id=self._safe_chat_id(req),
-                action_type="telegram_api_success" if ok else "telegram_api_error",
-                summary=self._redact_token(summary),
-                details=details,
-                source="telegram_api",
-            )
-        except Exception:
-            pass
+        cid = self._safe_chat_id(req)
+        action_type = "telegram_api_success" if ok else "telegram_api_error"
+        clean_summary = self._redact_token(summary)
+
+        def _write() -> None:
+            try:
+                self._memory.log_activity(
+                    chat_id=cid,
+                    action_type=action_type,
+                    summary=clean_summary,
+                    details=details,
+                    source="telegram_api",
+                )
+            except Exception:
+                pass
+
+        threading.Thread(target=_write, daemon=True).start()
 
     def execute(
         self,

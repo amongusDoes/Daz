@@ -41,6 +41,8 @@ class DazRegressionTests(unittest.TestCase):
         self.agent = DazAgent(self.cfg, self.mem)
 
     def tearDown(self) -> None:
+        if hasattr(self, "agent") and hasattr(self.agent, "_bg_executor"):
+            self.agent._bg_executor.shutdown(wait=True)
         self._tmp.cleanup()
 
     def test_parse_xml_attr_and_wrapped_tool_calls(self) -> None:
@@ -397,6 +399,59 @@ class DazRegressionTests(unittest.TestCase):
             )
         self.assertNotIn("create_forum_topic", resp.text.lower())
         self.assertNotIn("i created a new forum topic", resp.text.lower())
+
+    def test_fast_path_seeded_methods_caching_and_mirage_bypass(self) -> None:
+        from llm_client import LLMResponse
+
+        # 1. Newly seeded methods execute directly without remote discovery
+        with (
+            patch.object(self.tb.tg_layer2.registry, "discover") as mock_disc,
+            patch.object(self.tb, "_tg_post_with_retry", return_value={"ok": True, "result": {"message_thread_id": 7, "name": "Dev"}}),
+        ):
+            res = self.tb.telegram_api("createForumTopic", {"chat_id": -1006018475534, "name": "Dev"})
+            self.assertTrue(res["ok"])
+            mock_disc.assert_not_called()
+
+        with (
+            patch.object(self.tb.tg_layer2.registry, "discover") as mock_disc,
+            patch.object(self.tb, "_tg_post_with_retry", return_value={"ok": True, "result": True}),
+        ):
+            res_react = self.tb.telegram_api("setMessageReaction", {"chat_id": -1006018475534, "message_id": 10})
+            self.assertTrue(res_react["ok"])
+            mock_disc.assert_not_called()
+
+        # 2. MemoryStore read-through cache serves evaluate_access/owner_instruction without extra DB hits and invalidates on write
+        self.tb.set_response_rule(scope="chat", chat_id=-10099, mode="everyone", always_reply=True)
+        self.assertFalse(self.mem.should_require_wake_word(-10099))
+        # Warm caches
+        _ = self.mem.evaluate_access(12345, -10099, "supergroup", self.cfg.owner_ids)
+        _ = self.mem.get_learnings_by_category("owner_instruction")
+        with patch.object(self.mem, "_exec", side_effect=AssertionError("DB hit when cache should serve")) as _:
+            allowed, _ = self.mem.evaluate_access(12345, -10099, "supergroup", self.cfg.owner_ids)
+            self.assertTrue(allowed)
+            self.assertFalse(self.mem.should_require_wake_word(-10099))
+            _ = self.mem.get_learnings_by_category("owner_instruction")
+
+        # Write invalidates cache properly
+        self.tb.set_response_rule(scope="chat", chat_id=-10099, mode="muted", always_reply=False)
+        self.assertTrue(self.mem.should_require_wake_word(-10099))
+        allowed_after, _ = self.mem.evaluate_access(12345, -10099, "supergroup", self.cfg.owner_ids)
+        self.assertFalse(allowed_after)
+
+        # 3. Photo-setting phrases bypass Mirage understand_image
+        img_file = self.cfg.workspace_dir / "avatar.jpg"
+        img_file.write_bytes(b"fakejpg")
+        with (
+            patch.object(self.agent.toolbox, "understand_image") as mock_mirage,
+            patch.object(self.agent.llm, "generate", return_value=LLMResponse(text="Updated!", tool_calls=[])),
+        ):
+            self.agent.run_turn(
+                chat_id=6879860873,
+                user_message="Daz set this as ur Pfp now",
+                chat_type="private",
+                chat_ctx={"chat_id": 6879860873, "chat_type": "private", "is_owner": True, "latest_media_path": str(img_file)},
+            )
+            mock_mirage.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

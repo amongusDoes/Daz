@@ -67,6 +67,11 @@ class MemoryStore:
         self._learnings_cache: list[dict[str, Any]] | None = None
         self._apis_cache: list[dict[str, Any]] | None = None
         self._wake_words_cache: list[str] | None = None
+        self._internal_facts_cache: dict[str, str] | None = None
+        self._chat_rules_cache: dict[int, str] | None = None
+        self._user_rules_cache: dict[int, dict[str, Any]] | None = None
+        self._owner_instructions_cache: list[dict[str, Any]] | None = None
+        self._prompt_modules_cache: list[dict[str, Any]] | None = None
         self.has_pgvector = False
         if self.is_postgres:
             self._init_pg_pool()
@@ -646,7 +651,23 @@ class MemoryStore:
     def clear_history(self, chat_id: int) -> None:
         self._exec("DELETE FROM chat_history WHERE chat_id = ?", (chat_id,))
 
+    def _get_internal_facts(self) -> dict[str, str]:
+        with self._lock:
+            if self._internal_facts_cache is not None:
+                return dict(self._internal_facts_cache)
+        rows = self._exec(
+            "SELECT key, value FROM facts WHERE key LIKE ?",
+            ("_%",),
+            fetch="all",
+        )
+        internal = {str(r["key"]): str(r["value"]) for r in rows}
+        with self._lock:
+            self._internal_facts_cache = internal
+        return dict(internal)
+
     def remember(self, key: str, value: str) -> None:
+        clean_k = key.strip()
+        clean_v = value.strip()
         self._exec(
             """
             INSERT INTO facts (key, value, updated_at)
@@ -655,16 +676,23 @@ class MemoryStore:
                 value = excluded.value,
                 updated_at = CURRENT_TIMESTAMP
             """,
-            (key.strip(), value.strip()),
+            (clean_k, clean_v),
         )
         with self._lock:
             self._facts_cache = None
+            if clean_k.startswith("_"):
+                if self._internal_facts_cache is not None:
+                    self._internal_facts_cache[clean_k] = clean_v
 
     def recall(self, key: str | None = None) -> dict[str, Any]:
         if key:
+            clean_k = key.strip()
+            if clean_k.startswith("_"):
+                val = self._get_internal_facts().get(clean_k)
+                return {"key": clean_k, "value": val} if val is not None else {}
             row = self._exec(
                 "SELECT key, value, updated_at FROM facts WHERE key = ?",
-                (key.strip(),),
+                (clean_k,),
                 fetch="one",
             )
             return row or {}
@@ -681,9 +709,12 @@ class MemoryStore:
         return dict(facts)
 
     def forget(self, key: str) -> bool:
-        count = self._exec("DELETE FROM facts WHERE key = ?", (key.strip(),))
+        clean_k = key.strip()
+        count = self._exec("DELETE FROM facts WHERE key = ?", (clean_k,))
         with self._lock:
             self._facts_cache = None
+            if self._internal_facts_cache is not None:
+                self._internal_facts_cache.pop(clean_k, None)
         return count > 0
 
     # --- Wake Words ---
@@ -733,7 +764,32 @@ class MemoryStore:
 
     # --- Response & Access Rules ---
 
+    def _get_chat_rules_map(self) -> dict[int, str]:
+        with self._lock:
+            if self._chat_rules_cache is not None:
+                return dict(self._chat_rules_cache)
+        rows = self._exec("SELECT chat_id, mode FROM chat_access_rules", fetch="all")
+        rules = {int(r["chat_id"]): str(r["mode"]) for r in rows}
+        with self._lock:
+            self._chat_rules_cache = rules
+        return dict(rules)
+
+    def _get_user_rules_map(self) -> dict[int, dict[str, Any]]:
+        with self._lock:
+            if self._user_rules_cache is not None:
+                return dict(self._user_rules_cache)
+        rows = self._exec(
+            "SELECT user_id, username, display_name, allow_private, allow_group, allowed_chat_id FROM user_access_rules",
+            fetch="all",
+        )
+        rules = {int(r["user_id"]): dict(r) for r in rows}
+        with self._lock:
+            self._user_rules_cache = rules
+        return dict(rules)
+
     def set_chat_rule(self, chat_id: int, mode: str) -> None:
+        cid = int(chat_id)
+        m = mode.strip().lower()
         self._exec(
             """
             INSERT INTO chat_access_rules (chat_id, mode, updated_at)
@@ -742,8 +798,11 @@ class MemoryStore:
                 mode = excluded.mode,
                 updated_at = CURRENT_TIMESTAMP
             """,
-            (int(chat_id), mode.strip().lower()),
+            (cid, m),
         )
+        with self._lock:
+            if self._chat_rules_cache is not None:
+                self._chat_rules_cache[cid] = m
 
     def clear_chat_rules(self) -> None:
         self._exec("DELETE FROM chat_access_rules")
@@ -752,11 +811,14 @@ class MemoryStore:
         self.forget("_groups_disabled")
         self.forget("_always_reply_all_groups")
         self._exec("DELETE FROM facts WHERE key LIKE ?", ("_always_reply_chat_%",))
+        with self._lock:
+            self._chat_rules_cache = None
+            self._internal_facts_cache = None
 
     def get_random_reply_chance(self) -> int:
-        row = self._exec("SELECT value FROM facts WHERE key = '_random_reply_chance'", fetch="one")
-        if row and str(row.get("value", "")).isdigit():
-            return max(0, min(100, int(str(row["value"]))))
+        val = self._get_internal_facts().get("_random_reply_chance", "")
+        if str(val).isdigit():
+            return max(0, min(100, int(str(val))))
         return 15
 
     def set_random_reply_chance(self, pct: int) -> int:
@@ -765,11 +827,10 @@ class MemoryStore:
         return val
 
     def should_require_wake_word(self, chat_id: int) -> bool:
-        all_row = self._exec("SELECT value FROM facts WHERE key = '_always_reply_all_groups'", fetch="one")
-        if all_row and all_row["value"] == "1":
+        internal = self._get_internal_facts()
+        if internal.get("_always_reply_all_groups") == "1":
             return False
-        chat_row = self._exec("SELECT value FROM facts WHERE key = ?", (f"_always_reply_chat_{int(chat_id)}",), fetch="one")
-        if chat_row and chat_row["value"] == "1":
+        if internal.get(f"_always_reply_chat_{int(chat_id)}") == "1":
             return False
         return True
 
@@ -805,33 +866,38 @@ class MemoryStore:
                 int(allowed_chat_id),
             ),
         )
+        with self._lock:
+            self._user_rules_cache = None
 
     def remove_user_rule(self, user_id: int) -> bool:
-        return self._exec("DELETE FROM user_access_rules WHERE user_id = ?", (int(user_id),)) > 0
+        cnt = self._exec("DELETE FROM user_access_rules WHERE user_id = ?", (int(user_id),))
+        with self._lock:
+            self._user_rules_cache = None
+        return cnt > 0
 
     def clear_user_rules(self) -> None:
         self._exec("DELETE FROM user_access_rules")
+        with self._lock:
+            self._user_rules_cache = None
 
     def get_access_summary(self) -> dict[str, Any]:
-        chat_rules = self._exec("SELECT chat_id, mode FROM chat_access_rules ORDER BY chat_id", fetch="all")
-        user_rules = self._exec(
-            "SELECT user_id, username, display_name, allow_private, allow_group, allowed_chat_id FROM user_access_rules",
-            fetch="all",
-        )
-        only_chat = self._exec("SELECT value FROM facts WHERE key = '_only_chat_id'", fetch="one")
-        priv_off = self._exec("SELECT value FROM facts WHERE key = '_private_disabled'", fetch="one")
-        grp_off = self._exec("SELECT value FROM facts WHERE key = '_groups_disabled'", fetch="one")
-        all_reply = self._exec("SELECT value FROM facts WHERE key = '_always_reply_all_groups'", fetch="one")
-        ar_rows = self._exec("SELECT key FROM facts WHERE key LIKE ? AND value = '1'", ("_always_reply_chat_%",), fetch="all")
-        ar_chats = [int(r["key"].replace("_always_reply_chat_", "")) for r in ar_rows if r["key"].replace("_always_reply_chat_", "").lstrip("-").isdigit()]
+        chat_map = self._get_chat_rules_map()
+        user_map = self._get_user_rules_map()
+        internal = self._get_internal_facts()
+        only_val = internal.get("_only_chat_id", "")
+        ar_chats = [
+            int(k.replace("_always_reply_chat_", ""))
+            for k, v in internal.items()
+            if k.startswith("_always_reply_chat_") and v == "1" and k.replace("_always_reply_chat_", "").lstrip("-").isdigit()
+        ]
         return {
-            "only_chat_id": int(only_chat["value"]) if only_chat and str(only_chat["value"]).lstrip("-").isdigit() else None,
-            "private_disabled": bool(priv_off and priv_off["value"] == "1"),
-            "groups_disabled": bool(grp_off and grp_off["value"] == "1"),
-            "always_reply_all_groups": bool(all_reply and all_reply["value"] == "1"),
+            "only_chat_id": int(only_val) if only_val and str(only_val).lstrip("-").isdigit() else None,
+            "private_disabled": internal.get("_private_disabled") == "1",
+            "groups_disabled": internal.get("_groups_disabled") == "1",
+            "always_reply_all_groups": internal.get("_always_reply_all_groups") == "1",
             "always_reply_chats": ar_chats,
-            "chat_rules": chat_rules,
-            "user_rules": user_rules,
+            "chat_rules": [{"chat_id": cid, "mode": mode} for cid, mode in sorted(chat_map.items())],
+            "user_rules": list(user_map.values()),
         }
 
     def evaluate_access(
@@ -844,27 +910,25 @@ class MemoryStore:
         """Return (allowed_to_respond, is_owner). Respects global/chat/user rules."""
         is_own = user_id in owner_ids
         is_private = chat_type == "private"
+        internal = self._get_internal_facts()
 
-        only_row = self._exec("SELECT value FROM facts WHERE key = '_only_chat_id'", fetch="one")
-        if only_row and str(only_row["value"]).lstrip("-").isdigit():
-            only_id = int(only_row["value"])
+        only_val = internal.get("_only_chat_id", "")
+        if only_val and str(only_val).lstrip("-").isdigit():
+            only_id = int(only_val)
             if only_id != 0 and chat_id != only_id:
                 return False, is_own
 
         if is_private:
-            priv_row = self._exec("SELECT value FROM facts WHERE key = '_private_disabled'", fetch="one")
-            if priv_row and priv_row["value"] == "1":
+            if internal.get("_private_disabled") == "1":
                 return False, is_own
         else:
-            grp_row = self._exec("SELECT value FROM facts WHERE key = '_groups_disabled'", fetch="one")
-            if grp_row and grp_row["value"] == "1":
+            if internal.get("_groups_disabled") == "1":
                 return False, is_own
 
-        chat_rule = self._exec("SELECT mode FROM chat_access_rules WHERE chat_id = ?", (int(chat_id),), fetch="one")
-        chat_mode = chat_rule["mode"] if chat_rule else None
+        chat_map = self._get_chat_rules_map()
+        chat_mode = chat_map.get(int(chat_id))
         if chat_mode is None:
-            global_rule = self._exec("SELECT mode FROM chat_access_rules WHERE chat_id = 0", fetch="one")
-            chat_mode = global_rule["mode"] if global_rule else "owner_only"
+            chat_mode = chat_map.get(0, "owner_only")
 
         if chat_mode == "muted":
             return False, is_own
@@ -872,11 +936,7 @@ class MemoryStore:
         if is_own:
             return True, True
 
-        user_rule = self._exec(
-            "SELECT allow_private, allow_group, allowed_chat_id FROM user_access_rules WHERE user_id = ?",
-            (int(user_id),),
-            fetch="one",
-        )
+        user_rule = self._get_user_rules_map().get(int(user_id))
         if user_rule:
             if is_private:
                 return bool(user_rule["allow_private"]), False
@@ -1108,9 +1168,15 @@ class MemoryStore:
             )
         with self._lock:
             self._learnings_cache = None
+            self._owner_instructions_cache = None
 
     def get_learnings_by_category(self, category: str, limit: int = 30) -> list[dict[str, Any]]:
-        return self._exec(
+        clean_cat = category.strip()
+        if clean_cat == "owner_instruction" and limit <= 30:
+            with self._lock:
+                if self._owner_instructions_cache is not None:
+                    return list(self._owner_instructions_cache[:limit])
+        rows = self._exec(
             """
             SELECT topic, category, lesson, use_count
             FROM learnings
@@ -1118,9 +1184,13 @@ class MemoryStore:
             ORDER BY updated_at DESC, use_count DESC
             LIMIT ?
             """,
-            (category.strip(), limit),
+            (clean_cat, max(limit, 30) if clean_cat == "owner_instruction" else limit),
             fetch="all",
         )
+        if clean_cat == "owner_instruction":
+            with self._lock:
+                self._owner_instructions_cache = rows
+        return list(rows[:limit])
 
     def get_learnings(self, query: str = "", limit: int = 20) -> list[dict[str, Any]]:
         if query.strip():
@@ -1157,6 +1227,7 @@ class MemoryStore:
         count = self._exec("DELETE FROM learnings WHERE topic = ?", (topic.strip(),))
         with self._lock:
             self._learnings_cache = None
+            self._owner_instructions_cache = None
         return count > 0
 
     # --- Generic Saved External APIs Registry ---
@@ -1381,6 +1452,21 @@ class MemoryStore:
                     """,
                     (key, title, category, content, json.dumps(emb_vec)),
                 )
+        cached_mods: list[dict[str, Any]] = []
+        for mod in modules:
+            key = mod["module_key"].strip()
+            title = mod["title"].strip()
+            category = mod.get("category", "general").strip()
+            content = mod["content"].strip()
+            cached_mods.append({
+                "module_key": key,
+                "title": title,
+                "category": category,
+                "content": content,
+                "_emb": _embed_text(f"{key} {title} {category} {content}"),
+            })
+        with self._lock:
+            self._prompt_modules_cache = cached_mods
 
     def search_prompt_modules(
         self,
@@ -1388,9 +1474,35 @@ class MemoryStore:
         intent_keys: list[str] | None = None,
         limit: int = 2,
     ) -> list[dict[str, Any]]:
+        with self._lock:
+            cached_mods = list(self._prompt_modules_cache) if self._prompt_modules_cache is not None else None
         selected: list[dict[str, Any]] = []
         seen: set[str] = set()
         clean_intents = [k.strip() for k in (intent_keys or []) if k.strip()]
+        if cached_mods is not None:
+            by_key = {m["module_key"]: m for m in cached_mods}
+            for k in clean_intents:
+                m = by_key.get(k)
+                if m and k not in seen:
+                    selected.append(m)
+                    seen.add(k)
+                if len(selected) >= limit:
+                    return selected[:limit]
+            if not query.strip() or len(selected) >= limit:
+                return selected[:limit]
+            q_vec = _embed_text(query)
+            scored = []
+            for m in cached_mods:
+                if m["module_key"] in seen:
+                    continue
+                sim = _cosine_sim(q_vec, m.get("_emb") or [])
+                if sim >= 0.12:
+                    scored.append((sim, m))
+            scored.sort(key=lambda x: x[0], reverse=True)
+            for _, m in scored[: limit - len(selected)]:
+                selected.append(m)
+            return selected[:limit]
+
         if clean_intents:
             placeholders = ",".join("?" for _ in clean_intents)
             rows = self._exec(
@@ -1431,7 +1543,7 @@ class MemoryStore:
             return selected[:limit]
 
         rows = self._exec("SELECT module_key, title, category, content, embedding FROM prompt_modules", fetch="all")
-        scored: list[tuple[float, dict[str, Any]]] = []
+        scored_rows: list[tuple[float, dict[str, Any]]] = []
         for r in rows:
             if r["module_key"] in seen:
                 continue
@@ -1441,9 +1553,9 @@ class MemoryStore:
                 emb = []
             sim = _cosine_sim(q_vec, emb) if emb else 0.0
             if sim >= 0.12:
-                scored.append((sim, r))
-        scored.sort(key=lambda x: x[0], reverse=True)
-        for _, r in scored[:needed]:
+                scored_rows.append((sim, r))
+        scored_rows.sort(key=lambda x: x[0], reverse=True)
+        for _, r in scored_rows[:needed]:
             selected.append(r)
         return selected[:limit]
 
@@ -1730,6 +1842,70 @@ class MemoryStore:
         return rows
 
     # --- Dynamic Telegram Method Registry ---
+
+    def save_tg_methods(self, specs: list[dict[str, Any]]) -> None:
+        if not specs:
+            return
+        sql = self._ph(
+            """
+            INSERT INTO tg_method_registry
+                (name, required_json, optional_json, requires_owner, mutating, idempotent, description, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(name) DO UPDATE SET
+                required_json = excluded.required_json,
+                optional_json = excluded.optional_json,
+                requires_owner = excluded.requires_owner,
+                mutating = excluded.mutating,
+                idempotent = excluded.idempotent,
+                description = excluded.description,
+                source = excluded.source,
+                updated_at = CURRENT_TIMESTAMP
+            """
+        )
+        rows = []
+        for spec in specs:
+            name = str(spec.get("name", "")).strip()
+            if not name:
+                continue
+            rows.append((
+                name,
+                json.dumps(list(spec.get("required") or []), ensure_ascii=False),
+                json.dumps(list(spec.get("optional") or []), ensure_ascii=False),
+                1 if spec.get("requires_owner") else 0,
+                1 if spec.get("mutating", True) else 0,
+                1 if spec.get("idempotent", True) else 0,
+                str(spec.get("description") or "")[:400],
+                str(spec.get("source") or "docs_bot")[:40],
+            ))
+        if not rows:
+            return
+        if self.is_postgres:
+            conn = self._pg_pool.getconn()
+            broken = False
+            try:
+                with conn:
+                    with conn.cursor() as cur:
+                        cur.executemany(sql, rows)
+            except Exception:
+                broken = True
+                try:
+                    self._pg_pool.putconn(conn, close=True)
+                except Exception:
+                    pass
+                raise
+            finally:
+                if not broken:
+                    try:
+                        self._pg_pool.putconn(conn)
+                    except Exception:
+                        pass
+            return
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                conn.executemany(sql, rows)
+        finally:
+            conn.close()
 
     def save_tg_method(self, spec: dict[str, Any]) -> None:
         name = str(spec.get("name", "")).strip()
