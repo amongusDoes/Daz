@@ -33,7 +33,7 @@ def _make_config(tmp_dir: Path) -> Config:
 
 class DazRegressionTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp_dir = Path(self._tmp.name)
         self.cfg = _make_config(self.tmp_dir)
         self.mem = MemoryStore(self.cfg.db_path)
@@ -602,6 +602,83 @@ class DazRegressionTests(unittest.TestCase):
         self.assertIn("setCustomBotBadge", content)
         self.assertIn("createForumTopic", content)
         self.assertEqual(len(self.tb.pending_files), 1)
+
+
+    def test_intent_routing_automations_future_actions_and_anti_hallucination(self) -> None:
+        from llm_client import LLMResponse
+
+        # 1. Natural language intent routing
+        self.assertIn("telegram_admin", classify_intents("Kick @Lord_60o"))
+        self.assertIn("automations", classify_intents("Can u welcome whenever a new member joins here"))
+        self.assertIn("automations", classify_intents("Accept the pending join request"))
+        self.assertIn("telegram_api", {t["name"] for t in select_tools_for_intents(classify_intents("Accept the pending join request"), TOOL_SCHEMAS)})
+
+        # 2. Reaction shorthand normalization & previous_message_id fallback
+        with patch.object(self.tb, "_tg_post_with_retry", return_value={"ok": True, "result": True}) as mock_post:
+            self.tb.set_turn_context(chat_id=-1001, is_owner=True, message_id=60, reply_to_message_id=0, previous_message_id=58)
+            rx_res = self.tb.telegram_api("setMessageReaction", {"chat_id": -1001, "reaction": "😁"})
+            self.assertTrue(rx_res["ok"])
+            sent = mock_post.call_args[0][1]
+            self.assertEqual(sent["message_id"], 58)
+            self.assertEqual(sent["reaction"], [{"type": "emoji", "emoji": "😁"}])
+
+        # 3. @username resolution and clean validation error when unseen
+        self.mem.remember("_seen_user_lord_60o", "123456789")
+        with patch.object(self.tb, "_tg_post_with_retry", return_value={"ok": True, "result": True}) as mock_post:
+            ban_res = self.tb.telegram_api("banChatMember", {"chat_id": -1001, "user_id": "@Lord_60o"})
+            self.assertTrue(ban_res["ok"])
+            self.assertEqual(mock_post.call_args[0][1]["user_id"], 123456789)
+
+        with patch.object(self.tb, "_tg_post_with_retry") as mock_post:
+            bad_ban = self.tb.telegram_api("banChatMember", {"chat_id": -1001, "user_id": "@UnknownUser999"})
+            self.assertFalse(bad_ban["ok"])
+            self.assertTrue(bad_ban.get("validation_error"))
+            mock_post.assert_not_called()
+
+        # 4. welcome_member, telegram_action automation, and scheduled future telegram_method
+        w_res = self.tb.create_automation(
+            trigger_type="member_join",
+            action_type="welcome_member",
+            chat_id=-1001,
+            message_text="Welcome {name}!",
+        )
+        self.assertEqual(w_res["status"], "automation_created")
+
+        ta_res = self.tb.create_automation(
+            trigger_type="message",
+            action_type="telegram_action",
+            chat_id=-1001,
+            keyword_filter="hi",
+            telegram_method="setMessageReaction",
+            telegram_params={"reaction": [{"type": "emoji", "emoji": "🔥"}]},
+        )
+        self.assertEqual(ta_res["status"], "automation_created")
+
+        sched_act = self.tb.schedule_reminder(
+            message="Unban later",
+            delay_seconds=60,
+            target_chat_id=-1001,
+            telegram_method="unbanChatMember",
+            telegram_params={"user_id": 123456789},
+        )
+        self.assertEqual(sched_act["status"], "scheduled")
+
+        # 5. Fake claim without tool call is blocked for approved / kicked
+        with patch.object(
+            self.agent.llm,
+            "generate",
+            side_effect=[
+                LLMResponse(text="I've kicked @Lord_60o from the group.", tool_calls=[]),
+                LLMResponse(text="I've kicked @Lord_60o from the group.", tool_calls=[]),
+            ],
+        ):
+            resp = self.agent.run_turn(
+                chat_id=-1001,
+                user_message="Kick @Lord_60o",
+                chat_type="supergroup",
+                chat_ctx={"chat_id": -1001, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertNotIn("i've kicked", resp.text.lower())
 
 if __name__ == "__main__":
     unittest.main()

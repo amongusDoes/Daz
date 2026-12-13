@@ -373,13 +373,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "create_automation",
-        "description": "Create an autonomous event-driven rule: auto-accept join requests, notify owner when someone texts in a group, or auto-promote someone to admin on join.",
+        "description": "Create an autonomous event-driven rule: auto-accept join requests, welcome new members, send messages on triggers, notify owner, auto-promote to admin, or run any future Telegram Bot API action.",
         "parameters": {
             "type": "object",
             "properties": {
                 "trigger_type": {"type": "string", "description": "'join_request', 'message', or 'member_join'"},
-                "action_type": {"type": "string", "description": "'approve_join_request', 'notify_owner', or 'promote_admin'"},
-                "chat_id": {"type": "integer", "description": "Target group chat_id (0 for any)"},
+                "action_type": {"type": "string", "description": "'approve_join_request', 'notify_owner', 'promote_admin', 'welcome_member', 'send_message', or 'telegram_action'"},
+                "chat_id": {"type": "integer", "description": "Target group chat_id (defaults to current chat if 0)"},
                 "target_user_id": {"type": "integer", "description": "Specific user ID (0 for anyone)"},
                 "target_username": {"type": "string", "description": "Optional target username without @"},
                 "target_name": {"type": "string", "description": "Optional target display name"},
@@ -388,6 +388,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "notify_owner": {"type": "boolean", "description": "Whether to DM the owner when the rule fires (default true)"},
                 "full_admin": {"type": "boolean", "description": "For promote_admin: grant all admin rights"},
                 "admin_rights": {"type": "object", "description": "For promote_admin: specific Telegram ChatAdministratorRights booleans"},
+                "message_text": {"type": "string", "description": "For welcome_member/send_message: text to send (supports {name}, {username}, {chat})"},
+                "telegram_method": {"type": "string", "description": "For telegram_action: any Telegram Bot API method name to run when triggered"},
+                "telegram_params": {"type": "object", "description": "For telegram_action: parameters dict (supports {chat_id}, {user_id}, {message_id}, {name}, {username})"},
             },
             "required": ["trigger_type", "action_type"],
         },
@@ -408,17 +411,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "schedule_reminder",
-        "description": "Schedule a message or reminder to be sent after delay_seconds or at an ISO-8601 timestamp (run_at_iso).",
+        "description": "Schedule a future message, reminder, or any Telegram Bot API action to execute after delay_seconds or at an ISO-8601 timestamp.",
         "parameters": {
             "type": "object",
             "properties": {
-                "message": {"type": "string", "description": "Reminder or message text to send"},
+                "message": {"type": "string", "description": "Reminder/message text to send (or label when telegram_method is set)"},
                 "delay_seconds": {"type": "integer", "description": "Delay in seconds (e.g. 60 for 1 min, 3600 for 1 hr)"},
                 "run_at_iso": {"type": "string", "description": "ISO-8601 timestamp (e.g. '2026-12-10T18:30:00+00:00')"},
-                "target_chat_id": {"type": "integer", "description": "Target chat ID (defaults to owner DM if 0)"},
+                "target_chat_id": {"type": "integer", "description": "Target chat ID (defaults to current chat or owner DM if 0)"},
                 "repeat_seconds": {"type": "integer", "description": "Optional repeat interval in seconds (0 = one-time)"},
+                "telegram_method": {"type": "string", "description": "Optional Telegram Bot API method to execute at that future time"},
+                "telegram_params": {"type": "object", "description": "Optional parameters dict for telegram_method"},
             },
-            "required": ["message"],
         },
     },
     {
