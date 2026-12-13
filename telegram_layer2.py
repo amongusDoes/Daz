@@ -176,6 +176,8 @@ class DynamicMethodRegistry:
         self._methods: dict[str, dict[str, Any]] = {}
         self._lower_index: dict[str, str] = {}
         self._query_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._docs_bot_down_until: float = 0.0
+        self._core_docs_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._load_initial()
 
     def _load_initial(self) -> None:
@@ -357,6 +359,10 @@ class DynamicMethodRegistry:
         fetch_error = ""
         url = f"{DOCS_SEARCH_URL}{quote_plus(q)}"
         try:
+            # Circuit breaker: the free-tier docs-bot host cold-starts / times out often.
+            # After a failure, skip it for 10 minutes instead of paying the timeout every time.
+            if time.time() < self._docs_bot_down_until:
+                raise RuntimeError("docs-bot temporarily skipped (recent failure)")
             resp = self._http_getter().get(url, timeout=3.5, headers={"User-Agent": "DazAIAgent/1.0"})
             resp.raise_for_status()
             ctype = (resp.headers.get("content-type") or "").lower()
@@ -380,13 +386,23 @@ class DynamicMethodRegistry:
                 discovered_items = self._parse_docs_html(resp.text)
         except Exception as exc:
             fetch_error = str(exc)
+            if "temporarily skipped" not in fetch_error:
+                self._docs_bot_down_until = time.time() + 600
 
         # Fallback to official core.telegram.org/bots/api if docs-bot failed or returned nothing
         if not discovered_items:
             try:
-                core_resp = self._http_getter().get(CORE_DOCS_URL, timeout=3.5, headers={"User-Agent": "DazAIAgent/1.0"})
-                if core_resp.ok:
-                    all_core = self._parse_docs_html(core_resp.text)
+                with self._lock:
+                    core_cached = self._core_docs_cache
+                if core_cached and (time.time() - core_cached[0]) < 3600:
+                    all_core = core_cached[1]
+                else:
+                    core_resp = self._http_getter().get(CORE_DOCS_URL, timeout=6, headers={"User-Agent": "DazAIAgent/1.0"})
+                    all_core = self._parse_docs_html(core_resp.text) if core_resp.ok else []
+                    if all_core:
+                        with self._lock:
+                            self._core_docs_cache = (time.time(), all_core)
+                if all_core:
                     q_tokens = [t for t in re.split(r"[\s_-]+", q.lower()) if t]
                     for item in all_core:
                         hay = f"{item['name']} {item.get('description', '')}".lower()
@@ -833,18 +849,23 @@ class TelegramExecutionLayer:
                 err["hint"] = "Missing Telegram permission or admin right. Tell the user clearly which permission is needed."
 
             if err.get("error_code") in (400, 404):
-                disc = self.registry.discover(req.method)
-                methods = disc.get("methods") or []
-                if err.get("error_code") == 404 and methods:
-                    err["suggested_methods"] = [m["name"] for m in methods[:10]]
-                    err["docs_url"] = disc.get("docs_url", DOCS_SEARCH_URL)
-                elif err.get("error_code") == 400:
-                    spec = self.registry.get(req.method)
-                    if spec:
-                        err["expected_params"] = {
-                            "required": spec.get("required", []),
-                            "optional": spec.get("optional", []),
-                        }
+                # Never block on the network here. A 400 on a known method (e.g. "not enough rights")
+                # needs no docs lookup, and a 404 only needs local fuzzy suggestions.
+                spec = self.registry.get(req.method)
+                if err.get("error_code") == 404 and spec is None:
+                    close = difflib.get_close_matches(
+                        req.method.lower(), list(self.registry._lower_index.keys()), n=8, cutoff=0.5
+                    )
+                    if close:
+                        err["suggested_methods"] = [self.registry._lower_index[c] for c in close]
+                    err["docs_url"] = CORE_DOCS_URL
+                    # Warm the registry for next time without making this reply wait.
+                    threading.Thread(target=self.registry.discover, args=(req.method,), daemon=True).start()
+                elif spec:
+                    err["expected_params"] = {
+                        "required": spec.get("required", []),
+                        "optional": spec.get("optional", []),
+                    }
 
             self._log_activity(req, ok=False, summary=f"Telegram {req.method} failed: {err['description']}", details={"method": req.method, "error_code": err.get("error_code"), "permission_issue": bool(err.get("permission_issue"))})
             return err

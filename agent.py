@@ -584,6 +584,15 @@ def select_tools_for_intents(intents: set[str], all_schemas: list[dict[str, Any]
     return [t for t in all_schemas if t["name"] in allowed_names]
 
 
+# Simple Telegram setters whose success needs no LLM wording: reply instantly.
+FAST_REPLY_TG_METHODS = {
+    "setmyname", "setmydescription", "setmyshortdescription", "setmyprofilephoto",
+    "removemyprofilephoto", "setmycommands", "deletemycommands",
+    "setchattitle", "setchatdescription", "setchatphoto", "deletechatphoto",
+    "pinchatmessage", "unpinchatmessage", "unpinallchatmessages",
+}
+
+
 class DazAgent:
     """Autonomous Telegram AI Agent named Daz."""
 
@@ -911,6 +920,10 @@ class DazAgent:
                 "deletechatphoto": "Done. Removed the group photo.",
                 "pinchatmessage": "Done. Pinned the message.",
                 "unpinchatmessage": "Done. Unpinned the message.",
+                "unpinallchatmessages": "Done. Unpinned all messages.",
+                "removemyprofilephoto": "Done. Removed my profile photo.",
+                "setmycommands": "Done. Updated my command list.",
+                "deletemycommands": "Done. Cleared my command list.",
             }
             return friendly.get(ml, f"Done ({method}).")
         desc = result.get("description") or "Telegram API error"
@@ -1109,6 +1122,7 @@ class DazAgent:
 
             nudge_count = 0
             duplicate_detected = False
+            step_outcomes: list[tuple[str, str | None, Any, bool]] = []
             for call in llm_resp.tool_calls:
                 sig = (call.name, json.dumps(call.arguments, sort_keys=True, ensure_ascii=False))
                 if sig in seen_calls:
@@ -1182,6 +1196,7 @@ class DazAgent:
                 call_failed = isinstance(result, dict) and (
                     result.get("ok") is False or bool(result.get("error"))
                 )
+                step_outcomes.append((call.name, tg_method, result, call_failed))
                 self._last_action_by_chat[chat_id] = (call.name, str(tg_method or call.name), call_failed)
                 if call_failed:
                     prior_failed_call = (call.name, str(tg_method or call.name))
@@ -1214,6 +1229,36 @@ class DazAgent:
 
             if duplicate_detected:
                 break
+
+            # Fast path: one simple, successful Telegram setting change -> answer instantly
+            # instead of paying for another full LLM round-trip just to say "Done".
+            if (
+                self.config.fast_tg_reply
+                and not is_multi_request
+                and not chat_ctx.get("is_trainer_bridge")
+                and len(step_outcomes) == 1
+            ):
+                f_name, f_method, f_result, f_failed = step_outcomes[0]
+                # Prefer the canonical method name Layer 2 resolved (handles aliases like setBotName).
+                f_canon = str((f_result or {}).get("method") or f_method or "").strip() if isinstance(f_result, dict) else ""
+                if (
+                    f_name == "telegram_api"
+                    and f_canon
+                    and f_canon.lower() in FAST_REPLY_TG_METHODS
+                    and not f_failed
+                    and isinstance(f_result, dict)
+                    and f_result.get("ok") is True
+                    and not f_result.get("deduplicated")
+                ):
+                    fast_text = self._format_telegram_result(f_canon, f_result)
+                    turn_trace.append({"final_text": fast_text, "fast_path": True})
+                    self.last_trace = turn_trace
+                    self._bg_executor.submit(self.memory.add_message, chat_id, "assistant", fast_text)
+                    return AgentResponse(
+                        text=fast_text,
+                        attachments=list(self.toolbox.pending_files),
+                        restart_requested=self.toolbox.restart_requested,
+                    )
 
         # Final tool-less synthesis pass so we never dump "Reached max workflow steps" when we can answer directly
         try:

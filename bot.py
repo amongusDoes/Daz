@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import html
 import json
 import logging
@@ -610,7 +611,9 @@ async def _process_message_automations(
     if not msg or not chat or not user or chat.type == ChatType.PRIVATE:
         return
     msg_text = (msg.text or msg.caption or "").strip()
-    rules = memory.get_matching_automations("message", chat.id, user.id, user.username or "")
+    rules = await asyncio.to_thread(
+        memory.get_matching_automations, "message", chat.id, user.id, user.username or ""
+    )
     if not rules:
         return
     sender_label = user.full_name or user.first_name or str(user.id)
@@ -621,7 +624,7 @@ async def _process_message_automations(
         kw = str(rule.get("keyword_filter") or "").strip()
         if kw and kw.lower() not in msg_text.lower():
             continue
-        memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+        await asyncio.to_thread(memory.mark_automation_fired, rule["id"], bool(rule.get("one_shot")))
         if rule.get("notify_owner", 1):
             preview = msg_text or "[media/non-text message]"
             await _notify_owners(
@@ -706,7 +709,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 if not should_reply:
                     if obs_text:
                         sender_label = user.full_name or user.first_name or str(user.id)
-                        memory.observe_group_message(chat.id, sender_label, obs_text)
+                        await asyncio.to_thread(memory.observe_group_message, chat.id, sender_label, obs_text)
                     return
             prompt = cleaned
 
@@ -931,7 +934,7 @@ async def _reminder_worker(application: Application) -> None:
     while True:
         try:
             now_ts = time.time()
-            due = memory.get_due_tasks(now_ts)
+            due = await asyncio.to_thread(memory.get_due_tasks, now_ts)
             for task in due:
                 try:
                     tcid = int(task["target_chat_id"])
@@ -939,8 +942,9 @@ async def _reminder_worker(application: Application) -> None:
                         chat_id=tcid,
                         text=f"⏰ {task['message']}",
                     )
-                    memory.add_message(tcid, "assistant", f"[Scheduled reminder #{task['id']}]: ⏰ {task['message']}")
-                    memory.log_activity(
+                    await asyncio.to_thread(memory.add_message, tcid, "assistant", f"[Scheduled reminder #{task['id']}]: ⏰ {task['message']}")
+                    await asyncio.to_thread(
+                        memory.log_activity,
                         chat_id=tcid,
                         action_type="scheduled_reminder_fired",
                         summary=f"Sent scheduled reminder #{task['id']}: {str(task['message'])[:150]}",
@@ -965,6 +969,12 @@ async def _reminder_worker(application: Application) -> None:
 
 
 async def _post_init(application: Application) -> None:
+    # Each agent turn occupies one worker thread for its whole duration (LLM calls, tools).
+    # The default pool is only min(32, cpu+4) threads, which is ~5 on small hosts, so a few
+    # long turns would queue everything else (reminders, DB lookups, other chats).
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=32, thread_name_prefix="daz_worker")
+    )
     await application.bot.delete_webhook(drop_pending_updates=True)
     memory: MemoryStore = application.bot_data["memory"]
     memory.remember("_daz_bot_id", str(application.bot.id))
@@ -1003,6 +1013,13 @@ def main() -> None:
         Application.builder()
         .token(config.telegram_bot_token)
         .concurrent_updates(True)
+        .connection_pool_size(32)
+        .pool_timeout(10.0)
+        .connect_timeout(10.0)
+        .read_timeout(20.0)
+        .write_timeout(30.0)
+        .get_updates_connection_pool_size(2)
+        .get_updates_read_timeout(20.0)
         .post_init(_post_init)
         .build()
     )
