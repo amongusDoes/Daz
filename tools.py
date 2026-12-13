@@ -325,6 +325,46 @@ class AgentToolbox:
         """Layer 1 discovery tool: search docs-bot-ycm4.onrender.com and the dynamic registry for Telegram Bot API methods and parameters."""
         return self.tg_layer2.registry.discover(query)
 
+    def save_telegram_method(
+        self,
+        method: str,
+        required_params: list[str] | None = None,
+        optional_params: list[str] | None = None,
+        description: str = "",
+        requires_owner: bool | None = None,
+        alias_for: str = "",
+    ) -> dict[str, Any]:
+        """Register or update a Telegram Bot API method or command alias in Layer 2 for instant execution."""
+        if not self.turn_is_owner:
+            return {"ok": False, "error": "Only the bot owner can save new Telegram methods."}
+        return self.tg_layer2.registry.register_custom_method(
+            method=method,
+            required=required_params,
+            optional=optional_params,
+            description=description,
+            requires_owner=requires_owner,
+            alias_for=alias_for,
+        )
+
+    def export_telegram_methods(
+        self,
+        filename: str = "telegram_methods_catalog.md",
+        queue_file: bool = True,
+    ) -> dict[str, Any]:
+        """Export all registered Telegram Bot API methods to a file in the workspace and send it to chat."""
+        md = self.tg_layer2.registry.export_methods_markdown()
+        safe_name = Path(filename or "telegram_methods_catalog.md").name or "telegram_methods_catalog.md"
+        target = self._resolve_path(safe_name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(md, encoding="utf-8")
+        count = len(self.tg_layer2.registry.list_methods())
+        if queue_file:
+            self.pending_files.append({
+                "path": str(target),
+                "caption": f"All {count} registered Telegram Bot API methods.",
+            })
+        return {"ok": True, "count": count, "path": str(target), "filename": target.name}
+
     def telegram_api(
         self,
         method: str,
