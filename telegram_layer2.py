@@ -693,6 +693,7 @@ class TelegramExecutionLayer:
         turn_media_path: str = "",
         current_message_id: int = 0,
         reply_to_message_id: int = 0,
+        previous_message_id: int = 0,
         force: bool = False,
     ) -> ParsedTelegramRequest:
         raw_method = (method or "").strip().lstrip("/")
@@ -737,6 +738,52 @@ class TelegramExecutionLayer:
         ml = canon.lower()
         require_jpg = ml == "setmyprofilephoto"
 
+        # Normalize setMessageReaction emoji shorthand (e.g. "😁" or ["😁"] -> [{"type": "emoji", "emoji": "😁"}])
+        if ml == "setmessagereaction" and "reaction" in parsed_params:
+            rx = parsed_params["reaction"]
+            if isinstance(rx, str) and rx.strip():
+                parsed_params["reaction"] = [{"type": "emoji", "emoji": rx.strip()}]
+            elif isinstance(rx, list):
+                norm_rx = []
+                for item in rx:
+                    if isinstance(item, str) and item.strip():
+                        norm_rx.append({"type": "emoji", "emoji": item.strip()})
+                    elif isinstance(item, dict):
+                        norm_rx.append(item)
+                if norm_rx:
+                    parsed_params["reaction"] = norm_rx
+
+        # Resolve @username in user_id (or username param) from seen users in memory
+        raw_uid = parsed_params.get("user_id")
+        if isinstance(raw_uid, str) and raw_uid.strip():
+            uid_s = raw_uid.strip()
+            if uid_s.lstrip("-").isdigit():
+                parsed_params["user_id"] = int(uid_s)
+            else:
+                uname = uid_s.lstrip("@").lower()
+                if self._memory is not None and hasattr(self._memory, "recall"):
+                    seen = self._memory.recall(f"_seen_user_{uname}").get("value")
+                    if seen and str(seen).lstrip("-").isdigit():
+                        parsed_params["user_id"] = int(seen)
+        elif not raw_uid and isinstance(parsed_params.get("username"), str):
+            uname = parsed_params["username"].strip().lstrip("@").lower()
+            if uname and self._memory is not None and hasattr(self._memory, "recall"):
+                seen = self._memory.recall(f"_seen_user_{uname}").get("value")
+                if seen and str(seen).lstrip("-").isdigit():
+                    parsed_params["user_id"] = int(seen)
+
+        # Fallback for approveChatJoinRequest / declineChatJoinRequest if user_id omitted and a recent pending join exists
+        if ml in {"approvechatjoinrequest", "declinechatjoinrequest"} and not parsed_params.get("user_id") and chat_id:
+            if self._memory is not None and hasattr(self._memory, "recall"):
+                pj_raw = self._memory.recall(f"_pending_join_{int(chat_id)}").get("value")
+                if pj_raw:
+                    try:
+                        pj = json.loads(pj_raw)
+                        if pj.get("user_id"):
+                            parsed_params["user_id"] = int(pj["user_id"])
+                    except Exception:
+                        pass
+
         # Context fallback for chat_id if required or placeholder
         raw_cid = parsed_params.get("chat_id")
         if (not raw_cid or (isinstance(raw_cid, str) and raw_cid.strip().startswith("<"))) and chat_id:
@@ -751,7 +798,7 @@ class TelegramExecutionLayer:
         # Context fallback for message_id if missing or placeholder (<message_id>)
         raw_mid = parsed_params.get("message_id")
         is_mid_missing = raw_mid is None or raw_mid == "" or raw_mid == 0 or (isinstance(raw_mid, str) and raw_mid.strip().startswith("<"))
-        fallback_mid = int(reply_to_message_id or current_message_id or 0)
+        fallback_mid = int(reply_to_message_id or previous_message_id or current_message_id or 0)
         if is_mid_missing and fallback_mid:
             if (spec and "message_id" in spec.get("required", [])) or ml in {
                 "pinchatmessage", "unpinchatmessage", "deletemessage", "setmessagereaction",
@@ -855,6 +902,20 @@ class TelegramExecutionLayer:
                 "permission_issue": True,
                 "description": f"Permission denied: only the bot owner can execute {req.method}.",
             }
+
+        # Ensure user_id is numeric if provided as an unresolved @username
+        if "user_id" in req.params and req.params["user_id"] is not None:
+            uid_val = req.params["user_id"]
+            if isinstance(uid_val, str) and not uid_val.strip().lstrip("-").isdigit():
+                return {
+                    "ok": False,
+                    "error_code": 400,
+                    "validation_error": True,
+                    "description": (
+                        f"Cannot resolve '{uid_val}' to a numeric Telegram user_id yet. "
+                        "Reply directly to that user's message or provide their numeric user_id."
+                    ),
+                }
 
         # Parameter check from dynamic registry
         if req.spec and req.spec.get("required"):
@@ -1107,6 +1168,7 @@ class TelegramExecutionLayer:
         turn_media_path: str = "",
         current_message_id: int = 0,
         reply_to_message_id: int = 0,
+        previous_message_id: int = 0,
         force: bool = False,
     ) -> dict[str, Any]:
         # Task 1: Receive and parse
@@ -1119,6 +1181,7 @@ class TelegramExecutionLayer:
             turn_media_path=turn_media_path,
             current_message_id=current_message_id,
             reply_to_message_id=reply_to_message_id,
+            previous_message_id=previous_message_id,
             force=force,
         )
 
