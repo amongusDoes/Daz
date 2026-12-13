@@ -47,6 +47,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 _BRIDGE_CONTEXT: dict[str, object] = {}
 _LAST_RANDOM_REPLY_AT: dict[int, float] = {}
 _BOT_CONSECUTIVE_TURNS: dict[int, int] = {}
+_LAST_MSG_ID_BY_CHAT: dict[int, int] = {}
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
@@ -621,6 +622,71 @@ async def _notify_owners(bot, owner_ids: set[int], message: str) -> None:
             logger.warning("Failed to notify owner %s: %s", oid, exc)
 
 
+def _render_auto_template(val: object, vars_map: dict[str, object]) -> object:
+    if isinstance(val, str):
+        out = val
+        for k, v in vars_map.items():
+            out = out.replace("{" + k + "}", str(v))
+        return out
+    if isinstance(val, dict):
+        return {k: _render_auto_template(v, vars_map) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_render_auto_template(x, vars_map) for x in val]
+    return val
+
+
+async def _run_extra_automation(
+    rule: dict,
+    bot,
+    agent: DazAgent | None,
+    memory: MemoryStore,
+    config: Config,
+    chat_id: int,
+    chat_title: str,
+    user,
+    message_id: int = 0,
+) -> bool:
+    atype = str(rule.get("action_type") or "").strip().lower()
+    if atype not in {"welcome_member", "send_message", "telegram_action"}:
+        return False
+    try:
+        params = json.loads(rule.get("params_json") or "{}")
+    except Exception:
+        params = {}
+    uname = (getattr(user, "username", "") or "").lstrip("@")
+    disp = getattr(user, "full_name", None) or getattr(user, "first_name", None) or str(getattr(user, "id", ""))
+    vars_map = {
+        "chat_id": chat_id,
+        "chat": chat_title or str(chat_id),
+        "user_id": getattr(user, "id", 0) or 0,
+        "username": f"@{uname}" if uname else disp,
+        "name": disp,
+        "message_id": message_id or 0,
+    }
+    try:
+        if atype in {"welcome_member", "send_message"}:
+            txt = str(_render_auto_template(params.get("message_text") or "Welcome to {chat}, {name}!", vars_map))
+            await bot.send_message(chat_id=chat_id, text=txt)
+        elif atype == "telegram_action" and agent is not None:
+            t_method = str(params.get("telegram_method") or "").strip()
+            t_params = _render_auto_template(params.get("telegram_params") or {}, vars_map)
+            if isinstance(t_params, dict):
+                t_params.setdefault("chat_id", chat_id)
+                await asyncio.to_thread(agent.toolbox.telegram_api, t_method, t_params)
+        memory.mark_automation_fired(rule["id"], deactivate=bool(rule.get("one_shot")))
+        memory.log_activity(
+            chat_id=chat_id,
+            action_type=f"automation_{atype}",
+            summary=f"Executed automation #{rule['id']} ({atype}) for {disp}",
+            details={"rule_id": rule["id"], "user_id": vars_map["user_id"]},
+            source="automation",
+        )
+        return True
+    except Exception as exc:
+        logger.warning("Automation #%s (%s) failed: %s", rule.get("id"), atype, exc)
+        return False
+
+
 async def _process_message_automations(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -646,6 +712,14 @@ async def _process_message_automations(
         kw = str(rule.get("keyword_filter") or "").strip()
         if kw and kw.lower() not in msg_text.lower():
             continue
+        atype = str(rule.get("action_type") or "").strip().lower()
+        if atype in {"welcome_member", "send_message", "telegram_action"}:
+            agent_ref = context.bot_data.get("agent")
+            await _run_extra_automation(
+                rule, context.bot, agent_ref, memory, config,
+                chat.id, chat.title or str(chat.id), user, message_id=msg.message_id,
+            )
+            continue
         await asyncio.to_thread(memory.mark_automation_fired, rule["id"], bool(rule.get("one_shot")))
         if rule.get("notify_owner", 1):
             preview = msg_text or "[media/non-text message]"
@@ -665,6 +739,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     user = update.effective_user
     if not msg or not chat or not user or user.id == context.bot.id:
         return
+    prev_msg_id = _LAST_MSG_ID_BY_CHAT.get(chat.id, 0)
+    _LAST_MSG_ID_BY_CHAT[chat.id] = msg.message_id
+    if user.username:
+        memory.remember(f"_seen_user_{user.username.lstrip('@').lower()}", str(user.id))
 
     is_trainer_bot = False
     if user.is_bot:
@@ -836,6 +914,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "is_owner": is_own,
         "message_id": msg.message_id,
         "reply_to_message_id": replied.message_id if replied else 0,
+        "previous_message_id": prev_msg_id,
         "latest_media_path": latest_media_path,
     }
     asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))
@@ -877,8 +956,20 @@ async def handle_chat_join_request(update: Update, context: ContextTypes.DEFAULT
     config: Config = context.bot_data["config"]
     memory: MemoryStore = context.bot_data["memory"]
     u = req.from_user
+    if u.username:
+        memory.remember(f"_seen_user_{u.username.lstrip('@').lower()}", str(u.id))
+    memory.remember(
+        f"_pending_join_{req.chat.id}",
+        json.dumps({"user_id": u.id, "username": u.username or "", "name": u.full_name or u.first_name or ""}),
+    )
     rules = memory.get_matching_automations("join_request", req.chat.id, u.id, u.username or "")
     for rule in rules:
+        if str(rule.get("action_type") or "").lower() in {"welcome_member", "send_message", "telegram_action"}:
+            await _run_extra_automation(
+                rule, context.bot, context.bot_data.get("agent"), memory, config,
+                req.chat.id, req.chat.title or str(req.chat.id), u,
+            )
+            continue
         if rule.get("action_type") == "approve_join_request":
             try:
                 await context.bot.approve_chat_join_request(chat_id=req.chat.id, user_id=u.id)
@@ -919,8 +1010,16 @@ async def handle_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE)
     config: Config = context.bot_data["config"]
     memory: MemoryStore = context.bot_data["memory"]
     u = cm.new_chat_member.user
+    if u.username:
+        memory.remember(f"_seen_user_{u.username.lstrip('@').lower()}", str(u.id))
     rules = memory.get_matching_automations("member_join", cm.chat.id, u.id, u.username or "")
     for rule in rules:
+        if str(rule.get("action_type") or "").lower() in {"welcome_member", "send_message", "telegram_action"}:
+            await _run_extra_automation(
+                rule, context.bot, context.bot_data.get("agent"), memory, config,
+                cm.chat.id, cm.chat.title or str(cm.chat.id), u,
+            )
+            continue
         if rule.get("action_type") == "promote_admin":
             try:
                 params = json.loads(rule.get("params_json") or "{}")
@@ -960,10 +1059,20 @@ async def _reminder_worker(application: Application) -> None:
             for task in due:
                 try:
                     tcid = int(task["target_chat_id"])
-                    await application.bot.send_message(
-                        chat_id=tcid,
-                        text=f"⏰ {task['message']}",
-                    )
+                    raw_msg = str(task["message"] or "")
+                    if raw_msg.startswith("__TG_ACTION__:"):
+                        act_payload = json.loads(raw_msg[len("__TG_ACTION__:"):])
+                        agent_ref: DazAgent | None = application.bot_data.get("agent")
+                        if agent_ref is not None:
+                            t_method = str(act_payload.get("method") or "").strip()
+                            t_params = dict(act_payload.get("params") or {})
+                            t_params.setdefault("chat_id", tcid)
+                            await asyncio.to_thread(agent_ref.toolbox.telegram_api, t_method, t_params)
+                    else:
+                        await application.bot.send_message(
+                            chat_id=tcid,
+                            text=f"⏰ {raw_msg}",
+                        )
                     await asyncio.to_thread(memory.add_message, tcid, "assistant", f"[Scheduled reminder #{task['id']}]: ⏰ {task['message']}")
                     await asyncio.to_thread(
                         memory.log_activity,
