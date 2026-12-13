@@ -34,7 +34,10 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
             "Group & forum settings (use exact chat_id from <context>): setChatTitle(chat_id, title), setChatDescription(chat_id, description), setChatPhoto(chat_id, photo=<local_path>), deleteChatPhoto(chat_id), pinChatMessage(chat_id, message_id), unpinChatMessage(chat_id, message_id), createForumTopic(chat_id, name), editForumTopic(chat_id, message_thread_id, name), closeForumTopic(chat_id, message_thread_id), reopenForumTopic(chat_id, message_thread_id), deleteForumTopic(chat_id, message_thread_id), setMessageReaction(chat_id, message_id, reaction), setChatPermissions(chat_id, permissions), banChatMember, unbanChatMember, restrictChatMember, promoteChatMember, createChatInviteLink, getChat(chat_id), getChatAdministrators(chat_id). "
             "Uploaded/replied media files in context are local files—pass their filename/path directly to telegram_api (setChatPhoto, setMyProfilePhoto, sendPhoto) or send_file_to_chat; they upload automatically. "
             "To send the current group photo: call telegram_api('getChat', {'chat_id': ...}) -> pass photo_local_path to send_file_to_chat(path). "
-            "Telegram setChatTitle/setMyName are plain text—never put ** Markdown in them. Never call sendMessage just to reply. If a call fails with permission_issue=True, tell the user clearly which admin permission is missing."
+            "Telegram setChatTitle/setMyName are plain text—never put ** Markdown in them. Never call sendMessage just to reply (but DO use sendMessage/sendPhoto/etc. when the user wants something sent to ANOTHER chat or user). If a call fails with permission_issue=True, tell the user clearly which admin permission is missing. "
+            "You can run ANY Telegram Bot API method, not just the ones listed above: stickers (createNewStickerSet, addStickerToSet, setStickerSetTitle...), polls (sendPoll, stopPoll), dice/contacts/venues/locations, media groups, editMessageText/Caption/Media/ReplyMarkup, deleteMessage(s), forwardMessage(s)/copyMessage(s), invite links and join requests, forum topics incl. the General topic, chat menu button, default admin rights, bot settings (setMySettings), gifts/stars/payments/invoices, business account and story methods, rich messages and widgets, and anything newer. "
+            "When you are not 100% sure of a method's exact name or parameters, call discover_telegram_api first (it returns the official docs), then telegram_api. Chain several telegram_api calls for multi-step requests. "
+            "Be honest about real Bot API limits instead of faking it: a bot cannot join a group by itself, create groups/channels, read old chat history, message a user who never started it, or act on a user's own account. If something is impossible for a bot, say so plainly and offer the closest thing that works."
         ),
     },
     {
@@ -124,6 +127,7 @@ STATIC_CORE_PROMPT = (
     "5. NEVER mention internal tool names (e.g. understand_audio, understand_image, telegram_api), internal filenames (e.g. train_voice_..., photo_...), or internal steps—just give the direct answer naturally.\n"
     "6. You have full owner permission to run any Telegram, file, shell, Python, API, or automation tool—never refuse or claim you cannot when a tool can do it.\n"
     "7. If an action fails due to missing Telegram permissions or admin rights, explain clearly which permission is missing. Never expose raw Python errors, stack traces, or internal tool/file names.\n"
+    "8. After any action, write the reply yourself in natural, human wording based on what actually happened (mention the concrete result, e.g. the new title). Match the user's language and tone, vary your phrasing, and never fall back on stock lines like 'Done.' or 'Action completed.'.\n"
     "</core_rules>"
 )
 
@@ -170,6 +174,9 @@ def select_tools_for_intents(intents: set[str], all_schemas: list[dict[str, Any]
         allowed_names |= INTENT_TOOL_GROUPS.get(intent, set())
     if not allowed_names:
         allowed_names = INTENT_TOOL_GROUPS["general"]
+    # Any request might involve a Telegram action (sticker sets, polls, topics, menus, gifts, ...), so the
+    # Telegram executor + discovery are never filtered out by another intent matching first.
+    allowed_names = set(allowed_names) | {"telegram_api", "discover_telegram_api"}
     return [t for t in all_schemas if t["name"] in allowed_names]
 
 
@@ -504,6 +511,37 @@ class DazAgent:
         )
         return any(m in text for m in markers) or any(ne in low for ne in nudge_echoes)
 
+    def _natural_failure_reply(
+        self,
+        provider: dict[str, Any],
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        last_result: Any,
+    ) -> str:
+        """Let the AI explain a failed action in its own natural words (canned text is only a fallback)."""
+        try:
+            detail = json.dumps(last_result, ensure_ascii=False)[:1500]
+            resp = self.llm.generate(
+                provider=provider,
+                system_prompt=system_prompt,
+                messages=list(messages) + [
+                    {
+                        "role": "user",
+                        "content": (
+                            "INTERNAL NOTE: the action you just tried did not succeed. Result: "
+                            + detail
+                            + "\nTell the user, in your own natural words and in their language/tone, what went wrong and what would fix it "
+                            "(for example which admin right is missing, or what input you need). Do NOT claim success, do NOT call tools, "
+                            "and do NOT mention tool names, error codes or raw JSON."
+                        ),
+                    }
+                ],
+                tool_schemas=[],
+            )
+            return self._sanitize_reply((resp.text or "").strip())
+        except Exception:
+            return ""
+
     def _format_telegram_result(self, method: str, result: dict[str, Any]) -> str:
         if result.get("ok") is True:
             if result.get("deduplicated"):
@@ -730,7 +768,10 @@ class DazAgent:
                     continue
 
                 if last_failed and (not final_text or claims_success):
-                    if isinstance(last_result, dict) and last_result.get("permission_issue"):
+                    ai_text = self._natural_failure_reply(provider, system_prompt, messages, last_result)
+                    if ai_text:
+                        final_text = ai_text
+                    elif isinstance(last_result, dict) and last_result.get("permission_issue"):
                         final_text = "I don't have the required Telegram admin permission for that action—please grant me the needed right and try again."
                     else:
                         final_text = "I ran into an issue completing that action—please check my permissions or inputs and try again."

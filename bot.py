@@ -1106,6 +1106,15 @@ async def _post_init(application: Application) -> None:
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=32, thread_name_prefix="daz_worker")
     )
+    # Load every method from Telegram's official Bot API index in the background so the bot can run any
+    # action (including methods newer than its seed list) without per-request doc lookups.
+    try:
+        _agent = application.bot_data.get("agent")
+        _registry = _agent.toolbox.tg_layer2.registry if _agent else None
+        if _registry is not None:
+            threading.Thread(target=_registry.bootstrap_official_methods, name="tg_method_index", daemon=True).start()
+    except Exception:
+        logger.exception("Could not start Bot API method index loader")
     await application.bot.delete_webhook(drop_pending_updates=True)
     memory: MemoryStore = application.bot_data["memory"]
     memory.remember("_daz_bot_id", str(application.bot.id))

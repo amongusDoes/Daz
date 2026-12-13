@@ -45,7 +45,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "telegram_api",
-        "description": "Layer 2 deterministic executor for ANY Telegram Bot API method. Validates parameters, permissions, rate limits, and duplicates, and executes with bot token kept secure inside Layer 2. Local workspace file paths in params are automatically uploaded as multipart files.",
+        "description": "Layer 2 deterministic executor for ANY Telegram Bot API method (the full official list is loaded automatically, including brand-new methods). Pass the exact method name and a JSON params object; nested objects/arrays (reply_markup, permissions, reaction, media, stickers...) are sent as real JSON. Local workspace file paths in params are automatically uploaded as multipart files. Identical repeated calls within a few seconds are treated as accidental duplicates: to intentionally repeat an action (e.g. send the same dice twice) give each call a different request_id. If unsure about a method's parameters, call discover_telegram_api(method_name) first: it returns the official documentation.",
         "parameters": {
             "type": "object",
             "properties": {

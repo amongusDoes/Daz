@@ -12,6 +12,9 @@
 - **Owner-Only Authorization**: Only `OWNER_IDS` can run tasks or approve commands in private or group chats.
 - **Private & Group Chats**: Responds directly in private chats (including uploaded files) and via `@mention`, reply, or `/ask` in groups.
 
+- **Every Telegram Bot API method**: on startup Daz loads the complete method list from Telegram's official Bot API index in the background, so it can run any action a bot can do (including methods newer than the built-in seed list). For any method it can pull the official documentation on demand (`discover_telegram_api`) before calling it. Genuine Bot API limits (e.g. a bot cannot join groups or create chats by itself) are explained honestly instead of faked.
+- **Natural AI replies**: every reply, including failures such as a missing admin right, is written by the AI from what actually happened. Set `FAST_TG_REPLY=true` only if you prefer instant canned confirmations for simple setting changes over natural wording.
+
 ## Hosting on Altare.gg
 
 1. Connect this GitHub repository to your Altare.gg Python server.

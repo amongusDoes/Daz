@@ -401,6 +401,8 @@ class DazRegressionTests(unittest.TestCase):
         self.assertNotIn("i created a new forum topic", resp.text.lower())
 
     def test_fast_path_seeded_methods_caching_and_mirage_bypass(self) -> None:
+        import dataclasses
+        self.agent.config = dataclasses.replace(self.agent.config, fast_tg_reply=True)  # instant replies are opt-in
         from llm_client import LLMResponse
 
         # 1. Newly seeded methods execute directly without remote discovery
@@ -455,6 +457,8 @@ class DazRegressionTests(unittest.TestCase):
 
 
     def test_tool_schemas_module_and_expanded_fast_reply(self) -> None:
+        import dataclasses
+        self.agent.config = dataclasses.replace(self.agent.config, fast_tg_reply=True)  # instant replies are opt-in
         from llm_client import LLMResponse, ToolCallRequest
         import agent as agent_mod
         import tool_schemas
@@ -679,6 +683,115 @@ class DazRegressionTests(unittest.TestCase):
                 chat_ctx={"chat_id": -1001, "chat_type": "supergroup", "is_owner": True},
             )
         self.assertNotIn("i've kicked", resp.text.lower())
+
+    def test_default_reply_is_written_by_the_ai_not_canned(self) -> None:
+        from llm_client import LLMResponse, ToolCallRequest
+
+        self.assertFalse(self.agent.config.fast_tg_reply)
+        call = ToolCallRequest(
+            id="n1", name="telegram_api",
+            arguments={"method": "setChatTitle", "params": {"chat_id": -1001, "title": "Night Owls"}},
+        )
+        with (
+            patch.object(self.agent.toolbox, "_tg_post_with_retry", return_value={"ok": True, "result": True}),
+            patch.object(self.agent.toolbox.tg_layer2, "_log_activity"),
+            patch.object(self.agent.llm, "generate", side_effect=[
+                LLMResponse(text="", tool_calls=[call]),
+                LLMResponse(text="Alright, the group is now called Night Owls.", tool_calls=[]),
+            ]) as gen,
+        ):
+            resp = self.agent.run_turn(
+                chat_id=-1001, user_message="rename this group to Night Owls",
+                chat_type="supergroup", chat_ctx={"chat_id": -1001, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertEqual(gen.call_count, 2)
+        self.assertEqual(resp.text, "Alright, the group is now called Night Owls.")
+
+    def test_failed_action_is_explained_by_the_ai(self) -> None:
+        from llm_client import LLMResponse, ToolCallRequest
+
+        call = ToolCallRequest(
+            id="n2", name="telegram_api",
+            arguments={"method": "setChatTitle", "params": {"chat_id": -1001, "title": "X"}},
+        )
+        false_claim = "Done! The title has been changed successfully."
+        with (
+            patch.object(self.agent.toolbox, "_tg_post_with_retry", return_value={
+                "ok": False, "error_code": 400, "description": "Bad Request: not enough rights to change chat title"}),
+            patch.object(self.agent.toolbox.tg_layer2, "_log_activity"),
+            patch.object(self.agent.llm, "generate", side_effect=[
+                LLMResponse(text="", tool_calls=[call]),
+                LLMResponse(text=false_claim, tool_calls=[]),
+                LLMResponse(text=false_claim, tool_calls=[]),
+                LLMResponse(text="I couldn't rename it because I'm missing the Change Group Info admin right.", tool_calls=[]),
+            ]) as gen,
+        ):
+            resp = self.agent.run_turn(
+                chat_id=-1001, user_message="rename this group to X",
+                chat_type="supergroup", chat_ctx={"chat_id": -1001, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertIn("missing the Change Group Info admin right", resp.text)
+        self.assertNotIn("changed successfully", resp.text)
+
+    def test_telegram_tools_are_never_filtered_out(self) -> None:
+        import agent as agent_mod
+        from tool_schemas import TOOL_SCHEMAS
+
+        for intents in ({"automations"}, {"memory"}, {"system_code"}, {"external_apis"}, {"response_rules"}):
+            names = {t["name"] for t in agent_mod.select_tools_for_intents(intents, TOOL_SCHEMAS)}
+            self.assertIn("telegram_api", names, intents)
+            self.assertIn("discover_telegram_api", names, intents)
+
+    def test_official_method_index_registers_every_method_and_enables_new_ones(self) -> None:
+        from unittest.mock import MagicMock
+
+        index = (
+            "- [sendMessage](/bots/api/methods/sendmessage.md): send text messages.\n"
+            "- [sendRichMessage](/bots/api/methods/sendrichmessage.md): send rich messages.\n"
+            "- [editGeneralForumTopic](/bots/api/methods/editgeneralforumtopic.md): edit General topic.\n"
+            "- [sendWidget](/bots/api/methods/sendwidget.md): send a message with an HTML widget.\n"
+            "See [Message](/bots/api/types/message.md) for the type.\n"
+        )
+        resp = MagicMock(); resp.ok = True; resp.text = index
+        sess = MagicMock(); sess.get.return_value = resp
+        reg = self.tb.tg_layer2.registry
+        with patch.object(reg, "_http_getter", return_value=sess):
+            reg.bootstrap_official_methods(force=True)
+        self.assertEqual(reg.canonical_name("sendrichmessage"), "sendRichMessage")
+        self.assertIsNone(reg.get("Message"))  # types are not methods
+
+        # a method that only the official index knows now executes through Layer 2 with no network lookup
+        fake = MagicMock()
+        with (
+            patch.object(reg, "_http_getter", return_value=fake),
+            patch.object(self.tb.tg_layer2, "_log_activity"),
+            patch.object(self.tb, "_tg_post_with_retry", return_value={"ok": True, "result": {"message_id": 7}}) as post,
+        ):
+            res = self.tb.telegram_api("sendRichMessage", {"chat_id": -1001, "text": "hi"})
+        self.assertTrue(res["ok"])
+        post.assert_called_once()
+        fake.get.assert_not_called()
+
+    def test_discover_known_method_skips_slow_search_and_returns_official_docs(self) -> None:
+        from unittest.mock import MagicMock
+
+        calls: list[str] = []
+
+        def fake_get(url, **kwargs):
+            calls.append(url)
+            r = MagicMock(); r.ok = True; r.status_code = 200
+            r.text = "Use this method to change the title of a chat. chat_id Yes title Yes"
+            return r
+
+        sess = MagicMock(); sess.get.side_effect = fake_get
+        reg = self.tb.tg_layer2.registry
+        with patch.object(reg, "_http_getter", return_value=sess):
+            disc = reg.discover("setChatTitle")
+        self.assertTrue(disc["ok"])
+        self.assertIn("official_docs", disc)
+        self.assertFalse(any("docs-bot" in u for u in calls))
+        self.assertTrue(any("/bots/api/methods/setchattitle.md" in u for u in calls))
+
 
 if __name__ == "__main__":
     unittest.main()
