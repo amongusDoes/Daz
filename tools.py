@@ -184,17 +184,23 @@ class AgentToolbox:
     def turn_reply_to_message_id(self) -> int:
         return int(getattr(self._turn_state, "turn_reply_to_message_id", 0) or 0)
 
+    @property
+    def turn_previous_message_id(self) -> int:
+        return int(getattr(self._turn_state, "turn_previous_message_id", 0) or 0)
+
     def set_turn_context(
         self,
         chat_id: int = 0,
         is_owner: bool = True,
         message_id: int = 0,
         reply_to_message_id: int = 0,
+        previous_message_id: int = 0,
     ) -> None:
         self._turn_state.turn_chat_id = int(chat_id or 0)
         self._turn_state.turn_is_owner = bool(is_owner)
         self._turn_state.turn_message_id = int(message_id or 0)
         self._turn_state.turn_reply_to_message_id = int(reply_to_message_id or 0)
+        self._turn_state.turn_previous_message_id = int(previous_message_id or 0)
 
     def reset_turn_state(self) -> None:
         self._turn_state.pending_files = []
@@ -204,6 +210,7 @@ class AgentToolbox:
         self._turn_state.turn_is_owner = True
         self._turn_state.turn_message_id = 0
         self._turn_state.turn_reply_to_message_id = 0
+        self._turn_state.turn_previous_message_id = 0
 
     def _resolve_path(self, raw_path: str) -> Path:
         p = Path(raw_path).expanduser()
@@ -382,6 +389,7 @@ class AgentToolbox:
             turn_media_path=self.turn_media_path,
             current_message_id=self.turn_message_id,
             reply_to_message_id=self.turn_reply_to_message_id,
+            previous_message_id=self.turn_previous_message_id,
             force=force,
         )
 
@@ -1459,14 +1467,20 @@ class AgentToolbox:
         notify_owner: bool = True,
         admin_rights: dict[str, bool] | None = None,
         full_admin: bool = False,
+        message_text: str = "",
+        telegram_method: str = "",
+        telegram_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Create an autonomous event-driven rule (join_request, message, member_join)."""
         t_type = trigger_type.strip().lower()
         a_type = action_type.strip().lower()
         if t_type not in {"join_request", "message", "member_join"}:
             return {"error": "trigger_type must be 'join_request', 'message', or 'member_join'."}
-        if a_type not in {"approve_join_request", "notify_owner", "promote_admin"}:
-            return {"error": "action_type must be 'approve_join_request', 'notify_owner', or 'promote_admin'."}
+        if a_type not in {"approve_join_request", "notify_owner", "promote_admin", "welcome_member", "send_message", "telegram_action"}:
+            return {"error": "action_type must be 'approve_join_request', 'notify_owner', 'promote_admin', 'welcome_member', 'send_message', or 'telegram_action'."}
+
+        if not chat_id and self.turn_chat_id:
+            chat_id = self.turn_chat_id
 
         params: dict[str, Any] = {}
         if a_type == "promote_admin":
@@ -1484,6 +1498,14 @@ class AgentToolbox:
                 }
             else:
                 params["rights"] = {str(k): bool(v) for k, v in admin_rights.items()}
+        elif a_type in {"welcome_member", "send_message"}:
+            params["message_text"] = (message_text or "").strip() or "Welcome to {chat}, {name}!"
+        elif a_type == "telegram_action":
+            clean_tm = (telegram_method or "").strip()
+            if not clean_tm:
+                return {"error": "telegram_method is required when action_type='telegram_action'."}
+            params["telegram_method"] = clean_tm
+            params["telegram_params"] = dict(telegram_params or {})
 
         rule_id = self.memory.add_automation_rule(
             trigger_type=t_type,
@@ -1526,13 +1548,15 @@ class AgentToolbox:
 
     def schedule_reminder(
         self,
-        message: str,
+        message: str = "",
         delay_seconds: int = 0,
         run_at_iso: str = "",
         target_chat_id: int = 0,
         repeat_seconds: int = 0,
+        telegram_method: str = "",
+        telegram_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Schedule a one-off or recurring reminder/message at a specific ISO time or after a delay."""
+        """Schedule a one-off or recurring reminder/message or future Telegram action at an ISO time or after a delay."""
         from datetime import datetime, timezone
 
         now = time.time()
@@ -1549,14 +1573,30 @@ class AgentToolbox:
             return {"error": "Provide either delay_seconds (>0) or run_at_iso (ISO-8601 timestamp)."}
 
         if target_chat_id == 0:
-            owner_list = sorted(self.config.owner_ids)
-            if not owner_list:
-                return {"error": "No target_chat_id or OWNER_IDS configured."}
-            target_chat_id = owner_list[0]
+            if telegram_method and self.turn_chat_id:
+                target_chat_id = self.turn_chat_id
+            else:
+                owner_list = sorted(self.config.owner_ids)
+                if not owner_list:
+                    return {"error": "No target_chat_id or OWNER_IDS configured."}
+                target_chat_id = owner_list[0]
+
+        stored_message = message
+        if telegram_method.strip():
+            stored_message = "__TG_ACTION__:" + json.dumps(
+                {
+                    "method": telegram_method.strip(),
+                    "params": dict(telegram_params or {}),
+                    "label": message.strip() or f"Execute {telegram_method.strip()}",
+                },
+                ensure_ascii=False,
+            )
+        elif not message.strip():
+            return {"error": "Provide either message text or telegram_method."}
 
         task_id = self.memory.add_scheduled_task(
             target_chat_id=int(target_chat_id),
-            message=message,
+            message=stored_message,
             run_at=run_ts,
             repeat_interval_sec=max(0, int(repeat_seconds)),
         )
