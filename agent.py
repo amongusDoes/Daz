@@ -57,9 +57,10 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
         "title": "Automations & Reminders",
         "category": "automation",
         "content": (
-            "Use create_automation for join_request->approve_join_request, message->notify_owner, member_join->promote_admin. "
-            "Ask for reply or user ID if target person is unspecified. "
-            "Use schedule_reminder(message, delay_seconds/run_at_iso, target_chat_id) for timed messages."
+            "Use create_automation for any event-driven future rule in this chat (pass chat_id from <context>): "
+            "member_join->welcome_member (with message_text), join_request->approve_join_request, message->notify_owner, member_join->promote_admin, "
+            "or action_type='telegram_action' (with telegram_method & telegram_params) to run ANY Telegram Bot API method automatically on join_request/member_join/message. "
+            "Use schedule_reminder(message, delay_seconds/run_at_iso, target_chat_id, telegram_method, telegram_params) for timed future messages OR future Telegram actions."
         ),
     },
     {
@@ -103,9 +104,9 @@ SPECIALIZED_PROMPT_MODULES: list[dict[str, str]] = [
 ]
 
 INTENT_TOOL_GROUPS: dict[str, set[str]] = {
-    "telegram_admin": {"discover_telegram_api", "telegram_api", "save_telegram_method", "export_telegram_methods", "fetch_image", "send_file_to_chat"},
+    "telegram_admin": {"discover_telegram_api", "telegram_api", "save_telegram_method", "export_telegram_methods", "create_automation", "schedule_reminder", "fetch_image", "send_file_to_chat"},
     "response_rules": {"set_response_rule", "manage_wake_words"},
-    "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder", "get_activity_log"},
+    "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder", "get_activity_log", "telegram_api", "set_response_rule"},
     "external_apis": {"web_search", "web_fetch", "save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat"},
     "images": {"understand_image", "understand_audio", "fetch_image", "send_file_to_chat", "discover_telegram_api", "telegram_api"},
     "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_search", "web_fetch", "send_file_to_chat"},
@@ -139,11 +140,11 @@ def classify_intents(user_message: str) -> set[str]:
         return {"greeting"}
 
     intents: set[str] = set()
-    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "dp", "avatar", "icon", "profile", "photo", "pin", "unpin", "forum", "topic", "reaction", "react", "poll", "commands", "bot name", "bot settings", "settings", "permission", "restrict", "ban", "unban", "invite", "setmy", "setchat", "removemy", "deletechat", "telegram", "method", "methods", "catalog")):
+    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "dp", "avatar", "icon", "profile", "photo", "pin", "unpin", "forum", "topic", "reaction", "react", "emoji", "poll", "dice", "commands", "bot name", "bot settings", "settings", "permission", "restrict", "ban", "unban", "kick", "mute", "unmute", "warn", "approve", "decline", "reject", "join request", "member", "boost", "gift", "sticker", "webhook", "invite", "setmy", "setchat", "removemy", "deletechat", "telegram", "method", "methods", "catalog")):
         intents.add("telegram_admin")
     if any(k in low for k in ("reply", "respond", "wake", "mute", "allow", "private", "privately", "groups", "every message", "every messages", "all messages", "always reply", "always respond", "without your name", "without my name", "only to me", "owner only", "everyone", "stop replying", "dont reply", "don't reply")):
         intents.add("response_rules")
-    if any(k in low for k in ("join request", "accept", "remind", "reminder", "notify", "promote", "admin", "schedule", "every ", "after ", "when ", "automate")):
+    if any(k in low for k in ("join request", "accept", "approve", "welcome", "greet", "remind", "reminder", "notify", "promote", "admin", "schedule", "every ", "every time", "after ", "when ", "whenever", "automate", "auto ", "automatically", "future", "later", "member")):
         intents.add("automations")
     if any(k in low for k in ("http://", "https://", "api", "endpoint", "pinterest", "search ", "fetch ", "call ")):
         intents.add("external_apis")
@@ -153,7 +154,7 @@ def classify_intents(user_message: str) -> set[str]:
         intents.add("system_code")
     if low.startswith("instruction:") or low.startswith("/instruction"):
         return {"memory"}
-    if any(k in low for k in ("remember", "recall", "forget", "learn", "lesson", "instruction", "never use", "don't use", "dont use", "never say", "don't say", "dont say", "provider", "model", "fact", "why did", "what is this", "activity", "root cause", "happened", "welcome")):
+    if any(k in low for k in ("remember", "recall", "forget", "learn", "lesson", "instruction", "never use", "don't use", "dont use", "never say", "don't say", "dont say", "provider", "model", "fact", "why did", "what is this", "activity", "root cause", "happened")):
         intents.add("memory")
 
     if not intents:
@@ -615,6 +616,7 @@ class DazAgent:
             is_owner=bool(chat_ctx.get("is_owner", True)),
             message_id=int(chat_ctx.get("message_id") or 0),
             reply_to_message_id=int(chat_ctx.get("reply_to_message_id") or 0),
+            previous_message_id=int(chat_ctx.get("previous_message_id") or 0),
         )
         provider = self._get_active_provider()
         user_query = str(messages[-1].get("content", "")) if messages else ""
@@ -635,7 +637,7 @@ class DazAgent:
                 "save ", "remember ", "find ", "show ", "analyze ", "describe ",
                 "read ", "call ", "download ", "list ", "remove ", "do it", "try", "reset", "bold",
                 "respond", "reply", "don't reply", "dont reply", "only reply", "every message", "without your name", "without my name", "groups", "privately",
-                "accept", "remind", "notify", "promote", "admin", "watch", "schedule", "wake", "mute", "allow",
+                "accept", "approve", "decline", "reject", "kick", "ban", "unban", "mute", "unmute", "react", "pin", "unpin", "welcome", "greet", "remind", "notify", "promote", "demote", "admin", "watch", "schedule", "automate", "whenever", "every time", "future", "wake", "allow",
             )
         )
         is_correction_turn = any(
@@ -693,7 +695,7 @@ class DazAgent:
                         "i've saved", "i saved", "found a", "i've found", "i found",
                         "sent", "i've sent", "i sent", "pinned", "deleted", "removed",
                         "created", "i created", "you've created", "you created", "added", "executed", "completed", "finished",
-                        "got it", "understood", "is now", "now just", "i'll ", "i will ", "let me ", "won't reply", "will only reply", "from now on",
+                        "approved", "kicked", "banned", "unbanned", "muted", "unmuted", "welcomed", "reacted", "promoted", "demoted", "declined", "rejected", "scheduled", "automated", "configured", "i've added", "i added", "re-upload", "you're now", "already in the group", "obtained the necessary rights", "got it", "understood", "is now", "now just", "i'll ", "i will ", "let me ", "won't reply", "will only reply", "from now on",
                     )
                 )
                 last_succeeded = bool(turn_trace) and not last_failed
@@ -702,8 +704,10 @@ class DazAgent:
                     self._looks_like_fake_tool_claim(final_text) or (last_failed and claims_success) or no_tool_fake_claim
                 ):
                     nudge_count += 1
-                    if not active_tools:
-                        active_tools = select_tools_for_intents({"general", "response_rules"}, TOOL_SCHEMAS)
+                    active_tools = select_tools_for_intents(
+                        intents | {"telegram_admin", "automations", "response_rules", "general"},
+                        TOOL_SCHEMAS,
+                    )
                     messages.append({"role": "assistant", "content": final_text})
                     if last_failed:
                         err_msg = json.dumps(last_result, ensure_ascii=False)
