@@ -65,20 +65,32 @@ def _start_health_server() -> None:
 def _extract_reply_text(data: object) -> str:
     if isinstance(data, str):
         return data.strip()
+    if isinstance(data, list) and data:
+        parts = [str(item).strip() for item in data if item is not None and str(item).strip()]
+        if parts:
+            return "\n".join(parts)
     if isinstance(data, dict):
         choices = data.get("choices")
         if isinstance(choices, list) and choices:
             msg = choices[0].get("message") or {}
             if isinstance(msg, dict) and msg.get("content"):
                 return str(msg["content"]).strip()
-        for key in ("response", "reply", "answer", "result", "text", "message", "content", "output"):
+            if isinstance(choices[0], dict) and choices[0].get("text"):
+                return str(choices[0]["text"]).strip()
+        for key in ("result", "response", "answer", "reply", "message", "text", "content", "output", "data"):
             val = data.get(key)
             if isinstance(val, str) and val.strip():
                 return val.strip()
+            if isinstance(val, list) and val:
+                nested = _extract_reply_text(val)
+                if nested:
+                    return nested
             if isinstance(val, dict):
                 nested = _extract_reply_text(val)
                 if nested:
                     return nested
+        if data.get("error"):
+            return f"API error: {data['error']}"
     return ""
 
 
@@ -96,7 +108,10 @@ def _call_ai(chat_id: int, user_text: str) -> str:
         + "\nAssistant:"
     )
 
-    headers = {"Accept": "application/json"}
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "DazAIAgent/1.0",
+    }
     if AI_API_KEY:
         headers["Authorization"] = f"Bearer {AI_API_KEY}"
 
@@ -118,9 +133,11 @@ def _call_ai(chat_id: int, user_text: str) -> str:
         params[target_key] = full_prompt
         clean_url = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
 
-        resp = requests.post(clean_url, json=params, headers=headers, timeout=45)
-        if resp.status_code in (400, 404, 405, 415, 422):
-            resp = requests.get(clean_url, params=params, headers=headers, timeout=45)
+        resp = requests.get(clean_url, params=params, headers=headers, timeout=45)
+        if resp.status_code in (400, 404, 405, 414, 415, 422):
+            resp = requests.post(clean_url, json=params, headers=headers, timeout=45)
+            if resp.status_code in (400, 404, 405, 415, 422):
+                resp = requests.post(clean_url, data=params, headers=headers, timeout=45)
     else:
         url = AI_BASE_URL.rstrip("/")
         if not url.endswith("/chat/completions"):
@@ -143,6 +160,7 @@ def _call_ai(chat_id: int, user_text: str) -> str:
         reply = resp.text.strip()
 
     if not reply:
+        logger.warning("Empty reply extracted from AI response: %s", resp.text[:500])
         reply = "I didn't get a response from the AI endpoint."
 
     CHAT_HISTORY[chat_id].append(("User", user_text))
