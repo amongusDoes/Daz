@@ -39,10 +39,13 @@ MEDIA_KEY_MAP: dict[str, str] = {
     "setmyprofilephoto": "photo",
     "senddocument": "document",
     "sendvideo": "video",
+    "sendvideonote": "video_note",
     "sendanimation": "animation",
     "sendaudio": "audio",
     "sendvoice": "voice",
     "sendsticker": "sticker",
+    "uploadstickerfile": "sticker",
+    "setstickersetthumbnail": "thumbnail",
 }
 
 MEDIA_ALIASES: tuple[str, ...] = (
@@ -130,6 +133,74 @@ SEEDED_METHODS: dict[str, dict[str, Any]] = {
     "setChatAdministratorCustomTitle": {"required": ["chat_id", "user_id", "custom_title"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
     "deleteMessages": {"required": ["chat_id", "message_ids"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
     "sendChatAction": {"required": ["chat_id", "action"], "optional": ["business_connection_id", "message_thread_id"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "logOut": {"required": [], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "close": {"required": [], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "setWebhook": {"required": ["url"], "optional": ["certificate", "ip_address", "max_connections", "allowed_updates", "drop_pending_updates", "secret_token"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "deleteWebhook": {"required": [], "optional": ["drop_pending_updates"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "getWebhookInfo": {"required": [], "optional": [], "requires_owner": False, "mutating": False, "idempotent": True},
+    "sendVenue": {"required": ["chat_id", "latitude", "longitude", "title", "address"], "optional": ["business_connection_id", "message_thread_id", "foursquare_id", "foursquare_type", "google_place_id", "google_place_type", "disable_notification", "protect_content", "reply_parameters", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "sendContact": {"required": ["chat_id", "phone_number", "first_name"], "optional": ["business_connection_id", "message_thread_id", "last_name", "vcard", "disable_notification", "protect_content", "reply_parameters", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "sendDice": {"required": ["chat_id"], "optional": ["business_connection_id", "message_thread_id", "emoji", "disable_notification", "protect_content", "reply_parameters", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "sendVideoNote": {"required": ["chat_id", "video_note"], "optional": ["business_connection_id", "message_thread_id", "duration", "length", "thumbnail", "disable_notification", "protect_content", "reply_parameters", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "sendPaidMedia": {"required": ["chat_id", "star_count", "media"], "optional": ["business_connection_id", "payload", "caption", "parse_mode", "caption_entities", "show_caption_above_media", "disable_notification", "protect_content", "reply_parameters", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "forwardMessages": {"required": ["chat_id", "from_chat_id", "message_ids"], "optional": ["message_thread_id", "disable_notification", "protect_content"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "copyMessages": {"required": ["chat_id", "from_chat_id", "message_ids"], "optional": ["message_thread_id", "disable_notification", "protect_content", "remove_caption"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "editMessageCaption": {"required": [], "optional": ["business_connection_id", "chat_id", "message_id", "inline_message_id", "caption", "parse_mode", "caption_entities", "show_caption_above_media", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "editMessageMedia": {"required": ["media"], "optional": ["business_connection_id", "chat_id", "message_id", "inline_message_id", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "editMessageReplyMarkup": {"required": [], "optional": ["business_connection_id", "chat_id", "message_id", "inline_message_id", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "editMessageLiveLocation": {"required": ["latitude", "longitude"], "optional": ["business_connection_id", "chat_id", "message_id", "inline_message_id", "live_period", "horizontal_accuracy", "heading", "proximity_alert_radius", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "stopMessageLiveLocation": {"required": [], "optional": ["business_connection_id", "chat_id", "message_id", "inline_message_id", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "banChatSenderChat": {"required": ["chat_id", "sender_chat_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "unbanChatSenderChat": {"required": ["chat_id", "sender_chat_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "createChatSubscriptionInviteLink": {"required": ["chat_id", "subscription_period", "subscription_price"], "optional": ["name"], "requires_owner": True, "mutating": True, "idempotent": False},
+    "editChatSubscriptionInviteLink": {"required": ["chat_id", "invite_link"], "optional": ["name"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "setChatStickerSet": {"required": ["chat_id", "sticker_set_name"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "deleteChatStickerSet": {"required": ["chat_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "hideGeneralForumTopic": {"required": ["chat_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "unhideGeneralForumTopic": {"required": ["chat_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "unpinAllGeneralForumTopicMessages": {"required": ["chat_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "setChatMenuButton": {"required": [], "optional": ["chat_id", "menu_button"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "getChatMenuButton": {"required": [], "optional": ["chat_id"], "requires_owner": False, "mutating": False, "idempotent": True},
+    "setMyDefaultAdministratorRights": {"required": [], "optional": ["rights", "for_channels"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "getMyDefaultAdministratorRights": {"required": [], "optional": ["for_channels"], "requires_owner": False, "mutating": False, "idempotent": True},
+    "getUserChatBoosts": {"required": ["chat_id", "user_id"], "optional": [], "requires_owner": False, "mutating": False, "idempotent": True},
+    "getBusinessConnection": {"required": ["business_connection_id"], "optional": [], "requires_owner": False, "mutating": False, "idempotent": True},
+    "setUserEmojiStatus": {"required": ["user_id"], "optional": ["emoji_status_custom_emoji_id", "emoji_status_expiration_date"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "verifyUser": {"required": ["user_id"], "optional": ["custom_description"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "verifyChat": {"required": ["chat_id"], "optional": ["custom_description"], "requires_owner": True, "mutating": True, "idempotent": True},
+    "removeUserVerification": {"required": ["user_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "removeChatVerification": {"required": ["chat_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "getAvailableGifts": {"required": [], "optional": [], "requires_owner": False, "mutating": False, "idempotent": True},
+    "sendGift": {"required": ["gift_id"], "optional": ["user_id", "chat_id", "pay_for_upgrade", "text", "text_parse_mode", "text_entities"], "requires_owner": True, "mutating": True, "idempotent": False},
+    "getStickerSet": {"required": ["name"], "optional": [], "requires_owner": False, "mutating": False, "idempotent": True},
+    "getCustomEmojiStickers": {"required": ["custom_emoji_ids"], "optional": [], "requires_owner": False, "mutating": False, "idempotent": True},
+    "uploadStickerFile": {"required": ["user_id", "sticker", "sticker_format"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": False},
+    "createNewStickerSet": {"required": ["user_id", "name", "title", "stickers"], "optional": ["sticker_type", "needs_repainting"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "addStickerToSet": {"required": ["user_id", "name", "sticker"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": False},
+    "setStickerPositionInSet": {"required": ["sticker", "position"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": True},
+    "deleteStickerFromSet": {"required": ["sticker"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": True},
+    "replaceStickerInSet": {"required": ["user_id", "name", "old_sticker", "sticker"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": True},
+    "setStickerEmojiList": {"required": ["sticker", "emoji_list"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": True},
+    "setStickerKeywords": {"required": ["sticker"], "optional": ["keywords"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "setStickerMaskPosition": {"required": ["sticker"], "optional": ["mask_position"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "setStickerSetTitle": {"required": ["name", "title"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": True},
+    "setStickerSetThumbnail": {"required": ["name", "user_id", "format"], "optional": ["thumbnail"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "setCustomEmojiStickerSetThumbnail": {"required": ["name"], "optional": ["custom_emoji_id"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "deleteStickerSet": {"required": ["name"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": True},
+    "answerInlineQuery": {"required": ["inline_query_id", "results"], "optional": ["cache_time", "is_personal", "next_offset", "button"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "answerWebAppQuery": {"required": ["web_app_query_id", "result"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": True},
+    "savePreparedInlineMessage": {"required": ["user_id", "result"], "optional": ["allow_user_chats", "allow_bot_chats", "allow_group_chats", "allow_channel_chats"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "sendInvoice": {"required": ["chat_id", "title", "description", "payload", "currency", "prices"], "optional": ["message_thread_id", "provider_token", "max_tip_amount", "suggested_tip_amounts", "start_parameter", "provider_data", "photo_url", "photo_size", "photo_width", "photo_height", "need_name", "need_phone_number", "need_email", "need_shipping_address", "send_phone_number_to_provider", "send_email_to_provider", "is_flexible", "disable_notification", "protect_content", "reply_parameters", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "createInvoiceLink": {"required": ["title", "description", "payload", "currency", "prices"], "optional": ["business_connection_id", "provider_token", "subscription_period", "max_tip_amount", "suggested_tip_amounts", "provider_data", "photo_url", "photo_size", "photo_width", "photo_height", "need_name", "need_phone_number", "need_email", "need_shipping_address", "send_phone_number_to_provider", "send_email_to_provider", "is_flexible"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "answerShippingQuery": {"required": ["shipping_query_id", "ok"], "optional": ["shipping_options", "error_message"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "answerPreCheckoutQuery": {"required": ["pre_checkout_query_id", "ok"], "optional": ["error_message"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "getStarTransactions": {"required": [], "optional": ["offset", "limit"], "requires_owner": True, "mutating": False, "idempotent": True},
+    "refundStarPayment": {"required": ["user_id", "telegram_payment_charge_id"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "editUserStarSubscription": {"required": ["user_id", "telegram_payment_charge_id", "is_canceled"], "optional": [], "requires_owner": True, "mutating": True, "idempotent": True},
+    "setPassportDataErrors": {"required": ["user_id", "errors"], "optional": [], "requires_owner": False, "mutating": True, "idempotent": True},
+    "sendGame": {"required": ["chat_id", "game_short_name"], "optional": ["business_connection_id", "message_thread_id", "disable_notification", "protect_content", "reply_parameters", "reply_markup"], "requires_owner": False, "mutating": True, "idempotent": False},
+    "setGameScore": {"required": ["user_id", "score"], "optional": ["force", "disable_edit_message", "chat_id", "message_id", "inline_message_id"], "requires_owner": False, "mutating": True, "idempotent": True},
+    "getGameHighScores": {"required": ["user_id"], "optional": ["chat_id", "message_id", "inline_message_id"], "requires_owner": False, "mutating": False, "idempotent": True},
 }
 
 
@@ -249,6 +320,65 @@ class DynamicMethodRegistry:
     def list_methods(self) -> list[str]:
         with self._lock:
             return sorted(self._methods.keys())
+
+    def list_specs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(self._methods[k]) for k in sorted(self._methods.keys())]
+
+    def register_custom_method(
+        self,
+        method: str,
+        required: list[str] | None = None,
+        optional: list[str] | None = None,
+        description: str = "",
+        requires_owner: bool | None = None,
+        alias_for: str = "",
+    ) -> dict[str, Any]:
+        clean = (method or "").strip().lstrip("/")
+        if not clean:
+            return {"ok": False, "error": "Method name is required."}
+        if alias_for and alias_for.strip():
+            target = self.canonical_name(alias_for.strip())
+            METHOD_ALIASES[clean.lower()] = target
+            target_spec = self.get(target)
+            if target_spec:
+                return {"ok": True, "alias": clean, "target": target, "spec": target_spec}
+        with self._lock:
+            inf_owner, inf_mut, inf_idem = _infer_method_flags(clean)
+            spec = self._register_locked(
+                {
+                    "name": clean,
+                    "required": [str(x).strip() for x in (required or []) if str(x).strip()],
+                    "optional": [str(x).strip() for x in (optional or []) if str(x).strip()],
+                    "requires_owner": inf_owner if requires_owner is None else bool(requires_owner),
+                    "mutating": inf_mut,
+                    "idempotent": inf_idem,
+                    "description": (description or "").strip(),
+                    "source": "custom",
+                },
+                persist=True,
+            )
+        return {"ok": True, "method": clean, "spec": spec}
+
+    def export_methods_markdown(self) -> str:
+        specs = self.list_specs()
+        lines = [
+            "# Daz Telegram Bot API Methods Catalog",
+            "",
+            f"Total registered methods: **{len(specs)}**",
+            "",
+            "| Method | Required Params | Optional Params | Owner Only | Source |",
+            "|---|---|---|---|---|",
+        ]
+        for s in specs:
+            req = ", ".join(s.get("required") or []) or "-"
+            opt_list = s.get("optional") or []
+            opt = ", ".join(opt_list[:8]) + (f" (+{len(opt_list)-8} more)" if len(opt_list) > 8 else "") if opt_list else "-"
+            own = "Yes" if s.get("requires_owner") else "No"
+            src_tag = s.get("source") or "seed"
+            lines.append(f"| `{s['name']}` | {req} | {opt} | {own} | {src_tag} |")
+        lines.append("")
+        return "\n".join(lines)
 
     def _parse_docs_html(self, html: str) -> list[dict[str, Any]]:
         """Parse Telegram Bot API methods & parameter tables from docs-bot or core.telegram.org HTML."""
@@ -590,6 +720,19 @@ class TelegramExecutionLayer:
                     parsed_params = loaded
             except Exception:
                 parsed_params = {}
+
+        for jkey in (
+            "commands", "permissions", "reply_markup", "reply_parameters", "media",
+            "reaction", "options", "message_ids", "prices", "results", "errors",
+            "link_preview_options", "scope", "rights", "menu_button", "allowed_updates",
+            "custom_emoji_ids", "stickers", "sticker", "emoji_list", "keywords",
+        ):
+            jval = parsed_params.get(jkey)
+            if isinstance(jval, str) and jval.strip().startswith(("{", "[")):
+                try:
+                    parsed_params[jkey] = json.loads(jval)
+                except Exception:
+                    pass
 
         ml = canon.lower()
         require_jpg = ml == "setmyprofilephoto"
