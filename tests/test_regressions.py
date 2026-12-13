@@ -461,7 +461,7 @@ class DazRegressionTests(unittest.TestCase):
 
         self.assertIs(agent_mod.TOOL_SCHEMAS, tool_schemas.TOOL_SCHEMAS)
 
-        # 1. approveChatJoinRequest via telegram_api returns friendly reply in 1 LLM round-trip
+        # 1. createForumTopic via telegram_api returns friendly topic reply in 1 LLM round-trip
         calls = 0
 
         def fake_gen_topic(**_kwargs):
@@ -483,7 +483,7 @@ class DazRegressionTests(unittest.TestCase):
             patch.object(
                 self.agent.toolbox,
                 "_tg_post_with_retry",
-                return_value={"ok": True, "result": True},
+                return_value={"ok": True, "result": {"message_thread_id": 42, "name": "Roadmap"}},
             ),
         ):
             resp = self.agent.run_turn(
@@ -558,6 +558,50 @@ class DazRegressionTests(unittest.TestCase):
             )
         self.assertEqual(calls_dedup, 1)
         self.assertIn("Already done", resp_dedup.text)
+
+
+    def test_full_seeded_catalog_save_method_and_export_file(self) -> None:
+        from telegram_layer2 import DynamicMethodRegistry, SEEDED_METHODS
+
+        self.assertGreaterEqual(len(SEEDED_METHODS), 120)
+
+        # 1. Stringified JSON param (permissions) is auto-parsed before Telegram POST
+        with patch.object(self.tb, "_tg_post_with_retry", return_value={"ok": True, "result": True}) as mock_post:
+            res = self.tb.telegram_api(
+                "setChatPermissions",
+                {"chat_id": -1001, "permissions": '{"can_send_messages": true}'},
+            )
+            self.assertTrue(res["ok"])
+            sent_payload = mock_post.call_args[0][1]
+            self.assertIsInstance(sent_payload["permissions"], dict)
+            self.assertTrue(sent_payload["permissions"]["can_send_messages"])
+
+        # 2. Owner can save a new Telegram method and it persists across registry reloads
+        self.tb.set_turn_context(chat_id=6879860873, is_owner=True)
+        saved = self.tb.save_telegram_method(
+            method="setCustomBotBadge",
+            required_params=["user_id"],
+            optional_params=["badge_text"],
+            description="Custom future Bot API method",
+        )
+        self.assertTrue(saved["ok"])
+        fresh_reg = DynamicMethodRegistry(self.mem, lambda: None)
+        spec = fresh_reg.get("setCustomBotBadge")
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec["required"], ["user_id"])
+        self.assertEqual(spec["source"], "custom")
+
+        # 3. export_telegram_methods creates catalog file and queues it for Telegram delivery
+        self.tb.reset_turn_state()
+        exp = self.tb.export_telegram_methods()
+        self.assertTrue(exp["ok"])
+        self.assertGreaterEqual(exp["count"], 121)
+        out_path = Path(exp["path"])
+        self.assertTrue(out_path.exists())
+        content = out_path.read_text(encoding="utf-8")
+        self.assertIn("setCustomBotBadge", content)
+        self.assertIn("createForumTopic", content)
+        self.assertEqual(len(self.tb.pending_files), 1)
 
 if __name__ == "__main__":
     unittest.main()

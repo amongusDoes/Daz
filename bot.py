@@ -474,6 +474,28 @@ async def cmd_learnings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.effective_message.reply_text(chunk)
 
 
+async def cmd_methods(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.bot_data["config"]
+    memory: MemoryStore = context.bot_data["memory"]
+    agent: DazAgent = context.bot_data["agent"]
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or not user:
+        return
+    allowed, _ = memory.evaluate_access(user.id, chat.id, chat.type, config.owner_ids)
+    if not allowed:
+        return
+    res = await asyncio.to_thread(agent.toolbox.export_telegram_methods, "telegram_methods_catalog.md", False)
+    file_path = Path(res["path"])
+    with file_path.open("rb") as fh:
+        await msg.reply_document(
+            document=fh,
+            filename=file_path.name,
+            caption=f"📋 {res['count']} registered Telegram Bot API methods (hardcoded + discovered + custom).",
+        )
+
+
 async def cmd_apis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     config: Config = context.bot_data["config"]
     if not is_owner(update.effective_user.id if update.effective_user else None, config):
@@ -1035,6 +1057,7 @@ def main() -> None:
     app.add_handler(CommandHandler("memory", cmd_memory))
     app.add_handler(CommandHandler("learnings", cmd_learnings))
     app.add_handler(CommandHandler("apis", cmd_apis))
+    app.add_handler(CommandHandler("methods", cmd_methods))
     app.add_handler(CommandHandler("providers", cmd_providers))
     app.add_handler(CommandHandler("addapi", cmd_addapi))
     app.add_handler(CommandHandler("randomreply", cmd_randomreply))

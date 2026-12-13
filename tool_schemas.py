@@ -18,6 +18,32 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "save_telegram_method",
+        "description": "Save a new Telegram Bot API method or command alias in Layer 2 so it executes instantly without lookup.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "method": {"type": "string", "description": "Telegram Bot API method name or alias"},
+                "required_params": {"type": "array", "items": {"type": "string"}, "description": "Required parameter names"},
+                "optional_params": {"type": "array", "items": {"type": "string"}, "description": "Optional parameter names"},
+                "description": {"type": "string", "description": "Short method description"},
+                "requires_owner": {"type": "boolean", "description": "Whether only the bot owner can run it"},
+                "alias_for": {"type": "string", "description": "Optional existing Telegram method name this aliases"},
+            },
+            "required": ["method"],
+        },
+    },
+    {
+        "name": "export_telegram_methods",
+        "description": "Create and send a file listing all registered Telegram Bot API methods (hardcoded, discovered, and custom).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Output filename (default 'telegram_methods_catalog.md')"},
+            },
+        },
+    },
+    {
         "name": "telegram_api",
         "description": "Layer 2 deterministic executor for ANY Telegram Bot API method. Validates parameters, permissions, rate limits, and duplicates, and executes with bot token kept secure inside Layer 2. Local workspace file paths in params are automatically uploaded as multipart files.",
         "parameters": {
