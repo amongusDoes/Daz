@@ -809,6 +809,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "sender_name": user.full_name or user.first_name or "Owner",
         "sender_username": user.username or "",
         "is_owner": is_own,
+        "message_id": msg.message_id,
+        "reply_to_message_id": replied.message_id if replied else 0,
         "latest_media_path": latest_media_path,
     }
     asyncio.create_task(context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING))

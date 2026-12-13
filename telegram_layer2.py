@@ -429,6 +429,7 @@ class DynamicMethodRegistry:
             "docs_url": url,
             "methods": registered[:15],
             "registry_size": len(self._methods),
+            "_next_step": "Now call telegram_api(method='<chosen_method>', params={...}) to execute. Do NOT reply to the user until telegram_api succeeds.",
         }
         if fetch_error and not discovered_items:
             result["docs_fetch_note"] = f"Used local registry fallback ({fetch_error})"
@@ -516,6 +517,8 @@ class TelegramExecutionLayer:
         chat_id: int = 0,
         is_owner: bool = True,
         turn_media_path: str = "",
+        current_message_id: int = 0,
+        reply_to_message_id: int = 0,
         force: bool = False,
     ) -> ParsedTelegramRequest:
         raw_method = (method or "").strip().lstrip("/")
@@ -538,14 +541,26 @@ class TelegramExecutionLayer:
         ml = canon.lower()
         require_jpg = ml == "setmyprofilephoto"
 
-        # Context fallback for chat_id if required by the method
-        if (
-            spec
-            and "chat_id" in spec.get("required", [])
-            and not parsed_params.get("chat_id")
-            and chat_id
-        ):
-            parsed_params["chat_id"] = chat_id
+        # Context fallback for chat_id if required or placeholder
+        raw_cid = parsed_params.get("chat_id")
+        if (not raw_cid or (isinstance(raw_cid, str) and raw_cid.strip().startswith("<"))) and chat_id:
+            if (spec and "chat_id" in spec.get("required", [])) or ml in {
+                "createforumtopic", "editforumtopic", "closeforumtopic", "reopenforumtopic", "deleteforumtopic",
+                "pinchatmessage", "unpinchatmessage", "unpinallchatmessages", "setchatphoto", "deletechatphoto",
+                "setchattitle", "setchatdescription", "setchatpermissions", "getchat", "getchatadministrators",
+                "sendmessage", "sendphoto", "senddocument", "deletemessage", "setmessagereaction",
+            }:
+                parsed_params["chat_id"] = chat_id
+
+        # Context fallback for message_id if missing or placeholder (<message_id>)
+        raw_mid = parsed_params.get("message_id")
+        is_mid_missing = raw_mid is None or raw_mid == "" or raw_mid == 0 or (isinstance(raw_mid, str) and raw_mid.strip().startswith("<"))
+        fallback_mid = int(reply_to_message_id or current_message_id or 0)
+        if is_mid_missing and fallback_mid:
+            if (spec and "message_id" in spec.get("required", [])) or ml in {
+                "pinchatmessage", "unpinchatmessage", "deletemessage", "setmessagereaction",
+            }:
+                parsed_params["message_id"] = fallback_mid
 
         # Telegram plain-text title/name normalization
         if ml in {"setchattitle", "setmyname"}:
@@ -663,6 +678,25 @@ class TelegramExecutionLayer:
                     },
                     "description": f"Missing required parameter(s) for {req.method}: {', '.join(missing)}.",
                 }
+
+        # Group-only methods cannot run in private chats (chat_id > 0)
+        ml = req.method.lower()
+        eff_cid = req.params.get("chat_id") or req.chat_id or 0
+        try:
+            eff_cid_int = int(eff_cid)
+        except Exception:
+            eff_cid_int = 0
+        if eff_cid_int > 0 and ml in {
+            "createforumtopic", "editforumtopic", "closeforumtopic", "reopenforumtopic", "deleteforumtopic",
+            "setchattitle", "setchatdescription", "setchatphoto", "deletechatphoto", "setchatpermissions",
+            "banchatmember", "unbanchatmember", "restrictchatmember", "promotechatmember", "createchatinvitelink",
+        }:
+            return {
+                "ok": False,
+                "error_code": 400,
+                "validation_error": True,
+                "description": f"{req.method} can only be used in a group/supergroup, not in a private chat.",
+            }
         return None
 
     def _check_rate_limit(self, chat_key: str) -> dict[str, Any] | None:
@@ -863,6 +897,8 @@ class TelegramExecutionLayer:
         chat_id: int = 0,
         is_owner: bool = True,
         turn_media_path: str = "",
+        current_message_id: int = 0,
+        reply_to_message_id: int = 0,
         force: bool = False,
     ) -> dict[str, Any]:
         # Task 1: Receive and parse
@@ -873,6 +909,8 @@ class TelegramExecutionLayer:
             chat_id=chat_id,
             is_owner=is_owner,
             turn_media_path=turn_media_path,
+            current_message_id=current_message_id,
+            reply_to_message_id=reply_to_message_id,
             force=force,
         )
 

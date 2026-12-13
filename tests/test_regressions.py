@@ -361,5 +361,42 @@ class DazRegressionTests(unittest.TestCase):
         self.assertEqual(self.agent.last_trace[1]["tool"], "telegram_api")
         self.assertTrue(self.agent.last_trace[1]["result"]["ok"])
 
+
+    def test_placeholder_tool_call_parsing_and_message_id_autofill(self) -> None:
+        from llm_client import LLMResponse
+
+        # Raw tool_call JSON with <message_id> placeholder should parse cleanly instead of leaking
+        raw_json = '{"tool_call":{"name":"pinChatMessage","arguments":{"chat_id":-1006018475534,"message_id":<message_id>}}}'
+        tc = _parse_prompt_tool_call(raw_json, TOOL_SCHEMAS)
+        self.assertIsNotNone(tc)
+        self.assertEqual(tc.name, "pinChatMessage")
+        self.assertIsNone(tc.arguments["message_id"])
+
+        # _sanitize_reply strips raw tool_call JSON
+        self.assertEqual(self.agent._sanitize_reply(raw_json), "")
+
+        # Layer 2 auto-fills reply_to_message_id when pinning
+        with patch.object(self.tb, "_tg_post_with_retry", return_value={"ok": True, "result": True}) as mock_post:
+            self.tb.set_turn_context(chat_id=-1006018475534, is_owner=True, message_id=50, reply_to_message_id=42)
+            res = self.tb.telegram_api("pinChatMessage", {"chat_id": -1006018475534, "message_id": "<message_id>"})
+            self.assertTrue(res["ok"])
+            sent_payload = mock_post.call_args[0][1]
+            self.assertEqual(sent_payload["message_id"], 42)
+
+        # Hallucinated "I created a new forum topic..." without tool call is blocked
+        responses = [
+            LLMResponse(text='I created a new forum topic named "General".', tool_calls=[]),
+            LLMResponse(text='You\'ve made a call to the "create_forum_topic" tool with query "General".', tool_calls=[]),
+        ]
+        with patch.object(self.agent.llm, "generate", side_effect=responses):
+            resp = self.agent.run_turn(
+                chat_id=6879860873,
+                user_message="Daz create a forum topic named General",
+                chat_type="private",
+                chat_ctx={"chat_id": 6879860873, "chat_type": "private", "is_owner": True},
+            )
+        self.assertNotIn("create_forum_topic", resp.text.lower())
+        self.assertNotIn("i created a new forum topic", resp.text.lower())
+
 if __name__ == "__main__":
     unittest.main()

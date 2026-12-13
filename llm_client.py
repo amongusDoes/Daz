@@ -488,10 +488,14 @@ def _parse_prompt_tool_call(text: str, tool_schemas: list[dict[str, Any]] | None
         except Exception:
             balanced = _extract_balanced_braces(text, match.start())
             if balanced:
+                sanitized_bal = re.sub(r":\s*<[A-Za-z_][A-Za-z0-9_]*>", ": null", balanced)
                 try:
-                    obj = ast.literal_eval(balanced)
+                    obj = json.loads(sanitized_bal)
                 except Exception:
-                    obj = None
+                    try:
+                        obj = ast.literal_eval(sanitized_bal)
+                    except Exception:
+                        obj = None
 
         if isinstance(obj, dict):
             if isinstance(obj.get("tool_call"), dict):

@@ -176,9 +176,25 @@ class AgentToolbox:
         val = getattr(self._turn_state, "turn_is_owner", None)
         return True if val is None else bool(val)
 
-    def set_turn_context(self, chat_id: int = 0, is_owner: bool = True) -> None:
+    @property
+    def turn_message_id(self) -> int:
+        return int(getattr(self._turn_state, "turn_message_id", 0) or 0)
+
+    @property
+    def turn_reply_to_message_id(self) -> int:
+        return int(getattr(self._turn_state, "turn_reply_to_message_id", 0) or 0)
+
+    def set_turn_context(
+        self,
+        chat_id: int = 0,
+        is_owner: bool = True,
+        message_id: int = 0,
+        reply_to_message_id: int = 0,
+    ) -> None:
         self._turn_state.turn_chat_id = int(chat_id or 0)
         self._turn_state.turn_is_owner = bool(is_owner)
+        self._turn_state.turn_message_id = int(message_id or 0)
+        self._turn_state.turn_reply_to_message_id = int(reply_to_message_id or 0)
 
     def reset_turn_state(self) -> None:
         self._turn_state.pending_files = []
@@ -186,6 +202,8 @@ class AgentToolbox:
         self._turn_state.turn_media_path = ""
         self._turn_state.turn_chat_id = 0
         self._turn_state.turn_is_owner = True
+        self._turn_state.turn_message_id = 0
+        self._turn_state.turn_reply_to_message_id = 0
 
     def _resolve_path(self, raw_path: str) -> Path:
         p = Path(raw_path).expanduser()
@@ -267,61 +285,6 @@ class AgentToolbox:
     def inspect_environment(self) -> dict[str, Any]:
         return get_environment_profile(self.config.workspace_dir, self.config.base_dir)
 
-    def _fetch_tg_api_docs(self) -> tuple[str, list[str]]:
-        if self._tg_api_html_cache is not None and self._tg_api_methods_cache is not None:
-            return self._tg_api_html_cache, self._tg_api_methods_cache
-        resp = _get_http().get(
-            "https://core.telegram.org/bots/api",
-            timeout=6,
-            headers={"User-Agent": "DazAIAgent/1.0"},
-        )
-        resp.raise_for_status()
-        html = resp.text
-        soup = BeautifulSoup(html, "html.parser")
-        methods: list[str] = []
-        for h4 in soup.find_all("h4"):
-            txt = h4.get_text(strip=True)
-            if re.fullmatch(r"[a-z][A-Za-z0-9]+", txt):
-                methods.append(txt)
-        self._tg_api_html_cache = html
-        self._tg_api_methods_cache = methods
-        return html, methods
-
-    def _suggest_tg_api_help(self, attempted_method: str, error_code: int | None) -> dict[str, Any]:
-        try:
-            html, methods = self._fetch_tg_api_docs()
-        except Exception:
-            return {}
-        if error_code == 404:
-            norm = re.sub(r"[\s_-]+", "", attempted_method).lower()
-            tokens = [t for t in re.split(r"[\s_-]+|(?=[A-Z])", attempted_method) if len(t) >= 2]
-            scored: list[str] = []
-            for m in methods:
-                ml = m.lower()
-                if all(t.lower() in ml for t in tokens):
-                    scored.append(m)
-            close = difflib.get_close_matches(norm, [m.lower() for m in methods], n=8, cutoff=0.45)
-            for c in close:
-                for m in methods:
-                    if m.lower() == c and m not in scored:
-                        scored.append(m)
-            return {"suggested_methods": scored[:10], "docs_url": "https://core.telegram.org/bots/api"}
-        if error_code == 400:
-            soup = BeautifulSoup(html, "html.parser")
-            for h4 in soup.find_all("h4"):
-                if h4.get_text(strip=True).lower() == attempted_method.lower():
-                    table = h4.find_next_sibling("table")
-                    if table:
-                        rows = []
-                        for tr in table.find_all("tr")[1:12]:
-                            cols = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
-                            if cols:
-                                rows.append(" | ".join(cols[:3]))
-                        if rows:
-                            return {"expected_params": rows}
-                    break
-        return {}
-
     def _tg_post_with_retry(
         self,
         url: str,
@@ -377,6 +340,8 @@ class AgentToolbox:
             chat_id=self.turn_chat_id,
             is_owner=self.turn_is_owner,
             turn_media_path=self.turn_media_path,
+            current_message_id=self.turn_message_id,
+            reply_to_message_id=self.turn_reply_to_message_id,
             force=force,
         )
 

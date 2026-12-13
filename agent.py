@@ -518,7 +518,7 @@ INTENT_TOOL_GROUPS: dict[str, set[str]] = {
     "response_rules": {"set_response_rule", "manage_wake_words"},
     "automations": {"create_automation", "list_automations", "delete_automation", "schedule_reminder", "list_reminders", "cancel_reminder", "get_activity_log"},
     "external_apis": {"web_search", "web_fetch", "save_api", "list_apis", "call_api", "delete_api", "fetch_image", "send_file_to_chat"},
-    "images": {"understand_image", "understand_audio", "fetch_image", "send_file_to_chat", "telegram_api"},
+    "images": {"understand_image", "understand_audio", "fetch_image", "send_file_to_chat", "discover_telegram_api", "telegram_api"},
     "system_code": {"inspect_environment", "run_shell", "run_python", "read_file", "write_file", "list_directory", "web_search", "web_fetch", "send_file_to_chat"},
     "memory": {"remember_fact", "recall_facts", "learn_lesson", "recall_learnings", "forget_learning", "get_activity_log", "add_ai_provider", "list_ai_providers", "switch_ai_provider", "remove_ai_provider"},
     "general": {"discover_telegram_api", "telegram_api", "understand_image", "understand_audio", "send_file_to_chat", "web_search", "web_fetch", "fetch_image", "call_api", "remember_fact", "learn_lesson", "get_activity_log", "set_response_rule", "run_python", "run_shell"},
@@ -550,7 +550,7 @@ def classify_intents(user_message: str) -> set[str]:
         return {"greeting"}
 
     intents: set[str] = set()
-    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "dp", "avatar", "icon", "profile", "photo", "pin", "unpin", "bot name", "bot settings", "settings", "permission", "restrict", "ban", "unban", "invite", "setmy", "setchat", "removemy", "deletechat", "telegram")):
+    if any(k in low for k in ("group", "chat", "title", "description", "pfp", "dp", "avatar", "icon", "profile", "photo", "pin", "unpin", "forum", "topic", "reaction", "react", "poll", "commands", "bot name", "bot settings", "settings", "permission", "restrict", "ban", "unban", "invite", "setmy", "setchat", "removemy", "deletechat", "telegram")):
         intents.add("telegram_admin")
     if any(k in low for k in ("reply", "respond", "wake", "mute", "allow", "private", "privately", "groups", "every message", "every messages", "all messages", "always reply", "always respond", "without your name", "without my name", "only to me", "owner only", "everyone", "stop replying", "dont reply", "don't reply")):
         intents.add("response_rules")
@@ -597,6 +597,7 @@ class DazAgent:
         self._env_profile = get_environment_profile(self.config.workspace_dir, self.config.base_dir)
         self._seed_default_provider()
         self.memory.seed_prompt_modules(SPECIALIZED_PROMPT_MODULES)
+
         self._tool_map = {
             "inspect_environment": self.toolbox.inspect_environment,
             "discover_telegram_api": self.toolbox.discover_telegram_api,
@@ -702,7 +703,7 @@ class DazAgent:
 
         ctx_parts = [
             f"Current Time: {now_utc} (epoch={int(time.time())})",
-            f"Current Chat: id={chat_id}, type={chat_type}, title={json.dumps(chat_title, ensure_ascii=False)} | Sender: {sender_name} ({sender_tag}, id={sender_id}, is_owner={is_owner})",
+            f"Current Chat: id={chat_id}, type={chat_type}, title={json.dumps(chat_title, ensure_ascii=False)}, message_id={chat_ctx.get('message_id') or 0}, reply_to_message_id={chat_ctx.get('reply_to_message_id') or 0} | Sender: {sender_name} ({sender_tag}, id={sender_id}, is_owner={is_owner})",
         ]
         if chat_ctx.get("latest_media_path"):
             media_name = Path(str(chat_ctx["latest_media_path"])).name
@@ -843,6 +844,7 @@ class DazAgent:
         cleaned = re.sub(r'<tool_call\b(?:"[^"]*"|\'[^\']*\'|[^>"\'])*/?>', "", cleaned, flags=re.DOTALL | re.IGNORECASE)
         cleaned = re.sub(r"<function=[^>]+>.*?(?:</function>|</tool_call>|$)", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
         cleaned = re.sub(r"</?(?:tool_call|function)\b[^>]*>", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\{\s*"(?:tool_call|name)"\s*:.*\}', "", cleaned, flags=re.DOTALL)
         cleaned = re.sub(r"\b(?:photo|doc|voice|audio|video)_AQAD[A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?\b", "that file", cleaned)
         cleaned = re.sub(r"/(?:opt/render/project/src(?:/workspace)?|app/workspace|tmp)/", "", cleaned)
         return cleaned.strip()
@@ -851,6 +853,8 @@ class DazAgent:
         markers = (
             "discover_telegram_api",
             "telegram_api",
+            "create_forum_topic",
+            "tool_call",
             "setMyDescription",
             "setMyName",
             "setMyProfilePhoto",
@@ -873,6 +877,8 @@ class DazAgent:
             "don't see any request to call a tool",
             "provide the tool name",
             "you should call ",
+            "you've made a call to",
+            "made a call to the",
         )
         return any(m in text for m in markers) or any(ne in low for ne in nudge_echoes)
 
@@ -944,7 +950,12 @@ class DazAgent:
         chat_ctx: dict[str, Any],
     ) -> AgentResponse:
         chat_type = str(chat_ctx.get("chat_type", "private"))
-        self.toolbox.set_turn_context(chat_id=chat_id, is_owner=bool(chat_ctx.get("is_owner", True)))
+        self.toolbox.set_turn_context(
+            chat_id=chat_id,
+            is_owner=bool(chat_ctx.get("is_owner", True)),
+            message_id=int(chat_ctx.get("message_id") or 0),
+            reply_to_message_id=int(chat_ctx.get("reply_to_message_id") or 0),
+        )
         provider = self._get_active_provider()
         user_query = str(messages[-1].get("content", "")) if messages else ""
         intents = classify_intents(user_query)
@@ -1021,6 +1032,7 @@ class DazAgent:
                         "new name", "changed", "i set ", "i've set ", "saved",
                         "i've saved", "i saved", "found a", "i've found", "i found",
                         "sent", "i've sent", "i sent", "pinned", "deleted", "removed",
+                        "created", "i created", "you've created", "you created", "added", "executed", "completed", "finished",
                         "got it", "understood", "is now", "now just", "i'll ", "i will ", "let me ", "won't reply", "will only reply", "from now on",
                     )
                 )
@@ -1142,7 +1154,10 @@ class DazAgent:
                         result = {"error": str(exc)}
                     if call.name == "telegram_api":
                         tg_method = str(call.arguments.get("method", "")).strip()
-                elif call.name.startswith(("setMy", "getMy", "setChat", "getChat", "send", "pin", "unpin", "ban", "unban", "delete", "editMessage")):
+                elif (
+                    call.name.startswith(("setMy", "getMy", "setChat", "getChat", "send", "pin", "unpin", "ban", "unban", "delete", "editMessage", "createForum", "editForum", "closeForum", "reopenForum"))
+                    or self.toolbox.tg_layer2.registry.get(call.name) is not None
+                ):
                     tg_method = call.name
                     result = self.toolbox.telegram_api(method=call.name, params=call.arguments)
                 else:
