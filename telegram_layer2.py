@@ -18,6 +18,10 @@ logger = logging.getLogger("daz.telegram_layer2")
 
 DOCS_SEARCH_URL = "https://docs-bot-ycm4.onrender.com/api/search?format=html&limit=100&q="
 CORE_DOCS_URL = "https://core.telegram.org/bots/api"
+# Telegram publishes an index of every method plus one markdown page per method.
+OFFICIAL_INDEX_URL = "https://core.telegram.org/bots/api.md"
+OFFICIAL_METHOD_URL = "https://core.telegram.org/bots/api/methods/{name}.md"
+_UA = {"User-Agent": "DazAIAgent/1.0"}
 
 # Aliases for common mistaken/legacy method names
 METHOD_ALIASES: dict[str, str] = {
@@ -249,6 +253,8 @@ class DynamicMethodRegistry:
         self._query_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._docs_bot_down_until: float = 0.0
         self._core_docs_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._official_loaded: float = 0.0
+        self._method_docs_cache: dict[str, tuple[float, str]] = {}
         self._load_initial()
 
     def _load_initial(self) -> None:
@@ -472,6 +478,83 @@ class DynamicMethodRegistry:
             )
         return discovered
 
+    def bootstrap_official_methods(self, force: bool = False) -> int:
+        """Load EVERY method name from Telegram's official Bot API index into the registry.
+
+        Lets the bot run any action the Bot API offers (including methods added after the seed list
+        was written) with no per-request network lookups. Call from a background thread.
+        Returns the number of newly registered methods.
+        """
+        now = time.time()
+        if not force and self._official_loaded and (now - self._official_loaded) < 6 * 3600:
+            return 0
+        try:
+            resp = self._http_getter().get(OFFICIAL_INDEX_URL, timeout=12, headers=_UA)
+            resp.raise_for_status()
+            text = resp.text
+            if not isinstance(text, str):
+                return 0
+        except Exception as exc:
+            logger.info("Official Bot API index unavailable: %s", exc)
+            return 0
+
+        new_specs: list[dict[str, Any]] = []
+        for m in re.finditer(r"\[([a-z][A-Za-z0-9]{1,60})\]\(/bots/api/methods/[A-Za-z0-9]+\.md\)(?::\s*([^\n]*))?", text):
+            name = m.group(1)
+            with self._lock:
+                if name in self._methods or name.lower() in self._lower_index:
+                    continue
+            new_specs.append({"name": name, "description": (m.group(2) or "").strip(), "source": "official_index"})
+        registered: list[dict[str, Any]] = []
+        with self._lock:
+            for spec in new_specs:
+                merged = self._register_locked(spec, persist=False)
+                if merged:
+                    registered.append(merged)
+            if self._methods:
+                self._official_loaded = now
+        if registered and self.memory is not None:
+            try:
+                if hasattr(self.memory, "save_tg_methods"):
+                    self.memory.save_tg_methods(registered)
+            except Exception:
+                pass
+        logger.info("Official Bot API index loaded: %d new methods (registry=%d)", len(registered), len(self._methods))
+        return len(registered)
+
+    def method_docs(self, name: str, max_chars: int = 3500) -> str:
+        """Fetch the official doc page for one method (cached 1h). Returns '' on any failure."""
+        key = (name or "").strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9]{1,60}", key):
+            return ""
+        with self._lock:
+            cached = self._method_docs_cache.get(key)
+        if cached and (time.time() - cached[0]) < 3600:
+            return cached[1]
+        text = ""
+        try:
+            resp = self._http_getter().get(OFFICIAL_METHOD_URL.format(name=key), timeout=6, headers=_UA)
+            if getattr(resp, "ok", False) and isinstance(resp.text, str):
+                text = re.sub(r"[ \t]+", " ", resp.text)
+                text = re.sub(r"\n{3,}", "\n\n", text).strip()[:max_chars]
+        except Exception:
+            text = ""
+        if text:
+            with self._lock:
+                self._method_docs_cache[key] = (time.time(), text)
+        return text
+
+    def _local_matches(self, q: str) -> list[str]:
+        q_low = q.lower().strip()
+        tokens = [t for t in re.split(r"[\s_-]+", q_low) if len(t) >= 3]
+        out: list[str] = []
+        with self._lock:
+            for name in self._methods:
+                nl = name.lower()
+                if q_low in nl or (tokens and all(tok in nl for tok in tokens)):
+                    out.append(name)
+        return out
+
     def discover(self, query: str, force_refresh: bool = False) -> dict[str, Any]:
         """Discover Telegram Bot API methods & parameters via docs-bot-ycm4.onrender.com and expand registry."""
         q = (query or "").strip()
@@ -488,7 +571,13 @@ class DynamicMethodRegistry:
         discovered_items: list[dict[str, Any]] = []
         fetch_error = ""
         url = f"{DOCS_SEARCH_URL}{quote_plus(q)}"
+        exact_spec = self.get(q) if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{2,}", q) else None
+        # Local registry already knows this method (or the full official index is loaded and matches):
+        # answer instantly instead of waiting on a slow third-party docs search.
+        skip_net = exact_spec is not None or bool(self._official_loaded and self._local_matches(q))
         try:
+            if skip_net:
+                raise RuntimeError("temporarily skipped (local registry match)")
             # Circuit breaker: the free-tier docs-bot host cold-starts / times out often.
             # After a failure, skip it for 10 minutes instead of paying the timeout every time.
             if time.time() < self._docs_bot_down_until:
@@ -520,7 +609,7 @@ class DynamicMethodRegistry:
                 self._docs_bot_down_until = time.time() + 600
 
         # Fallback to official core.telegram.org/bots/api if docs-bot failed or returned nothing
-        if not discovered_items:
+        if not discovered_items and not skip_net:
             try:
                 with self._lock:
                     core_cached = self._core_docs_cache
@@ -605,7 +694,11 @@ class DynamicMethodRegistry:
             "registry_size": len(self._methods),
             "_next_step": "Now call telegram_api(method='<chosen_method>', params={...}) to execute. Do NOT reply to the user until telegram_api succeeds.",
         }
-        if fetch_error and not discovered_items:
+        if exact_spec is not None:
+            official = self.method_docs(exact_spec["name"])
+            if official:
+                result["official_docs"] = official
+        if fetch_error and not discovered_items and not skip_net:
             result["docs_fetch_note"] = f"Used local registry fallback ({fetch_error})"
         with self._lock:
             self._query_cache[cache_key] = (now, result)

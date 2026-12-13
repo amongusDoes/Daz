@@ -73,7 +73,7 @@ class Config:
         default_factory=lambda: int(os.getenv("MAX_HISTORY_TURNS", "8"))
     )
     fast_tg_reply: bool = field(
-        default_factory=lambda: os.getenv("FAST_TG_REPLY", "true").lower()
+        default_factory=lambda: os.getenv("FAST_TG_REPLY", "false").lower()
         in {"1", "true", "yes", "on"}
     )
     command_timeout: int = field(
