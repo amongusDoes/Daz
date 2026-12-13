@@ -453,5 +453,111 @@ class DazRegressionTests(unittest.TestCase):
             )
             mock_mirage.assert_not_called()
 
+
+    def test_tool_schemas_module_and_expanded_fast_reply(self) -> None:
+        from llm_client import LLMResponse, ToolCallRequest
+        import agent as agent_mod
+        import tool_schemas
+
+        self.assertIs(agent_mod.TOOL_SCHEMAS, tool_schemas.TOOL_SCHEMAS)
+
+        # 1. approveChatJoinRequest via telegram_api returns friendly reply in 1 LLM round-trip
+        calls = 0
+
+        def fake_gen_topic(**_kwargs):
+            nonlocal calls
+            calls += 1
+            return LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCallRequest(
+                        id="c1",
+                        name="telegram_api",
+                        arguments={"method": "approveChatJoinRequest", "params": {"chat_id": -1006018475534, "user_id": 555}},
+                    )
+                ],
+            )
+
+        with (
+            patch.object(self.agent.llm, "generate", side_effect=fake_gen_topic),
+            patch.object(
+                self.agent.toolbox,
+                "_tg_post_with_retry",
+                return_value={"ok": True, "result": True},
+            ),
+        ):
+            resp = self.agent.run_turn(
+                chat_id=-1006018475534,
+                user_message="Approve the join request",
+                chat_type="supergroup",
+                chat_ctx={"chat_id": -1006018475534, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertEqual(calls, 1)
+        self.assertIn("Approved the join request", resp.text)
+
+        # 2. Direct Telegram method call (pinChatMessage) also hits fast reply in 1 LLM round-trip
+        calls_pin = 0
+
+        def fake_gen_pin(**_kwargs):
+            nonlocal calls_pin
+            calls_pin += 1
+            return LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCallRequest(
+                        id="c2",
+                        name="pinChatMessage",
+                        arguments={"chat_id": -1006018475534, "message_id": 99},
+                    )
+                ],
+            )
+
+        with (
+            patch.object(self.agent.llm, "generate", side_effect=fake_gen_pin),
+            patch.object(self.agent.toolbox, "_tg_post_with_retry", return_value={"ok": True, "result": True}),
+        ):
+            resp_pin = self.agent.run_turn(
+                chat_id=-1006018475534,
+                user_message="Pin message 99",
+                chat_type="supergroup",
+                chat_ctx={"chat_id": -1006018475534, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertEqual(calls_pin, 1)
+        self.assertIn("Pinned the message", resp_pin.text)
+
+        # 3. Deduplicated fast-path call returns immediately without extra LLM round-trip
+        calls_dedup = 0
+
+        def fake_gen_dedup(**_kwargs):
+            nonlocal calls_dedup
+            calls_dedup += 1
+            return LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCallRequest(
+                        id="c3",
+                        name="telegram_api",
+                        arguments={"method": "pinChatMessage", "params": {"chat_id": -1006018475534, "message_id": 99}},
+                    )
+                ],
+            )
+
+        with (
+            patch.object(self.agent.llm, "generate", side_effect=fake_gen_dedup),
+            patch.object(
+                self.agent.toolbox,
+                "telegram_api",
+                return_value={"ok": True, "method": "pinChatMessage", "deduplicated": True},
+            ),
+        ):
+            resp_dedup = self.agent.run_turn(
+                chat_id=-1006018475534,
+                user_message="Pin message 99 again",
+                chat_type="supergroup",
+                chat_ctx={"chat_id": -1006018475534, "chat_type": "supergroup", "is_owner": True},
+            )
+        self.assertEqual(calls_dedup, 1)
+        self.assertIn("Already done", resp_dedup.text)
+
 if __name__ == "__main__":
     unittest.main()
