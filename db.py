@@ -131,6 +131,14 @@ class Database:
                 );
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS bot_reply_links (
+                    chat_id BIGINT NOT NULL,
+                    user_message_id BIGINT NOT NULL,
+                    bot_message_id BIGINT NOT NULL,
+                    PRIMARY KEY (chat_id, user_message_id)
+                );
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS chat_history (
                     id BIGSERIAL PRIMARY KEY,
                     chat_id BIGINT NOT NULL,
@@ -208,6 +216,14 @@ class Database:
                 CREATE TABLE IF NOT EXISTS chat_state (
                     chat_id INTEGER PRIMARY KEY,
                     last_target_message_id INTEGER
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS bot_reply_links (
+                    chat_id INTEGER NOT NULL,
+                    user_message_id INTEGER NOT NULL,
+                    bot_message_id INTEGER NOT NULL,
+                    PRIMARY KEY (chat_id, user_message_id)
                 );
                 """,
                 """
@@ -491,3 +507,30 @@ class Database:
         if len(rows) > idx:
             return rows[idx]["message_id"]
         return None
+
+    def update_message_text(self, chat_id: int, message_id: int, text: str) -> None:
+        ph = self._ph()
+        self._execute(
+            f"UPDATE recent_messages SET text = {ph} WHERE chat_id = {ph} AND message_id = {ph}",
+            (text[:1000], chat_id, message_id),
+        )
+
+    def link_bot_reply(self, chat_id: int, user_message_id: int, bot_message_id: int) -> None:
+        ph = self._ph()
+        self._execute(
+            f"""
+            INSERT INTO bot_reply_links (chat_id, user_message_id, bot_message_id)
+            VALUES ({ph}, {ph}, {ph})
+            ON CONFLICT (chat_id, user_message_id) DO UPDATE SET bot_message_id = EXCLUDED.bot_message_id
+            """,
+            (chat_id, user_message_id, bot_message_id),
+        )
+
+    def get_bot_reply_id(self, chat_id: int, user_message_id: int) -> int | None:
+        ph = self._ph()
+        row = self._execute(
+            f"SELECT bot_message_id FROM bot_reply_links WHERE chat_id = {ph} AND user_message_id = {ph}",
+            (chat_id, user_message_id),
+            fetch="one",
+        )
+        return row["bot_message_id"] if row else None

@@ -72,6 +72,14 @@ def _start_health_server() -> None:
     logger.info("Health server listening on port %s", port)
 
 
+
+def markdown_to_telegram_html(text: str) -> str:
+    escaped = html.escape(text or "", quote=False)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped, flags=re.DOTALL)
+    escaped = re.sub(r"__(.+?)__", r"<b>\1</b>", escaped, flags=re.DOTALL)
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    return escaped
+
 def _is_authorized(update: Update) -> bool:
     if not OWNER_IDS:
         return True
@@ -307,12 +315,81 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     reply = result.get("reply", "")
+    first_sent = None
     for i in range(0, len(reply), TELEGRAM_MAX_LEN):
         chunk = reply[i : i + TELEGRAM_MAX_LEN]
         try:
-            await msg.reply_text(markdown_to_telegram_html(chunk), parse_mode=ParseMode.HTML)
+            sent = await msg.reply_text(markdown_to_telegram_html(chunk), parse_mode=ParseMode.HTML)
         except Exception:
-            await msg.reply_text(chunk)
+            sent = await msg.reply_text(chunk)
+        if first_sent is None:
+            first_sent = sent
+    if first_sent is not None:
+        db.link_bot_reply(chat.id, msg.message_id, first_sent.message_id)
+
+
+async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.edited_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or not user or user.is_bot or not _is_authorized(update):
+        return
+
+    text = (msg.text or msg.caption or "").strip()
+    if not text:
+        return
+
+    db: Database = context.bot_data["db"]
+    db.upsert_user(chat.id, user.id, user.username or "", user.full_name or "")
+    db.update_message_text(chat.id, msg.message_id, text)
+
+    bot_msg_id = db.get_bot_reply_id(chat.id, msg.message_id)
+    if bot_msg_id is None:
+        is_private = chat.type == ChatType.PRIVATE
+        replied_to_me = bool(
+            msg.reply_to_message
+            and msg.reply_to_message.from_user
+            and msg.reply_to_message.from_user.id == context.bot.id
+        )
+        bot_username = (context.bot.username or "").lower()
+        mentioned = bool(bot_username and f"@{bot_username}" in text.lower())
+        called_daz = "daz" in text.lower()
+        if not (is_private or replied_to_me or mentioned or called_daz):
+            return
+
+    ctx_snapshot = _build_context_snapshot(update, db)
+    executor: Layer2Executor = context.bot_data["executor"]
+
+    try:
+        result = await asyncio.to_thread(_run_two_layer_turn, text, ctx_snapshot, db, executor)
+    except Exception as exc:
+        logger.exception("Edit turn failed")
+        result = {"reply": f"Error: {exc}"}
+
+    reply = (result.get("reply") or "")[:TELEGRAM_MAX_LEN]
+    if not reply:
+        return
+
+    if bot_msg_id is not None:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat.id,
+                message_id=bot_msg_id,
+                text=markdown_to_telegram_html(reply),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception as exc:
+            if "not modified" not in str(exc).lower():
+                try:
+                    await context.bot.edit_message_text(chat_id=chat.id, message_id=bot_msg_id, text=reply)
+                except Exception as exc2:
+                    logger.warning("Could not edit existing reply %s: %s", bot_msg_id, exc2)
+    else:
+        try:
+            sent = await msg.reply_text(markdown_to_telegram_html(reply), parse_mode=ParseMode.HTML)
+        except Exception:
+            sent = await msg.reply_text(reply)
+        db.link_bot_reply(chat.id, msg.message_id, sent.message_id)
 
 
 def main() -> None:
@@ -334,9 +411,10 @@ def main() -> None:
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.CAPTION | filters.PHOTO) & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND, handle_edited_message))
 
     logger.info("Starting Daz 2-Layer v2...")
-    app.run_polling(drop_pending_updates=True, allowed_updates=["message", "chat_member", "chat_join_request"])
+    app.run_polling(drop_pending_updates=True, allowed_updates=["message", "edited_message", "chat_member", "chat_join_request"])
 
 
 if __name__ == "__main__":

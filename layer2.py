@@ -120,10 +120,19 @@ class Layer2Executor:
                     return params, "No photo was attached or replied to. Send or reply to a photo and ask again."
                 params["photo"] = file_id
 
-        # Normalize setMessageReaction format if LLM passed a plain emoji string
-        if method == "setMessageReaction" and isinstance(params.get("reaction"), str):
-            emoji = params["reaction"].strip()
-            params["reaction"] = [{"type": "emoji", "emoji": emoji}]
+        # Normalize setMessageReaction format if LLM passed a plain emoji string or list of emojis
+        if method == "setMessageReaction":
+            react_val = params.get("reaction")
+            if isinstance(react_val, str):
+                params["reaction"] = [{"type": "emoji", "emoji": react_val.strip()}]
+            elif isinstance(react_val, list):
+                normalized = []
+                for item in react_val:
+                    if isinstance(item, str) and item.strip():
+                        normalized.append({"type": "emoji", "emoji": item.strip()})
+                    elif isinstance(item, dict):
+                        normalized.append(item)
+                params["reaction"] = normalized
 
         return params, None
 
@@ -153,6 +162,25 @@ class Layer2Executor:
 
     def execute(self, decision: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         action = decision.get("action", "chat")
+
+        if action == "multi":
+            steps = decision.get("steps")
+            if not isinstance(steps, list) or not steps:
+                return {"ok": False, "action": "multi", "method": "multi", "error": "No steps provided for multi action."}
+            results = []
+            for step in steps[:10]:
+                if isinstance(step, dict):
+                    results.append(self.execute(step, ctx))
+            all_ok = all(r.get("ok") for r in results)
+            any_ok = any(r.get("ok") for r in results)
+            return {
+                "ok": any_ok if results else False,
+                "all_ok": all_ok,
+                "action": "multi",
+                "method": "multi",
+                "results": results,
+                "error": "; ".join(str(r.get("error")) for r in results if not r.get("ok") and r.get("error")),
+            }
 
         if action == "remember":
             key = str(decision.get("key") or "").strip()

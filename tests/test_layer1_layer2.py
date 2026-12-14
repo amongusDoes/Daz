@@ -176,5 +176,32 @@ class TestDazV2(unittest.TestCase):
         self.assertEqual(compact["result"]["pinned_message"]["text"], "Important rule")
         self.assertEqual(markdown_to_telegram_html("**Among us** & `code`"), "<b>Among us</b> &amp; <code>code</code>")
 
+
+    def test_multi_step_and_multi_reaction_and_reply_links(self) -> None:
+        ctx = {"chat_id": -100123, "reply_message_id": 55}
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "ok", "result": True}) as mock_api:
+            res = self.executor.execute(
+                {
+                    "action": "multi",
+                    "steps": [
+                        {"action": "tg_api", "method": "pinChatMessage", "params": {"message_id": "REPLY_MESSAGE"}},
+                        {"action": "tg_api", "method": "setMessageReaction", "params": {"message_id": "REPLY_MESSAGE", "reaction": ["👍", "🔥"]}},
+                    ],
+                },
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["all_ok"])
+            self.assertEqual(mock_api.call_count, 2)
+            self.assertEqual(
+                mock_api.call_args_list[1][0][1]["reaction"],
+                [{"type": "emoji", "emoji": "👍"}, {"type": "emoji", "emoji": "🔥"}],
+            )
+
+        self.db.record_message(-100123, 200, 111, "u", "old text")
+        self.db.update_message_text(-100123, 200, "edited text")
+        self.db.link_bot_reply(-100123, 200, 201)
+        self.assertEqual(self.db.get_bot_reply_id(-100123, 200), 201)
+
 if __name__ == "__main__":
     unittest.main()
