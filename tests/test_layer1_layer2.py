@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from db import Database
-from layer1 import parse_json_decision
+from layer1 import _compact_result_for_llm, parse_json_decision
 from layer2 import Layer2Executor
 
 
@@ -102,6 +102,36 @@ class TestDazV2(unittest.TestCase):
         self.executor.execute({"action": "forget", "key": "temp_note"}, ctx)
         keys_after = {m["mem_key"] for m in self.db.list_memories(-100123)}
         self.assertEqual(keys_after, {"owner_name"})
+
+
+    def test_record_message_deduplicates(self) -> None:
+        first = self.db.record_message(-100123, 777, 111, "user1", "hello")
+        second = self.db.record_message(-100123, 777, 111, "user1", "hello")
+        self.assertTrue(first)
+        self.assertFalse(second)
+
+    def test_compact_result_preserves_admin_roles_and_usernames(self) -> None:
+        raw = {
+            "ok": True,
+            "method": "getChatAdministrators",
+            "result": [
+                {
+                    "status": "creator",
+                    "user": {"id": 1, "is_bot": False, "first_name": "Amongus", "username": "Lord_60o"},
+                    "can_manage_chat": True,
+                    "can_delete_messages": True,
+                },
+                {
+                    "status": "administrator",
+                    "user": {"id": 2, "is_bot": True, "first_name": "Daz", "username": "DAZ_xBot"},
+                    "can_manage_chat": True,
+                },
+            ],
+        }
+        compact = _compact_result_for_llm(raw)
+        self.assertEqual(compact["result"][0]["status"], "creator")
+        self.assertEqual(compact["result"][0]["username"], "@Lord_60o")
+        self.assertNotIn("can_manage_chat", compact["result"][0])
 
 if __name__ == "__main__":
     unittest.main()

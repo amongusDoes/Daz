@@ -256,16 +256,25 @@ class Database:
         text: str = "",
         is_bot: bool = False,
         file_id: str = "",
-    ) -> None:
+    ) -> bool:
         ph = self._ph()
-        self._execute(
-            f"""
-            INSERT INTO recent_messages (chat_id, message_id, user_id, username, text, is_bot, file_id)
-            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
-            ON CONFLICT (chat_id, message_id) DO NOTHING
-            """,
-            (chat_id, message_id, user_id, (username or "").lstrip("@").lower(), text[:1000], bool(is_bot) if self._use_pg else int(bool(is_bot)), file_id),
-        )
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                cur.execute(
+                    f"""
+                    INSERT INTO recent_messages (chat_id, message_id, user_id, username, text, is_bot, file_id)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                    ON CONFLICT (chat_id, message_id) DO NOTHING
+                    """,
+                    (chat_id, message_id, user_id, (username or "").lstrip("@").lower(), text[:1000], bool(is_bot) if self._use_pg else int(bool(is_bot)), file_id),
+                )
+                inserted = cur.rowcount > 0
+                conn.commit()
+                return inserted
+            finally:
+                conn.close()
 
     def get_recent_messages(self, chat_id: int, limit: int = 10) -> list[dict[str, Any]]:
         ph = self._ph()

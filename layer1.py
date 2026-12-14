@@ -165,7 +165,7 @@ def build_layer1_prompt(
         "9b. To run a saved command by trigger, output {\"action\": \"run_command\", \"trigger\": \"...\"}.\n"
         "9c. If the user asks you to remember a rule/fact/note (permanently or temporarily), output {\"action\": \"remember\", \"key\": \"...\", \"value\": \"...\", \"ttl_seconds\": null_or_int}. To forget one, output {\"action\": \"forget\", \"key\": \"...\"}.\n"
 
-        "10. If you need a Bot API method not listed below, output {\"action\": \"lookup_method\", \"query\": \"<keyword>\"}.\n"
+        "10. If you need a Bot API method not listed below, output {\"action\": \"lookup_method\", \"query\": \"<keyword>\"}. Never use lookup_method for conversational words like 'show' or 'send'.\n"
         "11. Otherwise, for a Telegram action output {\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}, or for normal conversation output {\"action\": \"chat\", \"reply\": \"...\"}.\n\n"
         f"CORE METHODS:\n{format_core_methods_for_prompt()}\n"
         f"{extra_block}"
@@ -175,6 +175,32 @@ def build_layer1_prompt(
         f"RECENT CHAT:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_text}\n"
     )
+
+
+def _compact_result_for_llm(exec_result: dict[str, Any]) -> dict[str, Any]:
+    """Strip noisy Telegram permission booleans so actual data (names, usernames, roles) fits cleanly."""
+    compact = dict(exec_result)
+    res = compact.get("result")
+    if isinstance(res, list):
+        cleaned_list = []
+        for item in res[:30]:
+            if isinstance(item, dict) and "user" in item and isinstance(item["user"], dict):
+                u = item["user"]
+                entry: dict[str, Any] = {
+                    "status": item.get("status"),
+                    "id": u.get("id"),
+                    "first_name": u.get("first_name"),
+                    "last_name": u.get("last_name"),
+                    "username": f"@{u['username']}" if u.get("username") else None,
+                    "is_bot": u.get("is_bot"),
+                }
+                if item.get("custom_title"):
+                    entry["custom_title"] = item["custom_title"]
+                cleaned_list.append({k: v for k, v in entry.items() if v is not None})
+            else:
+                cleaned_list.append(item)
+        compact["result"] = cleaned_list
+    return compact
 
 
 def format_execution_reply(
@@ -193,12 +219,17 @@ def format_execution_reply(
         # Never let the LLM turn an error into a fake success
         return f"Couldn't run `{method}`: {err}" if method else f"Action failed: {err}"
 
+    compact_res = _compact_result_for_llm(exec_result)
     prompt = (
-        "You are Daz. Layer 2 just executed a Telegram action. "
-        "Write ONE short, natural sentence confirming ONLY what actually succeeded based strictly on this JSON result. "
-        "Do NOT invent any details, usernames, or extra actions.\n\n"
+        "You are Daz. Layer 2 just executed an action and returned this ground-truth JSON result.\n"
+        "RULES:\n"
+        "1. If the user asked for information or a list (e.g., admins, owner/creator, member count, chat info, invite link, user details, memories), "
+        "INCLUDE the actual retrieved data from `result` (names, @usernames, roles like creator/owner vs administrator, counts, links, values) directly in your reply. "
+        "NEVER just say 'retrieved successfully' without showing the data!\n"
+        "2. If it was an action with no data to display (e.g., react, pin, delete, ban, save), write ONE short, natural sentence confirming what succeeded.\n"
+        "3. Do NOT invent any details, usernames, or IDs not present in the JSON result.\n\n"
         f"User request: {user_text}\n"
-        f"Layer 2 result: {json.dumps(exec_result, ensure_ascii=False)[:1200]}\n"
+        f"Layer 2 result: {json.dumps(compact_res, ensure_ascii=False)[:3500]}\n"
     )
     try:
         reply = call_llm(base_url, prompt, api_key=api_key, model=model, timeout=25)

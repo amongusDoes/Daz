@@ -111,18 +111,18 @@ def _build_context_snapshot(update: Update, db: Database) -> dict:
     }
 
 
-def _record_incoming_update(update: Update, db: Database) -> None:
+def _record_incoming_update(update: Update, db: Database) -> bool:
     msg = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
     if not chat:
-        return
+        return False
     if user:
         db.upsert_user(chat.id, user.id, user.username or "", user.full_name or "")
     if msg:
         photo_id = msg.photo[-1].file_id if msg.photo else ""
         text = (msg.text or msg.caption or "").strip()
-        db.record_message(
+        is_new = db.record_message(
             chat_id=chat.id,
             message_id=msg.message_id,
             user_id=user.id if user else None,
@@ -134,6 +134,8 @@ def _record_incoming_update(update: Update, db: Database) -> None:
         if msg.new_chat_members:
             for m in msg.new_chat_members:
                 db.upsert_user(chat.id, m.id, m.username or "", m.full_name or "")
+        return is_new
+    return True
 
 
 async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -239,7 +241,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     db: Database = context.bot_data["db"]
-    _record_incoming_update(update, db)
+    if not _record_incoming_update(update, db):
+        return
 
     if not user or user.is_bot or not _is_authorized(update):
         return
@@ -300,10 +303,10 @@ def main() -> None:
     app.add_handler(CommandHandler("methods", cmd_methods))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
-    app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION | filters.PHOTO) & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.CAPTION | filters.PHOTO) & ~filters.COMMAND, handle_message))
 
     logger.info("Starting Daz 2-Layer v2...")
-    app.run_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
+    app.run_polling(drop_pending_updates=True, allowed_updates=["message", "chat_member", "chat_join_request"])
 
 
 if __name__ == "__main__":
