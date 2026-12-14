@@ -1,0 +1,74 @@
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from db import Database
+from layer1 import parse_json_decision
+from layer2 import Layer2Executor
+
+
+class TestDazV2(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db_file = Path("/tmp/test_daz_v2.db")
+        if self.db_file.exists():
+            self.db_file.unlink()
+        self.db = Database(database_url="", sqlite_path=str(self.db_file))
+        self.executor = Layer2Executor("123:FAKE_TOKEN", self.db)
+
+    def tearDown(self) -> None:
+        if self.db_file.exists():
+            self.db_file.unlink()
+
+    def test_parse_json_decision_with_fences(self) -> None:
+        raw = '```json\n{"action": "tg_api", "method": "deleteChatPhoto", "params": {}}\n```'
+        parsed = parse_json_decision(raw)
+        self.assertEqual(parsed["action"], "tg_api")
+        self.assertEqual(parsed["method"], "deleteChatPhoto")
+
+    def test_layer2_resolves_previous_message_and_username(self) -> None:
+        self.db.upsert_user(-100123, 999888, "Lord_60o", "Lord")
+        ctx = {
+            "chat_id": -100123,
+            "previous_message_id": 42,
+            "reply_message_id": None,
+            "photo_file_id": "",
+        }
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "pinChatMessage", "result": True}) as mock_api:
+            res = self.executor.execute(
+                {"action": "tg_api", "method": "pinChatMessage", "params": {"message_id": "PREVIOUS_MESSAGE"}},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with("pinChatMessage", {"chat_id": -100123, "message_id": 42})
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "banChatMember", "result": True}) as mock_api:
+            res = self.executor.execute(
+                {"action": "tg_api", "method": "banChatMember", "params": {"user_id": "@Lord_60o"}},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with("banChatMember", {"chat_id": -100123, "user_id": 999888})
+
+    def test_layer2_refuses_missing_photo_instead_of_hallucinating(self) -> None:
+        ctx = {"chat_id": -100123, "previous_message_id": 42, "reply_message_id": None, "photo_file_id": ""}
+        res = self.executor.execute(
+            {"action": "tg_api", "method": "setChatPhoto", "params": {"photo": "ATTACHED_PHOTO"}},
+            ctx,
+        )
+        self.assertFalse(res["ok"])
+        self.assertIn("No photo", res["error"])
+
+    def test_save_command_and_export(self) -> None:
+        ctx = {"chat_id": -100123}
+        save_res = self.executor.execute(
+            {"action": "save_command", "trigger": "nuke", "method": "deleteMessage", "params": {"message_id": "REPLY_MESSAGE"}, "description": "Delete replied msg"},
+            ctx,
+        )
+        self.assertTrue(save_res["ok"])
+        exp_res = self.executor.execute({"action": "export_methods"}, ctx)
+        self.assertTrue(exp_res["ok"])
+        self.assertIn("nuke", exp_res["file_content"])
+
+
+if __name__ == "__main__":
+    unittest.main()

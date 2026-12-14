@@ -1,16 +1,7 @@
-# Daz
+# Daz (2-Layer v2)
 
-Minimal Telegram chatbot.
-
-## Commands
-- `/start` — Greet and start chatting
-- `/clear` — Clear in-memory conversation history
-- `/whoami` — Show your Telegram user ID
-
-## Environment Variables
-- `TELEGRAM_BOT_TOKEN` — Telegram bot token from `@BotFather`
-- `AI_BASE_URL` — AI endpoint URL (query-param style like `https://example.com/chat?prompt=` or OpenAI-compatible base URL)
-- `AI_API_KEY` — Optional Bearer token for OpenAI-compatible endpoints
-- `AI_MODEL` — Optional model name (default: `gpt-4o-mini`)
-- `OWNER_IDS` — Optional comma-separated Telegram user IDs (leave empty to allow anyone)
-- `MAX_HISTORY_TURNS` — Number of recent turns kept in memory per chat (default: `10`)
+Clean, anti-hallucination 2-layer Telegram AI assistant:
+- **Layer 1 (`layer1.py`)**: Small, strict JSON router + grounded reply formatter.
+- **Layer 2 (`layer2.py`)**: Deterministic context/ID resolver, direct Telegram Bot API executor, and ground-truth reporter.
+- **Docs & Export (`docs_lookup.py`)**: Curated core Bot API methods, live `docs-bot` search, and `/methods` file export.
+- **Storage (`db.py`)**: Neon PostgreSQL (with SQLite fallback) for `known_users`, `recent_messages`, `pending_join_requests`, `saved_commands`, `bot_methods_cache`, and `chat_history`.

@@ -1,17 +1,28 @@
 import asyncio
+import io
 import json
 import logging
 import os
 import threading
-from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse, urlunparse
 
-import requests
 from dotenv import load_dotenv
 from telegram import Update
-from telegram.constants import ChatAction
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.constants import ChatAction, ChatType
+from telegram.ext import (
+    Application,
+    ChatJoinRequestHandler,
+    ChatMemberHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from db import Database
+from docs_lookup import build_methods_export_text
+from layer1 import build_layer1_prompt, call_llm, format_execution_reply, parse_json_decision
+from layer2 import Layer2Executor
 
 load_dotenv()
 
@@ -25,20 +36,18 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 AI_BASE_URL = os.getenv("AI_BASE_URL", "").strip()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini").strip()
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 OWNER_IDS = {
     int(x.strip())
     for x in os.getenv("OWNER_IDS", "").split(",")
     if x.strip().lstrip("-").isdigit()
 }
-MAX_HISTORY = int(os.getenv("MAX_HISTORY_TURNS", "10"))
 TELEGRAM_MAX_LEN = 4000
-
-CHAT_HISTORY: dict[int, deque[tuple[str, str]]] = defaultdict(lambda: deque(maxlen=MAX_HISTORY))
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        payload = json.dumps({"status": "ok", "bot": "Daz", "mode": "simple-chatbot"}).encode("utf-8")
+        payload = json.dumps({"status": "ok", "bot": "Daz", "architecture": "2-layer-v2"}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -57,115 +66,8 @@ class _HealthHandler(BaseHTTPRequestHandler):
 def _start_health_server() -> None:
     port = int(os.getenv("PORT", "10000"))
     server = ThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     logger.info("Health server listening on port %s", port)
-
-
-def _extract_reply_text(data: object) -> str:
-    if isinstance(data, str):
-        return data.strip()
-    if isinstance(data, list) and data:
-        parts = [str(item).strip() for item in data if item is not None and str(item).strip()]
-        if parts:
-            return "\n".join(parts)
-    if isinstance(data, dict):
-        choices = data.get("choices")
-        if isinstance(choices, list) and choices:
-            msg = choices[0].get("message") or {}
-            if isinstance(msg, dict) and msg.get("content"):
-                return str(msg["content"]).strip()
-            if isinstance(choices[0], dict) and choices[0].get("text"):
-                return str(choices[0]["text"]).strip()
-        for key in ("result", "response", "answer", "reply", "message", "text", "content", "output", "data"):
-            val = data.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
-            if isinstance(val, list) and val:
-                nested = _extract_reply_text(val)
-                if nested:
-                    return nested
-            if isinstance(val, dict):
-                nested = _extract_reply_text(val)
-                if nested:
-                    return nested
-        if data.get("error"):
-            return f"API error: {data['error']}"
-    return ""
-
-
-def _call_ai(chat_id: int, user_text: str) -> str:
-    if not AI_BASE_URL:
-        return "AI_BASE_URL is not configured."
-
-    history_lines = []
-    for role, msg in CHAT_HISTORY[chat_id]:
-        history_lines.append(f"{role}: {msg}")
-    history_lines.append(f"User: {user_text}")
-    full_prompt = (
-        "You are Daz, a helpful, concise Telegram chatbot.\n\n"
-        + "\n".join(history_lines)
-        + "\nAssistant:"
-    )
-
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": "DazAIAgent/1.0",
-    }
-    if AI_API_KEY:
-        headers["Authorization"] = f"Bearer {AI_API_KEY}"
-
-    parsed = urlparse(AI_BASE_URL)
-    is_query_api = bool(parsed.query) or AI_BASE_URL.endswith("?")
-
-    if is_query_api:
-        qs = parse_qs(parsed.query, keep_blank_values=True)
-        params: dict[str, str] = {}
-        target_key = None
-        for k, vals in qs.items():
-            val = vals[0] if vals else ""
-            if val == "" and target_key is None:
-                target_key = k
-            else:
-                params[k] = val
-        if target_key is None:
-            target_key = "prompt"
-        params[target_key] = full_prompt
-        clean_url = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
-
-        resp = requests.get(clean_url, params=params, headers=headers, timeout=45)
-        if resp.status_code in (400, 404, 405, 414, 415, 422):
-            resp = requests.post(clean_url, json=params, headers=headers, timeout=45)
-            if resp.status_code in (400, 404, 405, 415, 422):
-                resp = requests.post(clean_url, data=params, headers=headers, timeout=45)
-    else:
-        url = AI_BASE_URL.rstrip("/")
-        if not url.endswith("/chat/completions"):
-            url = f"{url}/chat/completions"
-        messages = [{"role": "system", "content": "You are Daz, a helpful, concise Telegram chatbot."}]
-        for role, msg in CHAT_HISTORY[chat_id]:
-            messages.append({"role": "user" if role == "User" else "assistant", "content": msg})
-        messages.append({"role": "user", "content": user_text})
-        resp = requests.post(
-            url,
-            json={"model": AI_MODEL, "messages": messages},
-            headers={**headers, "Content-Type": "application/json"},
-            timeout=45,
-        )
-
-    resp.raise_for_status()
-    try:
-        reply = _extract_reply_text(resp.json())
-    except ValueError:
-        reply = resp.text.strip()
-
-    if not reply:
-        logger.warning("Empty reply extracted from AI response: %s", resp.text[:500])
-        reply = "I didn't get a response from the AI endpoint."
-
-    CHAT_HISTORY[chat_id].append(("User", user_text))
-    CHAT_HISTORY[chat_id].append(("Assistant", reply))
-    return reply
 
 
 def _is_authorized(update: Update) -> bool:
@@ -175,16 +77,99 @@ def _is_authorized(update: Update) -> bool:
     return bool(user and user.id in OWNER_IDS)
 
 
+def _build_context_snapshot(update: Update, db: Database) -> dict:
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+
+    recent = db.get_recent_messages(chat.id, limit=8) if chat else []
+    prev_msgs = [m for m in recent if msg and m["message_id"] < msg.message_id]
+    prev_msg_id = prev_msgs[-1]["message_id"] if prev_msgs else None
+
+    reply_msg = msg.reply_to_message if msg else None
+    photo_file_id = ""
+    if msg and msg.photo:
+        photo_file_id = msg.photo[-1].file_id
+    elif reply_msg and reply_msg.photo:
+        photo_file_id = reply_msg.photo[-1].file_id
+
+    pending_joins = db.get_pending_join_requests(chat.id) if chat else []
+
+    return {
+        "chat_id": chat.id if chat else None,
+        "chat_type": str(chat.type) if chat else "",
+        "sender_id": user.id if user else None,
+        "sender_username": f"@{user.username}" if user and user.username else "",
+        "current_message_id": msg.message_id if msg else None,
+        "previous_message_id": prev_msg_id,
+        "reply_message_id": reply_msg.message_id if reply_msg else None,
+        "reply_user_id": reply_msg.from_user.id if reply_msg and reply_msg.from_user else None,
+        "reply_username": f"@{reply_msg.from_user.username}" if reply_msg and reply_msg.from_user and reply_msg.from_user.username else "",
+        "photo_file_id": photo_file_id,
+        "pending_join_requests": pending_joins[:5],
+    }
+
+
+def _record_incoming_update(update: Update, db: Database) -> None:
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not chat:
+        return
+    if user:
+        db.upsert_user(chat.id, user.id, user.username or "", user.full_name or "")
+    if msg:
+        photo_id = msg.photo[-1].file_id if msg.photo else ""
+        text = (msg.text or msg.caption or "").strip()
+        db.record_message(
+            chat_id=chat.id,
+            message_id=msg.message_id,
+            user_id=user.id if user else None,
+            username=(user.username or "") if user else "",
+            text=text,
+            is_bot=bool(user and user.is_bot),
+            file_id=photo_id,
+        )
+        if msg.new_chat_members:
+            for m in msg.new_chat_members:
+                db.upsert_user(chat.id, m.id, m.username or "", m.full_name or "")
+
+
+async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    req = update.chat_join_request
+    if not req:
+        return
+    db: Database = context.bot_data["db"]
+    user = req.from_user
+    db.upsert_user(req.chat.id, user.id, user.username or "", user.full_name or "")
+    db.add_join_request(req.chat.id, user.id, user.username or "", user.full_name or "")
+
+
+async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cmu = update.chat_member
+    if not cmu:
+        return
+    db: Database = context.bot_data["db"]
+    user = cmu.new_chat_member.user
+    db.upsert_user(cmu.chat.id, user.id, user.username or "", user.full_name or "")
+    if cmu.new_chat_member.status in {"member", "administrator", "creator"}:
+        db.remove_join_request(cmu.chat.id, user.id)
+
+
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
-    await update.message.reply_text("Hey! I'm Daz. Send me a message to chat, or /clear to reset our conversation.")
+    await update.message.reply_text(
+        "Hey! I'm Daz (2-Layer v2). Talk to me naturally to chat or run Telegram actions, "
+        "use /methods to export all methods, or /clear to reset chat history."
+    )
 
 
 async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.effective_chat:
         return
-    CHAT_HISTORY[update.effective_chat.id].clear()
+    db: Database = context.bot_data["db"]
+    db.clear_chat_history(update.effective_chat.id)
     await update.message.reply_text("Conversation cleared.")
 
 
@@ -194,26 +179,104 @@ async def cmd_whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.message.reply_text(f"Your Telegram user ID is `{update.effective_user.id}`.", parse_mode="Markdown")
 
 
+async def cmd_methods(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
+    db: Database = context.bot_data["db"]
+    content = build_methods_export_text(db.list_saved_commands(), db.list_cached_methods())
+    bio = io.BytesIO(content.encode("utf-8"))
+    bio.name = "daz_methods.txt"
+    await update.message.reply_document(document=bio, caption="All core, saved, and discovered Bot API methods.")
+
+
+def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor) -> dict:
+    chat_id = ctx_snapshot["chat_id"]
+    saved = db.list_saved_commands()
+    history = db.get_chat_history(chat_id, limit=8)
+
+    prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history)
+    raw_decision = call_llm(AI_BASE_URL, prompt, api_key=AI_API_KEY, model=AI_MODEL)
+    decision = parse_json_decision(raw_decision)
+
+    if decision.get("action") == "lookup_method":
+        lookup_res = executor.execute(decision, ctx_snapshot)
+        docs = lookup_res.get("docs") or []
+        if docs:
+            prompt2 = build_layer1_prompt(user_text, ctx_snapshot, saved, history, extra_docs=docs)
+            raw2 = call_llm(AI_BASE_URL, prompt2, api_key=AI_API_KEY, model=AI_MODEL)
+            decision = parse_json_decision(raw2)
+        else:
+            return {"reply": f"I couldn't find a Bot API method matching '{decision.get('query', '')}'."}
+
+    if decision.get("action") == "chat":
+        reply = str(decision.get("reply") or "").strip() or "I'm not sure how to respond to that."
+        db.append_chat_history(chat_id, "User", user_text)
+        db.append_chat_history(chat_id, "Assistant", reply)
+        return {"reply": reply}
+
+    exec_res = executor.execute(decision, ctx_snapshot)
+    if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
+        return {
+            "reply": "Here is the list of all available and saved methods.",
+            "file_content": exec_res["file_content"],
+            "filename": exec_res["filename"],
+        }
+
+    reply = format_execution_reply(AI_BASE_URL, user_text, exec_res, api_key=AI_API_KEY, model=AI_MODEL)
+    db.append_chat_history(chat_id, "User", user_text)
+    db.append_chat_history(chat_id, "Assistant", reply)
+    return {"reply": reply}
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_chat or not update.message.text:
-        return
-    if not _is_authorized(update):
-        return
-
-    chat_id = update.effective_chat.id
-    user_text = update.message.text.strip()
-    if not user_text:
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat:
         return
 
-    await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+    db: Database = context.bot_data["db"]
+    _record_incoming_update(update, db)
+
+    if not user or user.is_bot or not _is_authorized(update):
+        return
+
+    text = (msg.text or msg.caption or "").strip()
+    if not text:
+        return
+
+    is_private = chat.type == ChatType.PRIVATE
+    replied_to_me = bool(
+        msg.reply_to_message
+        and msg.reply_to_message.from_user
+        and msg.reply_to_message.from_user.id == context.bot.id
+    )
+    bot_username = (context.bot.username or "").lower()
+    mentioned = bool(bot_username and f"@{bot_username}" in text.lower())
+    called_daz = "daz" in text.lower()
+
+    if not (is_private or replied_to_me or mentioned or called_daz):
+        return
+
+    ctx_snapshot = _build_context_snapshot(update, db)
+    executor: Layer2Executor = context.bot_data["executor"]
+
+    await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
     try:
-        reply = await asyncio.to_thread(_call_ai, chat_id, user_text)
+        result = await asyncio.to_thread(_run_two_layer_turn, text, ctx_snapshot, db, executor)
     except Exception as exc:
-        logger.exception("AI request failed")
-        reply = f"Error calling AI endpoint: {exc}"
+        logger.exception("Turn failed")
+        result = {"reply": f"Error: {exc}"}
 
+    if result.get("file_content"):
+        bio = io.BytesIO(result["file_content"].encode("utf-8"))
+        bio.name = result.get("filename", "daz_methods.txt")
+        await msg.reply_document(document=bio, caption=result.get("reply", ""))
+        return
+
+    reply = result.get("reply", "")
     for i in range(0, len(reply), TELEGRAM_MAX_LEN):
-        await update.message.reply_text(reply[i : i + TELEGRAM_MAX_LEN])
+        await msg.reply_text(reply[i : i + TELEGRAM_MAX_LEN])
 
 
 def main() -> None:
@@ -221,14 +284,23 @@ def main() -> None:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
 
     _start_health_server()
+    db = Database(database_url=DATABASE_URL)
+    executor = Layer2Executor(TELEGRAM_BOT_TOKEN, db)
+
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+    app.bot_data["db"] = db
+    app.bot_data["executor"] = executor
+
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("clear", cmd_clear))
     app.add_handler(CommandHandler("whoami", cmd_whoami))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(CommandHandler("methods", cmd_methods))
+    app.add_handler(ChatJoinRequestHandler(on_join_request))
+    app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION | filters.PHOTO) & ~filters.COMMAND, handle_message))
 
-    logger.info("Starting Daz simple chatbot...")
-    app.run_polling(drop_pending_updates=True)
+    logger.info("Starting Daz 2-Layer v2...")
+    app.run_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,357 @@
+import json
+import logging
+import os
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger("Daz.DB")
+
+try:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+except ImportError:
+    psycopg2 = None
+    RealDictCursor = None
+
+
+class Database:
+    """Clean Postgres (Neon) store with automatic SQLite fallback for local tests."""
+
+    def __init__(self, database_url: str = "", sqlite_path: str = "./daz_v2.db") -> None:
+        self.database_url = (database_url or "").strip()
+        self.sqlite_path = Path(sqlite_path)
+        self._lock = threading.Lock()
+        self._use_pg = bool(self.database_url and psycopg2 is not None)
+        self._init_schema()
+
+    def _connect(self) -> Any:
+        if self._use_pg:
+            return psycopg2.connect(self.database_url, connect_timeout=10)
+        conn = sqlite3.connect(self.sqlite_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _ph(self) -> str:
+        return "%s" if self._use_pg else "?"
+
+    def _execute(self, sql: str, params: tuple[Any, ...] = (), fetch: str = "none") -> Any:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if self._use_pg:
+                    cur = conn.cursor(cursor_factory=RealDictCursor)
+                else:
+                    cur = conn.cursor()
+                cur.execute(sql, params)
+                if fetch == "one":
+                    row = cur.fetchone()
+                    conn.commit()
+                    return dict(row) if row else None
+                if fetch == "all":
+                    rows = cur.fetchall()
+                    conn.commit()
+                    return [dict(r) for r in rows]
+                conn.commit()
+                return None
+            finally:
+                conn.close()
+
+    def _init_schema(self) -> None:
+        if self._use_pg:
+            ddl = [
+                """
+                CREATE TABLE IF NOT EXISTS known_users (
+                    chat_id BIGINT NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    full_name TEXT NOT NULL DEFAULT '',
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (chat_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS recent_messages (
+                    id BIGSERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    message_id BIGINT NOT NULL,
+                    user_id BIGINT,
+                    username TEXT NOT NULL DEFAULT '',
+                    text TEXT NOT NULL DEFAULT '',
+                    is_bot BOOLEAN NOT NULL DEFAULT FALSE,
+                    file_id TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (chat_id, message_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS pending_join_requests (
+                    chat_id BIGINT NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    full_name TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (chat_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS saved_commands (
+                    trigger TEXT PRIMARY KEY,
+                    method TEXT NOT NULL,
+                    params_json TEXT NOT NULL DEFAULT '{}',
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS bot_methods_cache (
+                    method_name TEXT PRIMARY KEY,
+                    summary TEXT NOT NULL DEFAULT '',
+                    params_json TEXT NOT NULL DEFAULT '[]',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_history (
+                    id BIGSERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+            ]
+        else:
+            ddl = [
+                """
+                CREATE TABLE IF NOT EXISTS known_users (
+                    chat_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    full_name TEXT NOT NULL DEFAULT '',
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (chat_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS recent_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    user_id INTEGER,
+                    username TEXT NOT NULL DEFAULT '',
+                    text TEXT NOT NULL DEFAULT '',
+                    is_bot INTEGER NOT NULL DEFAULT 0,
+                    file_id TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (chat_id, message_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS pending_join_requests (
+                    chat_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    full_name TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (chat_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS saved_commands (
+                    trigger TEXT PRIMARY KEY,
+                    method TEXT NOT NULL,
+                    params_json TEXT NOT NULL DEFAULT '{}',
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS bot_methods_cache (
+                    method_name TEXT PRIMARY KEY,
+                    summary TEXT NOT NULL DEFAULT '',
+                    params_json TEXT NOT NULL DEFAULT '[]',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+            ]
+        for stmt in ddl:
+            self._execute(stmt)
+        logger.info("Database initialized (%s)", "PostgreSQL/Neon" if self._use_pg else "SQLite")
+
+    def upsert_user(self, chat_id: int, user_id: int, username: str = "", full_name: str = "") -> None:
+        ph = self._ph()
+        clean_uname = (username or "").lstrip("@").lower().strip()
+        self._execute(
+            f"""
+            INSERT INTO known_users (chat_id, user_id, username, full_name)
+            VALUES ({ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (chat_id, user_id) DO UPDATE SET
+                username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE known_users.username END,
+                full_name = CASE WHEN EXCLUDED.full_name <> '' THEN EXCLUDED.full_name ELSE known_users.full_name END,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (chat_id, user_id, clean_uname, (full_name or "").strip()),
+        )
+
+    def find_user_by_username(self, chat_id: int, username: str) -> dict[str, Any] | None:
+        ph = self._ph()
+        clean = (username or "").lstrip("@").lower().strip()
+        if not clean:
+            return None
+        row = self._execute(
+            f"SELECT user_id, username, full_name FROM known_users WHERE chat_id = {ph} AND username = {ph} LIMIT 1",
+            (chat_id, clean),
+            fetch="one",
+        )
+        if row:
+            return row
+        return self._execute(
+            f"SELECT user_id, username, full_name FROM known_users WHERE username = {ph} ORDER BY updated_at DESC LIMIT 1",
+            (clean,),
+            fetch="one",
+        )
+
+    def record_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        user_id: int | None,
+        username: str = "",
+        text: str = "",
+        is_bot: bool = False,
+        file_id: str = "",
+    ) -> None:
+        ph = self._ph()
+        self._execute(
+            f"""
+            INSERT INTO recent_messages (chat_id, message_id, user_id, username, text, is_bot, file_id)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (chat_id, message_id) DO NOTHING
+            """,
+            (chat_id, message_id, user_id, (username or "").lstrip("@").lower(), text[:1000], bool(is_bot) if self._use_pg else int(bool(is_bot)), file_id),
+        )
+
+    def get_recent_messages(self, chat_id: int, limit: int = 10) -> list[dict[str, Any]]:
+        ph = self._ph()
+        rows = self._execute(
+            f"""
+            SELECT message_id, user_id, username, text, is_bot, file_id
+            FROM recent_messages
+            WHERE chat_id = {ph}
+            ORDER BY message_id DESC
+            LIMIT {ph}
+            """,
+            (chat_id, limit),
+            fetch="all",
+        )
+        return list(reversed(rows))
+
+    def add_join_request(self, chat_id: int, user_id: int, username: str = "", full_name: str = "") -> None:
+        ph = self._ph()
+        self._execute(
+            f"""
+            INSERT INTO pending_join_requests (chat_id, user_id, username, full_name)
+            VALUES ({ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (chat_id, user_id) DO UPDATE SET
+                username = EXCLUDED.username,
+                full_name = EXCLUDED.full_name,
+                created_at = CURRENT_TIMESTAMP
+            """,
+            (chat_id, user_id, (username or "").lstrip("@").lower(), (full_name or "").strip()),
+        )
+
+    def remove_join_request(self, chat_id: int, user_id: int) -> None:
+        ph = self._ph()
+        self._execute(
+            f"DELETE FROM pending_join_requests WHERE chat_id = {ph} AND user_id = {ph}",
+            (chat_id, user_id),
+        )
+
+    def get_pending_join_requests(self, chat_id: int) -> list[dict[str, Any]]:
+        ph = self._ph()
+        return self._execute(
+            f"SELECT user_id, username, full_name FROM pending_join_requests WHERE chat_id = {ph} ORDER BY created_at DESC",
+            (chat_id,),
+            fetch="all",
+        )
+
+    def save_command(self, trigger: str, method: str, params_template: dict[str, Any], description: str = "") -> None:
+        ph = self._ph()
+        clean_trigger = trigger.strip().lower()
+        self._execute(
+            f"""
+            INSERT INTO saved_commands (trigger, method, params_json, description)
+            VALUES ({ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (trigger) DO UPDATE SET
+                method = EXCLUDED.method,
+                params_json = EXCLUDED.params_json,
+                description = EXCLUDED.description
+            """,
+            (clean_trigger, method.strip(), json.dumps(params_template, ensure_ascii=False), description.strip()),
+        )
+
+    def list_saved_commands(self) -> list[dict[str, Any]]:
+        rows = self._execute(
+            "SELECT trigger, method, params_json, description FROM saved_commands ORDER BY trigger ASC",
+            fetch="all",
+        )
+        for r in rows:
+            try:
+                r["params"] = json.loads(r.get("params_json") or "{}")
+            except ValueError:
+                r["params"] = {}
+        return rows
+
+    def cache_method(self, method_name: str, summary: str, params: list[str], source_url: str = "") -> None:
+        ph = self._ph()
+        self._execute(
+            f"""
+            INSERT INTO bot_methods_cache (method_name, summary, params_json, source_url)
+            VALUES ({ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (method_name) DO UPDATE SET
+                summary = EXCLUDED.summary,
+                params_json = EXCLUDED.params_json,
+                source_url = EXCLUDED.source_url,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (method_name.strip(), summary.strip(), json.dumps(params, ensure_ascii=False), source_url.strip()),
+        )
+
+    def list_cached_methods(self) -> list[dict[str, Any]]:
+        return self._execute(
+            "SELECT method_name, summary, params_json, source_url FROM bot_methods_cache ORDER BY method_name ASC",
+            fetch="all",
+        )
+
+    def append_chat_history(self, chat_id: int, role: str, content: str) -> None:
+        ph = self._ph()
+        self._execute(
+            f"INSERT INTO chat_history (chat_id, role, content) VALUES ({ph}, {ph}, {ph})",
+            (chat_id, role, content[:1500]),
+        )
+
+    def get_chat_history(self, chat_id: int, limit: int = 8) -> list[dict[str, str]]:
+        ph = self._ph()
+        rows = self._execute(
+            f"SELECT role, content FROM chat_history WHERE chat_id = {ph} ORDER BY id DESC LIMIT {ph}",
+            (chat_id, limit),
+            fetch="all",
+        )
+        return list(reversed(rows))
+
+    def clear_chat_history(self, chat_id: int) -> None:
+        ph = self._ph()
+        self._execute(f"DELETE FROM chat_history WHERE chat_id = {ph}", (chat_id,))
