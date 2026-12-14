@@ -125,6 +125,12 @@ class Database:
                 );
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS chat_state (
+                    chat_id BIGINT PRIMARY KEY,
+                    last_target_message_id BIGINT
+                );
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS chat_history (
                     id BIGSERIAL PRIMARY KEY,
                     chat_id BIGINT NOT NULL,
@@ -196,6 +202,12 @@ class Database:
                     expires_at TIMESTAMP,
                     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (chat_id, mem_key)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_state (
+                    chat_id INTEGER PRIMARY KEY,
+                    last_target_message_id INTEGER
                 );
                 """,
                 """
@@ -430,3 +442,52 @@ class Database:
             (chat_id,),
             fetch="all",
         )
+
+    def set_last_target_message(self, chat_id: int, message_id: int) -> None:
+        ph = self._ph()
+        self._execute(
+            f"""
+            INSERT INTO chat_state (chat_id, last_target_message_id)
+            VALUES ({ph}, {ph})
+            ON CONFLICT (chat_id) DO UPDATE SET last_target_message_id = EXCLUDED.last_target_message_id
+            """,
+            (chat_id, message_id),
+        )
+
+    def get_last_target_message(self, chat_id: int) -> int | None:
+        ph = self._ph()
+        row = self._execute(
+            f"SELECT last_target_message_id FROM chat_state WHERE chat_id = {ph}",
+            (chat_id,),
+            fetch="one",
+        )
+        return row["last_target_message_id"] if row else None
+
+    def get_previous_message_id(self, chat_id: int, before_message_id: int | None, offset: int = 1) -> int | None:
+        ph = self._ph()
+        idx = max(1, int(offset)) - 1
+        if before_message_id is not None:
+            rows = self._execute(
+                f"""
+                SELECT message_id FROM recent_messages
+                WHERE chat_id = {ph} AND message_id < {ph}
+                ORDER BY message_id DESC
+                LIMIT {ph}
+                """,
+                (chat_id, before_message_id, idx + 1),
+                fetch="all",
+            )
+        else:
+            rows = self._execute(
+                f"""
+                SELECT message_id FROM recent_messages
+                WHERE chat_id = {ph}
+                ORDER BY message_id DESC
+                LIMIT {ph}
+                """,
+                (chat_id, idx + 1),
+                fetch="all",
+            )
+        if len(rows) > idx:
+            return rows[idx]["message_id"]
+        return None

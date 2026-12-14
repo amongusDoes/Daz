@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Any
 
 import requests
@@ -42,22 +43,55 @@ class Layer2Executor:
             if method not in {"setMyName", "setMyDescription", "getMe"}:
                 params["chat_id"] = chat_id
 
-        # Resolve message_id placeholders
-        msg_id = params.get("message_id")
-        if isinstance(msg_id, str):
-            token = msg_id.strip().upper()
+        def _resolve_msg_ref(val: Any) -> tuple[Any, str | None]:
+            if isinstance(val, int):
+                return val, None
+            if not isinstance(val, str):
+                return val, None
+            token = val.strip().upper()
             if token in {"REPLY_MESSAGE", "REPLIED_MESSAGE"}:
                 resolved = ctx.get("reply_message_id")
                 if not resolved:
-                    return params, "No replied-to message found. Reply to the message you want me to target."
-                params["message_id"] = resolved
-            elif token in {"PREVIOUS_MESSAGE", "PREV_MESSAGE", "LAST_MESSAGE"}:
-                resolved = ctx.get("previous_message_id")
+                    return val, "No replied-to message found. Reply to the message you want me to target."
+                return resolved, None
+            if token in {"LAST_TARGET_MESSAGE", "REACTED_MESSAGE", "LAST_REACTED_MESSAGE"}:
+                resolved = self.db.get_last_target_message(chat_id) or ctx.get("last_target_message_id")
                 if not resolved:
-                    return params, "No previous message found in recent chat history."
-                params["message_id"] = resolved
-            elif token.lstrip("-").isdigit():
-                params["message_id"] = int(token)
+                    return val, "I don't have a previously targeted message recorded yet."
+                return resolved, None
+            if token in {"PREVIOUS_MESSAGE", "PREV_MESSAGE", "LAST_MESSAGE"}:
+                resolved = ctx.get("previous_message_id") or self.db.get_previous_message_id(chat_id, ctx.get("current_message_id"), 1)
+                if not resolved:
+                    return val, "No previous message found in recent chat history."
+                return resolved, None
+            m_prev = re.match(r"^PREVIOUS_(\d+)$", token)
+            if m_prev:
+                n = int(m_prev.group(1))
+                resolved = self.db.get_previous_message_id(chat_id, ctx.get("current_message_id"), n)
+                if not resolved:
+                    return val, f"Could not find message {n} steps back in recent chat history."
+                return resolved, None
+            if token.lstrip("-").isdigit():
+                return int(token), None
+            return val, None
+
+        for key in ("message_id", "reply_to_message_id"):
+            if key in params and params[key] is not None:
+                resolved, err = _resolve_msg_ref(params[key])
+                if err:
+                    return params, err
+                params[key] = resolved
+
+        if isinstance(params.get("reply_parameters"), dict) and "message_id" in params["reply_parameters"]:
+            resolved, err = _resolve_msg_ref(params["reply_parameters"]["message_id"])
+            if err:
+                return params, err
+            params["reply_parameters"] = {**params["reply_parameters"], "message_id": resolved}
+
+        if method == "sendMessage" and "message_id" in params:
+            target_id = params.pop("message_id")
+            if "reply_parameters" not in params and "reply_to_message_id" not in params and isinstance(target_id, int):
+                params["reply_parameters"] = {"message_id": target_id}
 
         # Resolve user_id placeholders (@username or PENDING_JOIN_REQUEST)
         user_id = params.get("user_id")
@@ -193,6 +227,11 @@ class Layer2Executor:
                         fb_res["fallback_from"] = orig_emoji
                         fb_res["fallback_to"] = fb_emoji
                         res = fb_res
+            # Remember last targeted message for follow-ups like "reply to the message you reacted to"
+            if res.get("ok"):
+                target_mid = resolved_params.get("message_id") or (resolved_params.get("reply_parameters") or {}).get("message_id")
+                if isinstance(target_mid, int) and method in {"setMessageReaction", "pinChatMessage", "sendMessage", "editMessageText", "copyMessage", "forwardMessage"}:
+                    self.db.set_last_target_message(ctx["chat_id"], target_mid)
             # Clean up pending join request if approved/declined
             if res.get("ok") and method in {"approveChatJoinRequest", "declineChatJoinRequest"}:
                 uid = resolved_params.get("user_id")

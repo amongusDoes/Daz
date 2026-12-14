@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from db import Database
-from layer1 import _compact_result_for_llm, parse_json_decision
+from layer1 import _compact_result_for_llm, markdown_to_telegram_html, parse_json_decision
 from layer2 import Layer2Executor
 
 
@@ -132,6 +132,49 @@ class TestDazV2(unittest.TestCase):
         self.assertEqual(compact["result"][0]["status"], "creator")
         self.assertEqual(compact["result"][0]["username"], "@Lord_60o")
         self.assertNotIn("can_manage_chat", compact["result"][0])
+
+
+    def test_previous_n_and_last_target_and_send_message_reply(self) -> None:
+        for mid in (101, 102, 103, 104):
+            self.db.record_message(-100123, mid, 111, "u", f"msg {mid}")
+        ctx = {"chat_id": -100123, "current_message_id": 105}
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "setMessageReaction", "result": True}) as mock_api:
+            res = self.executor.execute(
+                {"action": "tg_api", "method": "setMessageReaction", "params": {"message_id": "PREVIOUS_3", "reaction": "👍"}},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with(
+                "setMessageReaction",
+                {"chat_id": -100123, "message_id": 102, "reaction": [{"type": "emoji", "emoji": "👍"}]},
+            )
+        self.assertEqual(self.db.get_last_target_message(-100123), 102)
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": True}) as mock_api:
+            res = self.executor.execute(
+                {"action": "tg_api", "method": "sendMessage", "params": {"message_id": "LAST_TARGET_MESSAGE", "text": "Hey!"}},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with(
+                "sendMessage",
+                {"chat_id": -100123, "text": "Hey!", "reply_parameters": {"message_id": 102}},
+            )
+
+    def test_compact_result_preserves_pinned_message_and_html_render(self) -> None:
+        raw = {
+            "ok": True,
+            "method": "getChat",
+            "result": {
+                "id": -100123,
+                "title": "Skeld",
+                "type": "supergroup",
+                "pinned_message": {"message_id": 50, "text": "Important rule", "from": {"first_name": "Boss", "username": "boss"}},
+            },
+        }
+        compact = _compact_result_for_llm(raw)
+        self.assertEqual(compact["result"]["pinned_message"]["text"], "Important rule")
+        self.assertEqual(markdown_to_telegram_html("**Among us** & `code`"), "<b>Among us</b> &amp; <code>code</code>")
 
 if __name__ == "__main__":
     unittest.main()

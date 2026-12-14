@@ -1,14 +1,16 @@
 import asyncio
+import html
 import io
 import json
 import logging
 import os
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from dotenv import load_dotenv
 from telegram import Update
-from telegram.constants import ChatAction, ChatType
+from telegram.constants import ChatAction, ChatType, ParseMode
 from telegram.ext import (
     Application,
     ChatJoinRequestHandler,
@@ -21,7 +23,7 @@ from telegram.ext import (
 
 from db import Database
 from docs_lookup import build_methods_export_text
-from layer1 import build_layer1_prompt, call_llm, format_execution_reply, parse_json_decision
+from layer1 import build_layer1_prompt, call_llm, format_execution_reply, markdown_to_telegram_html, parse_json_decision
 from layer2 import Layer2Executor
 
 load_dotenv()
@@ -96,6 +98,17 @@ def _build_context_snapshot(update: Update, db: Database) -> dict:
 
     pending_joins = db.get_pending_join_requests(chat.id) if chat else []
 
+    recent_summary = [
+        {
+            "message_id": m["message_id"],
+            "username": f"@{m['username']}" if m.get("username") else "",
+            "text": (m.get("text") or "")[:200],
+            "has_file": bool(m.get("file_id")),
+        }
+        for m in prev_msgs[-8:]
+    ]
+    reply_text = (reply_msg.text or reply_msg.caption or "")[:300] if reply_msg else ""
+
     return {
         "chat_id": chat.id if chat else None,
         "chat_type": str(chat.type) if chat else "",
@@ -103,10 +116,13 @@ def _build_context_snapshot(update: Update, db: Database) -> dict:
         "sender_username": f"@{user.username}" if user and user.username else "",
         "current_message_id": msg.message_id if msg else None,
         "previous_message_id": prev_msg_id,
+        "last_target_message_id": db.get_last_target_message(chat.id) if chat else None,
         "reply_message_id": reply_msg.message_id if reply_msg else None,
+        "reply_text": reply_text,
         "reply_user_id": reply_msg.from_user.id if reply_msg and reply_msg.from_user else None,
         "reply_username": f"@{reply_msg.from_user.username}" if reply_msg and reply_msg.from_user and reply_msg.from_user.username else "",
         "photo_file_id": photo_file_id,
+        "recent_messages": recent_summary,
         "pending_join_requests": pending_joins[:5],
     }
 
@@ -214,6 +230,16 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             return {"reply": f"I couldn't find a Bot API method matching '{decision.get('query', '')}'."}
 
     if decision.get("action") == "chat":
+        react_emoji = str(decision.get("react_emoji") or "").strip()
+        if react_emoji and ctx_snapshot.get("current_message_id"):
+            executor.execute(
+                {
+                    "action": "tg_api",
+                    "method": "setMessageReaction",
+                    "params": {"message_id": ctx_snapshot["current_message_id"], "reaction": react_emoji},
+                },
+                ctx_snapshot,
+            )
         reply = str(decision.get("reply") or "").strip() or "I'm not sure how to respond to that."
         db.append_chat_history(chat_id, "User", user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
@@ -282,7 +308,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     reply = result.get("reply", "")
     for i in range(0, len(reply), TELEGRAM_MAX_LEN):
-        await msg.reply_text(reply[i : i + TELEGRAM_MAX_LEN])
+        chunk = reply[i : i + TELEGRAM_MAX_LEN]
+        try:
+            await msg.reply_text(markdown_to_telegram_html(chunk), parse_mode=ParseMode.HTML)
+        except Exception:
+            await msg.reply_text(chunk)
 
 
 def main() -> None:

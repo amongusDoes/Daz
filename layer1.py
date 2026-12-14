@@ -1,3 +1,4 @@
+import html
 import json
 import logging
 import re
@@ -155,8 +156,8 @@ def build_layer1_prompt(
         "RULES:\n"
         "1. NEVER claim an action succeeded—you only route to Layer 2.\n"
         "2. Use ONLY IDs/values present in LIVE CONTEXT. Never invent user_ids, message_ids, or file_ids.\n"
-        "3. For 'previous message' or 'before this', set message_id to \"PREVIOUS_MESSAGE\".\n"
-        "4. For a replied-to message, set message_id to \"REPLY_MESSAGE\".\n"
+        "3. For 'previous message' use \"PREVIOUS_MESSAGE\"; for Nth previous (e.g. 3rd previous) use \"PREVIOUS_3\"; for the message you just reacted to/acted on use \"LAST_TARGET_MESSAGE\"; for a replied-to message use \"REPLY_MESSAGE\". You can also pick exact message_id from LIVE CONTEXT recent_messages.\n"
+        "4. To read a pinned message or chat details, call `getChat` with `tg_api`. To reply to a specific message, use `sendMessage` with `reply_parameters: {\"message_id\": ...}` and `text`.\n"
         "5. For a @username (e.g. @Lord_60o), pass user_id as \"@Lord_60o\" so Layer 2 resolves it.\n"
         "6. For pending join request approval/decline without a user_id, pass user_id as \"PENDING_JOIN_REQUEST\".\n"
         "7. For setChatPhoto without a file_id, pass photo as \"ATTACHED_PHOTO\".\n"
@@ -164,9 +165,9 @@ def build_layer1_prompt(
         "9. If the user asks to save a new custom command, output {\"action\": \"save_command\", \"trigger\": \"...\", \"method\": \"...\", \"params\": {...}, \"description\": \"...\"}.\n"
         "9b. To run a saved command by trigger, output {\"action\": \"run_command\", \"trigger\": \"...\"}.\n"
         "9c. If the user asks you to remember a rule/fact/note (permanently or temporarily), output {\"action\": \"remember\", \"key\": \"...\", \"value\": \"...\", \"ttl_seconds\": null_or_int}. To forget one, output {\"action\": \"forget\", \"key\": \"...\"}.\n"
-
         "10. If you need a Bot API method not listed below, output {\"action\": \"lookup_method\", \"query\": \"<keyword>\"}. Never use lookup_method for conversational words like 'show' or 'send'.\n"
-        "11. Otherwise, for a Telegram action output {\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}, or for normal conversation output {\"action\": \"chat\", \"reply\": \"...\"}.\n\n"
+        "11. For normal conversation, jokes, or replying to the user's current message, ALWAYS output {\"action\": \"chat\", \"reply\": \"...\"} (NEVER use `tg_api` `sendMessage` to answer the user). If MEMORIES & RULES say to react with emojis, include `\"react_emoji\": \"<emoji>\"` inside the `chat` JSON so Layer 2 reacts silently while you reply naturally!\n"
+        "12. Otherwise, for a Telegram action output {\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}.\n\n"
         f"CORE METHODS:\n{format_core_methods_for_prompt()}\n"
         f"{extra_block}"
         f"\nSAVED COMMANDS:\n{saved_block}\n\n"
@@ -178,9 +179,27 @@ def build_layer1_prompt(
 
 
 def _compact_result_for_llm(exec_result: dict[str, Any]) -> dict[str, Any]:
-    """Strip noisy Telegram permission booleans so actual data (names, usernames, roles) fits cleanly."""
+    """Strip noisy Telegram permission booleans so actual data (names, usernames, roles, pinned_message) fits cleanly."""
     compact = dict(exec_result)
     res = compact.get("result")
+    if isinstance(res, dict) and "pinned_message" in res and isinstance(res["pinned_message"], dict):
+        pm = res["pinned_message"]
+        pm_from = pm.get("from") or {}
+        compact["result"] = {
+            "id": res.get("id"),
+            "title": res.get("title"),
+            "type": res.get("type"),
+            "pinned_message": {
+                "message_id": pm.get("message_id"),
+                "text": pm.get("text") or pm.get("caption") or "",
+                "from_name": pm_from.get("first_name"),
+                "from_username": f"@{pm_from['username']}" if pm_from.get("username") else None,
+                "has_photo": bool(pm.get("photo")),
+                "has_document": bool(pm.get("document")),
+                "has_video": bool(pm.get("video")),
+            },
+        }
+        return compact
     if isinstance(res, list):
         cleaned_list = []
         for item in res[:30]:
@@ -223,11 +242,13 @@ def format_execution_reply(
     prompt = (
         "You are Daz. Layer 2 just executed an action and returned this ground-truth JSON result.\n"
         "RULES:\n"
-        "1. If the user asked for information or a list (e.g., admins, owner/creator, member count, chat info, invite link, user details, memories), "
-        "INCLUDE the actual retrieved data from `result` (names, @usernames, roles like creator/owner vs administrator, counts, links, values) directly in your reply. "
+        "1. If the user asked for information or a list (e.g., admins, owner/creator, pinned message text, member count, chat info, invite link, user details, memories), "
+        "INCLUDE the actual retrieved data from `result` (names, @usernames, roles like creator/owner vs administrator, pinned text, counts, links, values) directly in your reply. "
         "NEVER just say 'retrieved successfully' without showing the data!\n"
-        "2. If it was an action with no data to display (e.g., react, pin, delete, ban, save), write ONE short, natural sentence confirming what succeeded.\n"
-        "3. Do NOT invent any details, usernames, or IDs not present in the JSON result.\n\n"
+        "2. NEVER mention raw `message_id` numbers (e.g. 'message 1601') in your reply.\n"
+        "3. If `method` was `setMessageReaction`, respond naturally to the conversation or give a brief, warm acknowledgement without announcing 'Set reaction on message <id>'.\n"
+        "4. If it was another action with no data to display (e.g., pin, delete, ban, save), write ONE short, natural sentence confirming what succeeded.\n"
+        "5. Do NOT invent any details, usernames, or IDs not present in the JSON result.\n\n"
         f"User request: {user_text}\n"
         f"Layer 2 result: {json.dumps(compact_res, ensure_ascii=False)[:3500]}\n"
     )
@@ -239,3 +260,11 @@ def format_execution_reply(
         logger.warning("Reply formatting fallback for %s: %s", method, exc)
 
     return f"Done — executed `{method}`."
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    escaped = html.escape(text or "", quote=False)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped, flags=re.DOTALL)
+    escaped = re.sub(r"__(.+?)__", r"<b>\1</b>", escaped, flags=re.DOTALL)
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    return escaped
