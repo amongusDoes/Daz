@@ -3,6 +3,7 @@ import logging
 import os
 import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +115,16 @@ class Database:
                 );
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS memories (
+                    chat_id BIGINT NOT NULL,
+                    mem_key TEXT NOT NULL,
+                    mem_value TEXT NOT NULL,
+                    expires_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (chat_id, mem_key)
+                );
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS chat_history (
                     id BIGSERIAL PRIMARY KEY,
                     chat_id BIGINT NOT NULL,
@@ -178,6 +189,16 @@ class Database:
                 );
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS memories (
+                    chat_id INTEGER NOT NULL,
+                    mem_key TEXT NOT NULL,
+                    mem_value TEXT NOT NULL,
+                    expires_at TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (chat_id, mem_key)
+                );
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS chat_history (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     chat_id INTEGER NOT NULL,
@@ -191,6 +212,7 @@ class Database:
             self._execute(stmt)
         logger.info("Database initialized (%s)", "PostgreSQL/Neon" if self._use_pg else "SQLite")
 
+    # --- Users ---
     def upsert_user(self, chat_id: int, user_id: int, username: str = "", full_name: str = "") -> None:
         ph = self._ph()
         clean_uname = (username or "").lstrip("@").lower().strip()
@@ -224,6 +246,7 @@ class Database:
             fetch="one",
         )
 
+    # --- Recent Messages ---
     def record_message(
         self,
         chat_id: int,
@@ -259,6 +282,7 @@ class Database:
         )
         return list(reversed(rows))
 
+    # --- Pending Join Requests ---
     def add_join_request(self, chat_id: int, user_id: int, username: str = "", full_name: str = "") -> None:
         ph = self._ph()
         self._execute(
@@ -288,6 +312,7 @@ class Database:
             fetch="all",
         )
 
+    # --- Saved Custom Commands ---
     def save_command(self, trigger: str, method: str, params_template: dict[str, Any], description: str = "") -> None:
         ph = self._ph()
         clean_trigger = trigger.strip().lower()
@@ -315,6 +340,7 @@ class Database:
                 r["params"] = {}
         return rows
 
+    # --- Bot Methods Cache ---
     def cache_method(self, method_name: str, summary: str, params: list[str], source_url: str = "") -> None:
         ph = self._ph()
         self._execute(
@@ -336,6 +362,7 @@ class Database:
             fetch="all",
         )
 
+    # --- Chat History ---
     def append_chat_history(self, chat_id: int, role: str, content: str) -> None:
         ph = self._ph()
         self._execute(
@@ -355,3 +382,42 @@ class Database:
     def clear_chat_history(self, chat_id: int) -> None:
         ph = self._ph()
         self._execute(f"DELETE FROM chat_history WHERE chat_id = {ph}", (chat_id,))
+
+    # --- Persistent & Temporary (TTL) Memories ---
+    def save_memory(self, chat_id: int, key: str, value: str, ttl_seconds: int | None = None) -> None:
+        ph = self._ph()
+        clean_key = key.strip().lower()[:120]
+        expires_at = None
+        if ttl_seconds and ttl_seconds > 0:
+            dt = datetime.now(timezone.utc) + timedelta(seconds=int(ttl_seconds))
+            expires_at = dt if self._use_pg else dt.strftime("%Y-%m-%d %H:%M:%S")
+        self._execute(
+            f"""
+            INSERT INTO memories (chat_id, mem_key, mem_value, expires_at)
+            VALUES ({ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (chat_id, mem_key) DO UPDATE SET
+                mem_value = EXCLUDED.mem_value,
+                expires_at = EXCLUDED.expires_at,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (chat_id, clean_key, value.strip()[:1000], expires_at),
+        )
+
+    def delete_memory(self, chat_id: int, key: str) -> None:
+        ph = self._ph()
+        self._execute(
+            f"DELETE FROM memories WHERE chat_id = {ph} AND mem_key = {ph}",
+            (chat_id, key.strip().lower()),
+        )
+
+    def list_memories(self, chat_id: int) -> list[dict[str, Any]]:
+        ph = self._ph()
+        if self._use_pg:
+            self._execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= NOW()")
+        else:
+            self._execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP")
+        return self._execute(
+            f"SELECT mem_key, mem_value, expires_at FROM memories WHERE chat_id = {ph} ORDER BY updated_at DESC LIMIT 30",
+            (chat_id,),
+            fetch="all",
+        )

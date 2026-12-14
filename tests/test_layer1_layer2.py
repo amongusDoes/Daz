@@ -70,5 +70,38 @@ class TestDazV2(unittest.TestCase):
         self.assertIn("nuke", exp_res["file_content"])
 
 
+
+    def test_reaction_invalid_uses_fallback_emoji(self) -> None:
+        ctx = {"chat_id": -100123, "reply_message_id": 55}
+        calls = []
+
+        def fake_api(method, params):
+            calls.append((method, params))
+            if params["reaction"][0]["emoji"] == "😂":
+                return {"ok": False, "method": method, "params": params, "error": "Bad Request: REACTION_INVALID"}
+            return {"ok": True, "method": method, "params": params, "result": True}
+
+        with patch.object(self.executor, "_call_telegram_api", side_effect=fake_api):
+            res = self.executor.execute(
+                {"action": "tg_api", "method": "setMessageReaction", "params": {"message_id": "REPLY_MESSAGE", "reaction": "😂"}},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["fallback_to"], "🤣")
+            self.assertEqual(len(calls), 2)
+
+    def test_permanent_and_temporary_memory_persistence(self) -> None:
+        ctx = {"chat_id": -100123}
+        r1 = self.executor.execute({"action": "remember", "key": "owner_name", "value": "Amongus"}, ctx)
+        self.assertTrue(r1["ok"])
+        r2 = self.executor.execute({"action": "remember", "key": "temp_note", "value": "test", "ttl_seconds": 60}, ctx)
+        self.assertTrue(r2["ok"])
+        mems = self.db.list_memories(-100123)
+        keys = {m["mem_key"] for m in mems}
+        self.assertEqual(keys, {"owner_name", "temp_note"})
+        self.executor.execute({"action": "forget", "key": "temp_note"}, ctx)
+        keys_after = {m["mem_key"] for m in self.db.list_memories(-100123)}
+        self.assertEqual(keys_after, {"owner_name"})
+
 if __name__ == "__main__":
     unittest.main()

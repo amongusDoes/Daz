@@ -100,6 +100,7 @@ def call_llm(base_url: str, prompt: str, api_key: str = "", model: str = "gpt-4o
 def parse_json_decision(raw_text: str) -> dict[str, Any]:
     """Extract a strict JSON object from LLM output, falling back to chat if not JSON."""
     text = (raw_text or "").strip()
+    # Strip markdown code fences if present
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
     if fence:
         text = fence.group(1).strip()
@@ -123,6 +124,7 @@ def build_layer1_prompt(
     context_snapshot: dict[str, Any],
     saved_commands: list[dict[str, Any]],
     history: list[dict[str, str]],
+    memories: list[dict[str, Any]] | None = None,
     extra_docs: list[dict[str, Any]] | None = None,
 ) -> str:
     saved_block = "None"
@@ -135,6 +137,13 @@ def build_layer1_prompt(
     history_block = "None"
     if history:
         history_block = "\n".join(f"{h['role']}: {h['content']}" for h in history[-6:])
+
+    mem_block = "None"
+    if memories:
+        mem_block = "\n".join(
+            f"- {m['mem_key']}: {m['mem_value']}" + (f" (expires {m['expires_at']})" if m.get("expires_at") else " (permanent)")
+            for m in memories[:15]
+        )
 
     extra_block = ""
     if extra_docs:
@@ -153,11 +162,15 @@ def build_layer1_prompt(
         "7. For setChatPhoto without a file_id, pass photo as \"ATTACHED_PHOTO\".\n"
         "8. If the user asks to list/export all methods as a file, output {\"action\": \"export_methods\"}.\n"
         "9. If the user asks to save a new custom command, output {\"action\": \"save_command\", \"trigger\": \"...\", \"method\": \"...\", \"params\": {...}, \"description\": \"...\"}.\n"
+        "9b. To run a saved command by trigger, output {\"action\": \"run_command\", \"trigger\": \"...\"}.\n"
+        "9c. If the user asks you to remember a rule/fact/note (permanently or temporarily), output {\"action\": \"remember\", \"key\": \"...\", \"value\": \"...\", \"ttl_seconds\": null_or_int}. To forget one, output {\"action\": \"forget\", \"key\": \"...\"}.\n"
+
         "10. If you need a Bot API method not listed below, output {\"action\": \"lookup_method\", \"query\": \"<keyword>\"}.\n"
         "11. Otherwise, for a Telegram action output {\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}, or for normal conversation output {\"action\": \"chat\", \"reply\": \"...\"}.\n\n"
         f"CORE METHODS:\n{format_core_methods_for_prompt()}\n"
         f"{extra_block}"
         f"\nSAVED COMMANDS:\n{saved_block}\n\n"
+        f"MEMORIES & RULES:\n{mem_block}\n\n"
         f"LIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False)}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_text}\n"
@@ -177,6 +190,7 @@ def format_execution_reply(
     err = exec_result.get("error", "")
 
     if not ok:
+        # Never let the LLM turn an error into a fake success
         return f"Couldn't run `{method}`: {err}" if method else f"Action failed: {err}"
 
     prompt = (

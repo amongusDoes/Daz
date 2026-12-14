@@ -83,6 +83,7 @@ def _build_context_snapshot(update: Update, db: Database) -> dict:
     user = update.effective_user
 
     recent = db.get_recent_messages(chat.id, limit=8) if chat else []
+    # Previous message before the current user command
     prev_msgs = [m for m in recent if msg and m["message_id"] < msg.message_id]
     prev_msg_id = prev_msgs[-1]["message_id"] if prev_msgs else None
 
@@ -193,16 +194,18 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     chat_id = ctx_snapshot["chat_id"]
     saved = db.list_saved_commands()
     history = db.get_chat_history(chat_id, limit=8)
+    memories = db.list_memories(chat_id)
 
-    prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history)
+    prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories)
     raw_decision = call_llm(AI_BASE_URL, prompt, api_key=AI_API_KEY, model=AI_MODEL)
     decision = parse_json_decision(raw_decision)
 
+    # Optional 1-step docs lookup if Layer 1 needs a method spec
     if decision.get("action") == "lookup_method":
         lookup_res = executor.execute(decision, ctx_snapshot)
         docs = lookup_res.get("docs") or []
         if docs:
-            prompt2 = build_layer1_prompt(user_text, ctx_snapshot, saved, history, extra_docs=docs)
+            prompt2 = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories, extra_docs=docs)
             raw2 = call_llm(AI_BASE_URL, prompt2, api_key=AI_API_KEY, model=AI_MODEL)
             decision = parse_json_decision(raw2)
         else:
