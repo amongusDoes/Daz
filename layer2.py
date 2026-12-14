@@ -38,10 +38,34 @@ class Layer2Executor:
         params = dict(raw_params or {})
         chat_id = ctx["chat_id"]
 
-        # Always ground chat_id
+        # Always ground chat_id (including user bio/profile targets for getChat)
         if "chat_id" not in params or params["chat_id"] in (None, "", "current", "CURRENT_CHAT"):
             if method not in {"setMyName", "setMyDescription", "getMe"}:
                 params["chat_id"] = chat_id
+        elif isinstance(params.get("chat_id"), str):
+            raw_cid = params["chat_id"].strip()
+            upper_cid = raw_cid.upper()
+            if upper_cid in {"BOT", "SELF_BOT", "DAZ"}:
+                bot_id = ctx.get("self_bot_id")
+                if not bot_id:
+                    return params, "Could not determine Daz's own bot ID."
+                params["chat_id"] = bot_id
+            elif upper_cid in {"SENDER", "SELF", "MY_ID", "CURRENT_USER"}:
+                sender_id = ctx.get("sender_id")
+                if not sender_id:
+                    return params, "Could not determine the sender's user ID."
+                params["chat_id"] = sender_id
+            elif upper_cid in {"REPLY_USER", "REPLIED_USER"}:
+                reply_uid = ctx.get("reply_user_id")
+                if not reply_uid:
+                    return params, "No replied-to user found. Reply to the user's message first."
+                params["chat_id"] = reply_uid
+            elif raw_cid.startswith("@"):
+                found = self.db.find_user_by_username(chat_id, raw_cid)
+                if found:
+                    params["chat_id"] = found["user_id"]
+            elif raw_cid.lstrip("-").isdigit():
+                params["chat_id"] = int(raw_cid)
 
         def _resolve_msg_ref(val: Any) -> tuple[Any, str | None]:
             if isinstance(val, int):

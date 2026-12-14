@@ -156,8 +156,9 @@ def build_layer1_prompt(
         "RULES:\n"
         "1. NEVER claim an action succeeded—you only route to Layer 2.\n"
         "2. Use ONLY IDs/values present in LIVE CONTEXT. Never invent user_ids, message_ids, or file_ids.\n"
+        "2b. IDENTITY: You are Daz (self_bot_id / self_bot_username in LIVE CONTEXT). Messages with is_self=true are YOUR own messages; reply_is_self=true means the user replied to YOU. The current speaker is sender_id / sender_name / sender_username. Always distinguish yourself from the sender and other users when talking or choosing targets (e.g., 'my bio' -> SENDER, 'your bio' -> SELF_BOT, 'my last message' -> latest recent_messages entry with user_id == sender_id, 'your last message' -> latest recent_messages entry with is_self == true).\n"
         "3. For 'previous message' use \"PREVIOUS_MESSAGE\"; for Nth previous (e.g. 3rd previous) use \"PREVIOUS_3\"; for the message you just reacted to/acted on use \"LAST_TARGET_MESSAGE\"; for a replied-to message use \"REPLY_MESSAGE\". You can also pick exact message_id from LIVE CONTEXT recent_messages.\n"
-        "4. To read a pinned message or chat details, call `getChat` with `tg_api`. To reply to a specific message, use `sendMessage` with `reply_parameters: {\"message_id\": ...}` and `text`.\n"
+        "4. To read a pinned message or chat details, call `getChat` with `tg_api`. To read a user's profile/bio, call `getChat` with `chat_id` set to `\"SENDER\"`, `\"REPLY_USER\"`, `\"@username\"`, or their numeric `user_id` from LIVE CONTEXT. To reply to a specific message, use `sendMessage` with `reply_parameters: {\"message_id\": ...}` and `text`.\n"
         "5. For a @username (e.g. @Lord_60o), pass user_id as \"@Lord_60o\" so Layer 2 resolves it.\n"
         "6. For pending join request approval/decline without a user_id, pass user_id as \"PENDING_JOIN_REQUEST\".\n"
         "7. For setChatPhoto without a file_id, pass photo as \"ATTACHED_PHOTO\".\n"
@@ -191,6 +192,7 @@ def _compact_result_for_llm(exec_result: dict[str, Any]) -> dict[str, Any]:
             "id": res.get("id"),
             "title": res.get("title"),
             "type": res.get("type"),
+            **({"bio": res["bio"]} if res.get("bio") else {}),
             "pinned_message": {
                 "message_id": pm.get("message_id"),
                 "text": pm.get("text") or pm.get("caption") or "",

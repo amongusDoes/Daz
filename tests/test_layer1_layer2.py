@@ -203,5 +203,29 @@ class TestDazV2(unittest.TestCase):
         self.db.link_bot_reply(-100123, 200, 201)
         self.assertEqual(self.db.get_bot_reply_id(-100123, 200), 201)
 
+
+    def test_get_chat_resolves_user_bio_targets(self) -> None:
+        self.db.upsert_user(-100123, 777, "alice", "Alice")
+        ctx = {"chat_id": -100123, "self_bot_id": 999, "sender_id": 555, "reply_user_id": 888}
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "getChat", "result": {"id": 555, "bio": "hello"}}) as mock_api:
+            res = self.executor.execute({"action": "tg_api", "method": "getChat", "params": {"chat_id": "SENDER"}}, ctx)
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with("getChat", {"chat_id": 555})
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "getChat", "result": {"id": 888, "bio": "yo"}}) as mock_api:
+            res = self.executor.execute({"action": "tg_api", "method": "getChat", "params": {"chat_id": "REPLY_USER"}}, ctx)
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with("getChat", {"chat_id": 888})
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "getChat", "result": {"id": 777, "bio": "alice bio"}}) as mock_api:
+            res = self.executor.execute({"action": "tg_api", "method": "getChat", "params": {"chat_id": "@alice"}}, ctx)
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with("getChat", {"chat_id": 777})
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "getChat", "result": {"id": 999, "bio": "bot bio"}}) as mock_api:
+            res = self.executor.execute({"action": "tg_api", "method": "getChat", "params": {"chat_id": "SELF_BOT"}}, ctx)
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with("getChat", {"chat_id": 999})
+
 if __name__ == "__main__":
     unittest.main()

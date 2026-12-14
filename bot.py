@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import threading
+from typing import Any
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from dotenv import load_dotenv
@@ -87,7 +88,7 @@ def _is_authorized(update: Update) -> bool:
     return bool(user and user.id in OWNER_IDS)
 
 
-def _build_context_snapshot(update: Update, db: Database) -> dict:
+def _build_context_snapshot(update: Update, db: Database, bot: Any = None) -> dict:
     msg = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
@@ -106,9 +107,12 @@ def _build_context_snapshot(update: Update, db: Database) -> dict:
 
     pending_joins = db.get_pending_join_requests(chat.id) if chat else []
 
+    bot_id = getattr(bot, "id", None)
     recent_summary = [
         {
             "message_id": m["message_id"],
+            "user_id": m.get("user_id"),
+            "is_self": bool(bot_id and m.get("user_id") == bot_id),
             "username": f"@{m['username']}" if m.get("username") else "",
             "text": (m.get("text") or "")[:200],
             "has_file": bool(m.get("file_id")),
@@ -118,16 +122,22 @@ def _build_context_snapshot(update: Update, db: Database) -> dict:
     reply_text = (reply_msg.text or reply_msg.caption or "")[:300] if reply_msg else ""
 
     return {
+        "self_bot_id": bot_id,
+        "self_bot_username": f"@{bot.username}" if bot and getattr(bot, "username", None) else "",
+        "self_bot_name": getattr(bot, "first_name", None) or "Daz",
         "chat_id": chat.id if chat else None,
         "chat_type": str(chat.type) if chat else "",
         "sender_id": user.id if user else None,
+        "sender_name": user.full_name if user else "",
         "sender_username": f"@{user.username}" if user and user.username else "",
         "current_message_id": msg.message_id if msg else None,
         "previous_message_id": prev_msg_id,
         "last_target_message_id": db.get_last_target_message(chat.id) if chat else None,
         "reply_message_id": reply_msg.message_id if reply_msg else None,
         "reply_text": reply_text,
+        "reply_is_self": bool(reply_msg and reply_msg.from_user and bot_id and reply_msg.from_user.id == bot_id),
         "reply_user_id": reply_msg.from_user.id if reply_msg and reply_msg.from_user else None,
+        "reply_sender_name": reply_msg.from_user.full_name if reply_msg and reply_msg.from_user else "",
         "reply_username": f"@{reply_msg.from_user.username}" if reply_msg and reply_msg.from_user and reply_msg.from_user.username else "",
         "photo_file_id": photo_file_id,
         "recent_messages": recent_summary,
@@ -298,7 +308,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not (is_private or replied_to_me or mentioned or called_daz):
         return
 
-    ctx_snapshot = _build_context_snapshot(update, db)
+    ctx_snapshot = _build_context_snapshot(update, db, bot=context.bot)
     executor: Layer2Executor = context.bot_data["executor"]
 
     await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
@@ -326,6 +336,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             first_sent = sent
     if first_sent is not None:
         db.link_bot_reply(chat.id, msg.message_id, first_sent.message_id)
+        db.upsert_user(chat.id, context.bot.id, context.bot.username or "", context.bot.first_name or "Daz")
+        db.record_message(
+            chat_id=chat.id,
+            message_id=first_sent.message_id,
+            user_id=context.bot.id,
+            username=context.bot.username or "Daz",
+            text=reply[:TELEGRAM_MAX_LEN],
+            is_bot=True,
+        )
 
 
 async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -357,7 +376,7 @@ async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TY
         if not (is_private or replied_to_me or mentioned or called_daz):
             return
 
-    ctx_snapshot = _build_context_snapshot(update, db)
+    ctx_snapshot = _build_context_snapshot(update, db, bot=context.bot)
     executor: Layer2Executor = context.bot_data["executor"]
 
     try:
@@ -378,6 +397,7 @@ async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TY
                 text=markdown_to_telegram_html(reply),
                 parse_mode=ParseMode.HTML,
             )
+            db.update_message_text(chat.id, bot_msg_id, reply)
         except Exception as exc:
             if "not modified" not in str(exc).lower():
                 try:
