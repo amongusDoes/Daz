@@ -508,6 +508,39 @@ class Database:
             return rows[idx]["message_id"]
         return None
 
+    def get_previous_user_message_id(
+        self, chat_id: int, user_id: int | None, before_message_id: int | None, offset: int = 1
+    ) -> int | None:
+        if user_id is None:
+            return None
+        ph = self._ph()
+        idx = max(1, int(offset)) - 1
+        if before_message_id is not None:
+            rows = self._execute(
+                f"""
+                SELECT message_id FROM recent_messages
+                WHERE chat_id = {ph} AND user_id = {ph} AND message_id < {ph}
+                ORDER BY message_id DESC
+                LIMIT {ph}
+                """,
+                (chat_id, user_id, before_message_id, idx + 1),
+                fetch="all",
+            )
+        else:
+            rows = self._execute(
+                f"""
+                SELECT message_id FROM recent_messages
+                WHERE chat_id = {ph} AND user_id = {ph}
+                ORDER BY message_id DESC
+                LIMIT {ph}
+                """,
+                (chat_id, user_id, idx + 1),
+                fetch="all",
+            )
+        if len(rows) > idx:
+            return rows[idx]["message_id"]
+        return None
+
     def update_message_text(self, chat_id: int, message_id: int, text: str) -> None:
         ph = self._ph()
         self._execute(

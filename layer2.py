@@ -83,6 +83,20 @@ class Layer2Executor:
                 if not resolved:
                     return val, "I don't have a previously targeted message recorded yet."
                 return resolved, None
+            if token in {"MY_PREVIOUS_MESSAGE", "PREVIOUS_USER_MESSAGE", "MY_LAST_MESSAGE"}:
+                resolved = ctx.get("previous_user_message_id") or self.db.get_previous_user_message_id(
+                    chat_id, ctx.get("sender_id"), ctx.get("current_message_id"), 1
+                )
+                if not resolved:
+                    return val, "No previous message from you found in recent chat history."
+                return resolved, None
+            m_my_prev = re.match(r"^MY_PREVIOUS_(\d+)$", token)
+            if m_my_prev:
+                n = int(m_my_prev.group(1))
+                resolved = self.db.get_previous_user_message_id(chat_id, ctx.get("sender_id"), ctx.get("current_message_id"), n)
+                if not resolved:
+                    return val, f"Could not find your message {n} steps back in recent chat history."
+                return resolved, None
             if token in {"PREVIOUS_MESSAGE", "PREV_MESSAGE", "LAST_MESSAGE"}:
                 resolved = ctx.get("previous_message_id") or self.db.get_previous_message_id(chat_id, ctx.get("current_message_id"), 1)
                 if not resolved:

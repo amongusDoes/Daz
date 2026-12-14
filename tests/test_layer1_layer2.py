@@ -227,5 +227,36 @@ class TestDazV2(unittest.TestCase):
             self.assertTrue(res["ok"])
             mock_api.assert_called_once_with("getChat", {"chat_id": 999})
 
+
+    def test_my_previous_message_skips_bot_replies_and_multi_compaction(self) -> None:
+        self.db.record_message(-100123, 501, 555, "user", "my first msg")
+        self.db.record_message(-100123, 502, 999, "Daz", "bot reply", is_bot=True)
+        ctx = {"chat_id": -100123, "sender_id": 555, "current_message_id": 503}
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "setMessageReaction", "result": True}) as mock_api:
+            res = self.executor.execute(
+                {"action": "tg_api", "method": "setMessageReaction", "params": {"message_id": "MY_PREVIOUS_MESSAGE", "reaction": "🔥"}},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with(
+                "setMessageReaction",
+                {"chat_id": -100123, "message_id": 501, "reaction": [{"type": "emoji", "emoji": "🔥"}]},
+            )
+
+        multi_raw = {
+            "ok": True,
+            "method": "multi",
+            "results": [
+                {
+                    "ok": True,
+                    "method": "getChat",
+                    "result": {"id": -100123, "title": "Skeld", "type": "supergroup", "pinned_message": {"message_id": 10, "text": "Hi"}},
+                }
+            ],
+        }
+        compacted = _compact_result_for_llm(multi_raw)
+        self.assertEqual(compacted["results"][0]["result"]["pinned_message"]["text"], "Hi")
+        self.assertEqual(markdown_to_telegram_html("[Docs](https://example.com)"), '<a href="https://example.com">Docs</a>')
+
 if __name__ == "__main__":
     unittest.main()

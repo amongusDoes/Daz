@@ -1,10 +1,8 @@
 import asyncio
-import html
 import io
 import json
 import logging
 import os
-import re
 import threading
 from typing import Any
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -73,14 +71,6 @@ def _start_health_server() -> None:
     logger.info("Health server listening on port %s", port)
 
 
-
-def markdown_to_telegram_html(text: str) -> str:
-    escaped = html.escape(text or "", quote=False)
-    escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped, flags=re.DOTALL)
-    escaped = re.sub(r"__(.+?)__", r"<b>\1</b>", escaped, flags=re.DOTALL)
-    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
-    return escaped
-
 def _is_authorized(update: Update) -> bool:
     if not OWNER_IDS:
         return True
@@ -97,6 +87,8 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None) -> di
     # Previous message before the current user command
     prev_msgs = [m for m in recent if msg and m["message_id"] < msg.message_id]
     prev_msg_id = prev_msgs[-1]["message_id"] if prev_msgs else None
+    user_prev_msgs = [m for m in prev_msgs if user and m.get("user_id") == user.id]
+    prev_user_msg_id = user_prev_msgs[-1]["message_id"] if user_prev_msgs else None
 
     reply_msg = msg.reply_to_message if msg else None
     photo_file_id = ""
@@ -132,6 +124,7 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None) -> di
         "sender_username": f"@{user.username}" if user and user.username else "",
         "current_message_id": msg.message_id if msg else None,
         "previous_message_id": prev_msg_id,
+        "previous_user_message_id": prev_user_msg_id,
         "last_target_message_id": db.get_last_target_message(chat.id) if chat else None,
         "reply_message_id": reply_msg.message_id if reply_msg else None,
         "reply_text": reply_text,
@@ -410,6 +403,15 @@ async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TY
         except Exception:
             sent = await msg.reply_text(reply)
         db.link_bot_reply(chat.id, msg.message_id, sent.message_id)
+        db.upsert_user(chat.id, context.bot.id, context.bot.username or "", context.bot.first_name or "Daz")
+        db.record_message(
+            chat_id=chat.id,
+            message_id=sent.message_id,
+            user_id=context.bot.id,
+            username=context.bot.username or "Daz",
+            text=reply[:TELEGRAM_MAX_LEN],
+            is_bot=True,
+        )
 
 
 def main() -> None:
