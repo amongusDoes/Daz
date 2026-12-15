@@ -230,6 +230,10 @@ class Layer2Executor:
             self.db.save_memory(ctx["chat_id"], key, value, ttl_seconds=ttl)
             return {"ok": True, "action": action, "method": "remember", "key": key, "value": value, "ttl_seconds": ttl}
 
+        if action == "list_memories":
+            mems = self.db.list_memories(ctx["chat_id"])
+            return {"ok": True, "action": action, "method": "list_memories", "result": mems}
+
         if action == "forget":
             key = str(decision.get("key") or "").strip()
             if not key:

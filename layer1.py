@@ -143,7 +143,7 @@ def build_layer1_prompt(
     if memories:
         mem_block = "\n".join(
             f"- {m['mem_key']}: {m['mem_value']}" + (f" (expires {m['expires_at']})" if m.get("expires_at") else " (permanent)")
-            for m in memories[:15]
+            for m in memories[:25]
         )
 
     extra_block = ""
@@ -165,7 +165,7 @@ def build_layer1_prompt(
         "8. If the user asks to list/export all methods as a file, output {\"action\": \"export_methods\"}.\n"
         "9. If the user asks to save a new custom command, output {\"action\": \"save_command\", \"trigger\": \"...\", \"method\": \"...\", \"params\": {...}, \"description\": \"...\"}.\n"
         "9b. To run a saved command by trigger, output {\"action\": \"run_command\", \"trigger\": \"...\"}.\n"
-        "9c. If the user asks you to remember a rule/fact/note (permanently or temporarily), output {\"action\": \"remember\", \"key\": \"...\", \"value\": \"...\", \"ttl_seconds\": null_or_int}. To forget one, output {\"action\": \"forget\", \"key\": \"...\"}.\n"
+        "9c. MEMORY: Short triggers like \"remember ...\", \"save ...\", \"note ...\", or \"memorize ...\" default to PERMANENT (\"ttl_seconds\": null) unless a duration is given (e.g. \"for 10m\", \"temp\"). Output {\"action\": \"remember\", \"key\": \"...\", \"value\": \"...\", \"ttl_seconds\": null_or_int}. To EDIT an existing memory, reuse its exact `mem_key` from MEMORIES & RULES. To VIEW/LIST memories, output {\"action\": \"list_memories\"}. To FORGET/DELETE one, output {\"action\": \"forget\", \"key\": \"<exact_mem_key>\"}.\n"
         "10. If you need a Bot API method not listed below, output {\"action\": \"lookup_method\", \"query\": \"<keyword>\"}. Never use lookup_method for conversational words like 'show' or 'send'.\n"
         "11. For normal conversation, jokes, or replying to the user's current message, ALWAYS output {\"action\": \"chat\", \"reply\": \"...\"} (NEVER use `tg_api` `sendMessage` to answer the user). If MEMORIES & RULES say to react with emojis, include `\"react_emoji\": \"<emoji>\"` inside the `chat` JSON so Layer 2 reacts silently while you reply naturally!\n"
         "12. If the user asks for multiple actions in one message (e.g. pin and react, kick and invite, or do X then Y), output {\"action\": \"multi\", \"steps\": [{\"action\": \"tg_api\", \"method\": \"...\", \"params\": {...}}, ...]}.\n"

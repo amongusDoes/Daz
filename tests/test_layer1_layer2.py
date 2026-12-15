@@ -258,5 +258,16 @@ class TestDazV2(unittest.TestCase):
         self.assertEqual(compacted["results"][0]["result"]["pinned_message"]["text"], "Hi")
         self.assertEqual(markdown_to_telegram_html("[Docs](https://example.com)"), '<a href="https://example.com">Docs</a>')
 
+
+    def test_list_and_edit_memories(self) -> None:
+        ctx = {"chat_id": -100123}
+        self.executor.execute({"action": "remember", "key": "owner_name", "value": "Amongus", "ttl_seconds": None}, ctx)
+        self.executor.execute({"action": "remember", "key": "owner_name", "value": "Amo", "ttl_seconds": None}, ctx)
+        res = self.executor.execute({"action": "list_memories"}, ctx)
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["result"]), 1)
+        self.assertEqual(res["result"][0]["mem_value"], "Amo")
+        self.assertIsNone(res["result"][0]["expires_at"])
+
 if __name__ == "__main__":
     unittest.main()

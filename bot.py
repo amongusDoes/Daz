@@ -191,7 +191,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await update.message.reply_text(
         "Hey! I'm Daz (2-Layer v2). Talk to me naturally to chat or run Telegram actions, "
-        "use /methods to export all methods, or /clear to reset chat history."
+        "use /memories to view saved memories, /remember or /forget to manage them, /methods to export all methods, or /clear to reset chat history."
     )
 
 
@@ -217,6 +217,57 @@ async def cmd_methods(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     bio = io.BytesIO(content.encode("utf-8"))
     bio.name = "daz_methods.txt"
     await update.message.reply_document(document=bio, caption="All core, saved, and discovered Bot API methods.")
+
+
+async def cmd_memories(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    db: Database = context.bot_data["db"]
+    mems = db.list_memories(update.effective_chat.id)
+    if not mems:
+        await update.message.reply_text("No memories saved in this chat yet.")
+        return
+    lines = ["**Saved Memories**"]
+    for m in mems:
+        status = f"expires {m['expires_at']}" if m.get("expires_at") else "permanent"
+        lines.append(f"• `{m['mem_key']}`: {m['mem_value']} ({status})")
+    text = "\n".join(lines)[:TELEGRAM_MAX_LEN]
+    try:
+        await update.message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
+    except Exception:
+        await update.message.reply_text("\n".join(f"- {m['mem_key']}: {m['mem_value']}" for m in mems)[:TELEGRAM_MAX_LEN])
+
+
+async def cmd_remember(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    raw = " ".join(context.args or []).strip()
+    if not raw:
+        await update.message.reply_text("Usage: /remember <fact or key: value>")
+        return
+    db: Database = context.bot_data["db"]
+    if ":" in raw and len(raw.split(":", 1)[0].strip()) <= 40:
+        key, val = raw.split(":", 1)
+        db.save_memory(update.effective_chat.id, key.strip(), val.strip(), ttl_seconds=None)
+        await update.message.reply_text(f"Saved permanently: <code>{key.strip().lower()}</code>", parse_mode=ParseMode.HTML)
+        return
+    ctx_snapshot = _build_context_snapshot(update, db, bot=context.bot)
+    executor: Layer2Executor = context.bot_data["executor"]
+    result = await asyncio.to_thread(_run_two_layer_turn, f"Remember permanently: {raw}", ctx_snapshot, db, executor)
+    reply = result.get("reply", "Saved.")
+    await update.message.reply_text(markdown_to_telegram_html(reply), parse_mode=ParseMode.HTML)
+
+
+async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    key = " ".join(context.args or []).strip()
+    if not key:
+        await update.message.reply_text("Usage: /forget <memory_key>")
+        return
+    db: Database = context.bot_data["db"]
+    db.delete_memory(update.effective_chat.id, key)
+    await update.message.reply_text(f"Forgot memory: <code>{key.lower()}</code>", parse_mode=ParseMode.HTML)
 
 
 def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor) -> dict:
@@ -430,6 +481,9 @@ def main() -> None:
     app.add_handler(CommandHandler("clear", cmd_clear))
     app.add_handler(CommandHandler("whoami", cmd_whoami))
     app.add_handler(CommandHandler("methods", cmd_methods))
+    app.add_handler(CommandHandler(["memories", "mem"], cmd_memories))
+    app.add_handler(CommandHandler(["remember", "save"], cmd_remember))
+    app.add_handler(CommandHandler("forget", cmd_forget))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.CAPTION | filters.PHOTO) & ~filters.COMMAND, handle_message))
