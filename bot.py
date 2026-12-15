@@ -512,10 +512,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     settings = db.get_chat_settings(chat.id, is_private=is_private)
     directly_addressed = is_private or replied_to_me or mentioned or called_daz
 
-    if settings.get("response_mode") == "off":
+    low_text = text.lower()
+    is_mode_control = directly_addressed and any(
+        kw in low_text
+        for kw in ("turn on", "turn off", "unmute", "mute", "enable", "disable", "respond", "reply", "replies", "watch", "listen", "messaging", "private", "mode")
+    )
+    if settings.get("response_mode") == "off" and not is_mode_control:
         return
     allowed_uid = settings.get("allowed_user_id")
-    if allowed_uid is not None and user.id != int(allowed_uid):
+    if allowed_uid is not None and user.id != int(allowed_uid) and not is_mode_control:
         return
     if not directly_addressed:
         if not settings.get("watch_all_messages", True) or settings.get("response_mode") == "mention_only":
