@@ -147,6 +147,33 @@ class Database:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_jobs (
+                    id BIGSERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    created_by BIGINT,
+                    title TEXT NOT NULL DEFAULT '',
+                    task_json TEXT NOT NULL,
+                    next_run_at TIMESTAMPTZ NOT NULL,
+                    interval_seconds INTEGER,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    last_run_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS event_triggers (
+                    id BIGSERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    created_by BIGINT,
+                    title TEXT NOT NULL DEFAULT '',
+                    event_type TEXT NOT NULL,
+                    filter_text TEXT NOT NULL DEFAULT '',
+                    task_json TEXT NOT NULL,
+                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
             ]
         else:
             ddl = [
@@ -232,6 +259,33 @@ class Database:
                     chat_id INTEGER NOT NULL,
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    created_by INTEGER,
+                    title TEXT NOT NULL DEFAULT '',
+                    task_json TEXT NOT NULL,
+                    next_run_at TIMESTAMP NOT NULL,
+                    interval_seconds INTEGER,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    last_run_at TIMESTAMP,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS event_triggers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    created_by INTEGER,
+                    title TEXT NOT NULL DEFAULT '',
+                    event_type TEXT NOT NULL,
+                    filter_text TEXT NOT NULL DEFAULT '',
+                    task_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
                     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 """,
@@ -567,3 +621,222 @@ class Database:
             fetch="one",
         )
         return row["bot_message_id"] if row else None
+
+
+    # --- Persistent Scheduled Jobs ---
+    def _fmt_dt(self, dt: datetime) -> Any:
+        utc_dt = dt.astimezone(timezone.utc)
+        return utc_dt if self._use_pg else utc_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    def create_scheduled_job(
+        self,
+        chat_id: int,
+        title: str,
+        task_payload: dict[str, Any],
+        next_run_at: datetime,
+        interval_seconds: int | None = None,
+        created_by: int | None = None,
+    ) -> int:
+        ph = self._ph()
+        task_str = json.dumps(task_payload, ensure_ascii=False)
+        run_val = self._fmt_dt(next_run_at)
+        iv = int(interval_seconds) if interval_seconds and int(interval_seconds) > 0 else None
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                if self._use_pg:
+                    cur.execute(
+                        f"""
+                        INSERT INTO scheduled_jobs (chat_id, created_by, title, task_json, next_run_at, interval_seconds, status)
+                        VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, 'pending')
+                        RETURNING id
+                        """,
+                        (chat_id, created_by, title[:200], task_str, run_val, iv),
+                    )
+                    row = cur.fetchone()
+                    conn.commit()
+                    return int(row["id"])
+                cur.execute(
+                    f"""
+                    INSERT INTO scheduled_jobs (chat_id, created_by, title, task_json, next_run_at, interval_seconds, status)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, 'pending')
+                    """,
+                    (chat_id, created_by, title[:200], task_str, run_val, iv),
+                )
+                job_id = int(cur.lastrowid)
+                conn.commit()
+                return job_id
+            finally:
+                conn.close()
+
+    def list_scheduled_jobs(self, chat_id: int, include_done: bool = False) -> list[dict[str, Any]]:
+        ph = self._ph()
+        where = f"chat_id = {ph}" if include_done else f"chat_id = {ph} AND status = 'pending'"
+        rows = self._execute(
+            f"SELECT id, chat_id, created_by, title, task_json, next_run_at, interval_seconds, status, last_run_at FROM scheduled_jobs WHERE {where} ORDER BY next_run_at ASC LIMIT 50",
+            (chat_id,),
+            fetch="all",
+        )
+        for r in rows:
+            try:
+                r["task"] = json.loads(r.get("task_json") or "{}")
+            except ValueError:
+                r["task"] = {}
+        return rows
+
+    def cancel_scheduled_job(self, chat_id: int, job_id: int | None = None, title: str = "") -> bool:
+        ph = self._ph()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                if job_id is not None:
+                    cur.execute(
+                        f"UPDATE scheduled_jobs SET status = 'cancelled' WHERE chat_id = {ph} AND id = {ph} AND status = 'pending'",
+                        (chat_id, int(job_id)),
+                    )
+                elif title.strip():
+                    cur.execute(
+                        f"UPDATE scheduled_jobs SET status = 'cancelled' WHERE chat_id = {ph} AND LOWER(title) LIKE {ph} AND status = 'pending'",
+                        (chat_id, f"%{title.strip().lower()}%"),
+                    )
+                else:
+                    return False
+                changed = cur.rowcount > 0
+                conn.commit()
+                return changed
+            finally:
+                conn.close()
+
+    def claim_due_jobs(self, limit: int = 10, now_utc: datetime | None = None) -> list[dict[str, Any]]:
+        ph = self._ph()
+        now_dt = now_utc or datetime.now(timezone.utc)
+        now_val = self._fmt_dt(now_dt)
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                cur.execute(
+                    f"""
+                    SELECT id, chat_id, created_by, title, task_json, next_run_at, interval_seconds
+                    FROM scheduled_jobs
+                    WHERE status = 'pending' AND next_run_at <= {ph}
+                    ORDER BY next_run_at ASC
+                    LIMIT {ph}
+                    """,
+                    (now_val, limit),
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+                claimed = []
+                for r in rows:
+                    iv = r.get("interval_seconds")
+                    if iv and int(iv) > 0:
+                        nxt = self._fmt_dt(now_dt + timedelta(seconds=int(iv)))
+                        cur.execute(
+                            f"UPDATE scheduled_jobs SET next_run_at = {ph}, last_run_at = {ph} WHERE id = {ph}",
+                            (nxt, now_val, r["id"]),
+                        )
+                    else:
+                        cur.execute(
+                            f"UPDATE scheduled_jobs SET status = 'done', last_run_at = {ph} WHERE id = {ph}",
+                            (now_val, r["id"]),
+                        )
+                    try:
+                        r["task"] = json.loads(r.get("task_json") or "{}")
+                    except ValueError:
+                        r["task"] = {}
+                    claimed.append(r)
+                conn.commit()
+                return claimed
+            finally:
+                conn.close()
+
+    # --- Persistent Event Triggers ---
+    def create_event_trigger(
+        self,
+        chat_id: int,
+        event_type: str,
+        title: str,
+        task_payload: dict[str, Any],
+        filter_text: str = "",
+        created_by: int | None = None,
+    ) -> int:
+        ph = self._ph()
+        clean_evt = event_type.strip().lower()
+        task_str = json.dumps(task_payload, ensure_ascii=False)
+        enabled_val = True if self._use_pg else 1
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                if self._use_pg:
+                    cur.execute(
+                        f"""
+                        INSERT INTO event_triggers (chat_id, created_by, title, event_type, filter_text, task_json, enabled)
+                        VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                        RETURNING id
+                        """,
+                        (chat_id, created_by, title[:200], clean_evt, filter_text.strip()[:200], task_str, enabled_val),
+                    )
+                    row = cur.fetchone()
+                    conn.commit()
+                    return int(row["id"])
+                cur.execute(
+                    f"""
+                    INSERT INTO event_triggers (chat_id, created_by, title, event_type, filter_text, task_json, enabled)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                    """,
+                    (chat_id, created_by, title[:200], clean_evt, filter_text.strip()[:200], task_str, enabled_val),
+                )
+                trig_id = int(cur.lastrowid)
+                conn.commit()
+                return trig_id
+            finally:
+                conn.close()
+
+    def list_event_triggers(self, chat_id: int, event_type: str | None = None) -> list[dict[str, Any]]:
+        ph = self._ph()
+        enabled_cond = "enabled = TRUE" if self._use_pg else "enabled = 1"
+        if event_type:
+            rows = self._execute(
+                f"SELECT id, chat_id, created_by, title, event_type, filter_text, task_json FROM event_triggers WHERE chat_id = {ph} AND event_type = {ph} AND {enabled_cond} ORDER BY id ASC",
+                (chat_id, event_type.strip().lower()),
+                fetch="all",
+            )
+        else:
+            rows = self._execute(
+                f"SELECT id, chat_id, created_by, title, event_type, filter_text, task_json FROM event_triggers WHERE chat_id = {ph} AND {enabled_cond} ORDER BY id ASC",
+                (chat_id,),
+                fetch="all",
+            )
+        for r in rows:
+            try:
+                r["task"] = json.loads(r.get("task_json") or "{}")
+            except ValueError:
+                r["task"] = {}
+        return rows
+
+    def delete_event_trigger(self, chat_id: int, trigger_id: int | None = None, title: str = "") -> bool:
+        ph = self._ph()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                if trigger_id is not None:
+                    cur.execute(
+                        f"DELETE FROM event_triggers WHERE chat_id = {ph} AND id = {ph}",
+                        (chat_id, int(trigger_id)),
+                    )
+                elif title.strip():
+                    cur.execute(
+                        f"DELETE FROM event_triggers WHERE chat_id = {ph} AND LOWER(title) LIKE {ph}",
+                        (chat_id, f"%{title.strip().lower()}%"),
+                    )
+                else:
+                    return False
+                changed = cur.rowcount > 0
+                conn.commit()
+                return changed
+            finally:
+                conn.close()

@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import html
 import json
 import logging
@@ -170,12 +171,14 @@ def build_layer1_prompt(
         "11. For normal conversation, jokes, or replying to the user's current message, ALWAYS output {\"action\": \"chat\", \"reply\": \"...\"} (NEVER use `tg_api` `sendMessage` to answer the user). If MEMORIES & RULES say to react with emojis, include `\"react_emoji\": \"<emoji>\"` inside the `chat` JSON so Layer 2 reacts silently while you reply naturally!\n"
         "12. If the user asks for multiple actions in one message (e.g. pin and react, kick and invite, or do X then Y), output {\"action\": \"multi\", \"steps\": [{\"action\": \"tg_api\", \"method\": \"...\", \"params\": {...}}, ...]}.\n"
         "13. For setMessageReaction with multiple emojis, pass `reaction` as a list of emojis like `[\"👍\", \"🔥\"]`.\n"
-        "14. Otherwise, for a single Telegram action output {\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}.\n\n"
+        "14. SCHEDULING: To schedule ANY reminder, alert, single task, or `multi` task for later (one-time or recurring), output {\"action\": \"schedule_job\", \"title\": \"...\", \"delay_seconds\": int_or_null, \"run_at\": iso_utc_or_null, \"interval_seconds\": int_or_null, \"task\": <any tg_api/multi/remind JSON>}. For reminders/alerts use `task`: {\"action\": \"remind\", \"text\": \"...\"}. To list or cancel scheduled jobs: {\"action\": \"list_jobs\"} or {\"action\": \"cancel_job\", \"job_id\": int_or_null, \"title\": \"...\"}.\n"
+        "15. EVENT TRIGGERS: To react automatically to Telegram updates (`join`, `leave`, `join_request`, `message`, `chat_update`), output {\"action\": \"create_trigger\", \"title\": \"...\", \"event_type\": \"...\", \"filter_text\": \"...\", \"task\": <any tg_api/multi/remind JSON>}. Inside trigger `task` params you may use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}`. To list/delete triggers: {\"action\": \"list_triggers\"} or {\"action\": \"delete_trigger\", \"trigger_id\": int_or_null, \"title\": \"...\"}.\n"
+        "16. Otherwise, for a single Telegram action output {\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}.\n\n"
         f"CORE METHODS:\n{format_core_methods_for_prompt()}\n"
         f"{extra_block}"
         f"\nSAVED COMMANDS:\n{saved_block}\n\n"
         f"MEMORIES & RULES:\n{mem_block}\n\n"
-        f"LIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False)}\n\n"
+        f"CURRENT UTC TIME: {datetime.now(timezone.utc).isoformat()}\nLIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False)}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_text}\n"
     )

@@ -1,5 +1,6 @@
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
@@ -50,6 +51,11 @@ class Layer2Executor:
                 if not bot_id:
                     return params, "Could not determine Daz's own bot ID."
                 params["chat_id"] = bot_id
+            elif upper_cid in {"EVENT_USER", "EVENT_USER_ID"}:
+                ev_uid = ctx.get("event_user_id") or ctx.get("sender_id")
+                if not ev_uid:
+                    return params, "No event user ID available."
+                params["chat_id"] = ev_uid
             elif upper_cid in {"SENDER", "SELF", "MY_ID", "CURRENT_USER"}:
                 sender_id = ctx.get("sender_id")
                 if not sender_id:
@@ -73,6 +79,11 @@ class Layer2Executor:
             if not isinstance(val, str):
                 return val, None
             token = val.strip().upper()
+            if token in {"EVENT_MESSAGE", "EVENT_MESSAGE_ID"}:
+                resolved = ctx.get("event_message_id") or ctx.get("current_message_id")
+                if not resolved:
+                    return val, "No event message ID available."
+                return resolved, None
             if token in {"REPLY_MESSAGE", "REPLIED_MESSAGE"}:
                 resolved = ctx.get("reply_message_id")
                 if not resolved:
@@ -136,7 +147,12 @@ class Layer2Executor:
         if isinstance(user_id, str):
             token = user_id.strip()
             upper = token.upper()
-            if upper in {"PENDING_JOIN_REQUEST", "JOIN_REQUEST"}:
+            if upper in {"EVENT_USER", "EVENT_USER_ID"}:
+                ev_uid = ctx.get("event_user_id") or ctx.get("sender_id")
+                if not ev_uid:
+                    return params, "No event user ID available."
+                params["user_id"] = ev_uid
+            elif upper in {"PENDING_JOIN_REQUEST", "JOIN_REQUEST"}:
                 pending = self.db.get_pending_join_requests(chat_id)
                 if not pending:
                     return params, "No pending join requests recorded for this group."
@@ -171,6 +187,21 @@ class Layer2Executor:
                     elif isinstance(item, dict):
                         normalized.append(item)
                 params["reaction"] = normalized
+
+        # Substitute event template variables inside text/caption strings
+        ev_vars = {
+            "{EVENT_USER_ID}": str(ctx.get("event_user_id") or ctx.get("sender_id") or ""),
+            "{EVENT_USERNAME}": str(ctx.get("event_username") or ctx.get("sender_username") or ""),
+            "{EVENT_FULL_NAME}": str(ctx.get("event_full_name") or ctx.get("sender_name") or "there"),
+            "{EVENT_TEXT}": str(ctx.get("event_text") or ""),
+        }
+        for skey in ("text", "caption"):
+            if isinstance(params.get(skey), str):
+                sval = params[skey]
+                for ph_key, ph_val in ev_vars.items():
+                    if ph_key in sval:
+                        sval = sval.replace(ph_key, ph_val)
+                params[skey] = sval
 
         return params, None
 
@@ -219,6 +250,108 @@ class Layer2Executor:
                 "results": results,
                 "error": "; ".join(str(r.get("error")) for r in results if not r.get("ok") and r.get("error")),
             }
+
+        if action == "remind":
+            text = str(decision.get("text") or decision.get("message") or "").strip()
+            if not text:
+                return {"ok": False, "action": action, "method": "remind", "error": "Missing reminder text."}
+            return self.execute({"action": "tg_api", "method": "sendMessage", "params": {"text": text}}, ctx)
+
+        if action == "schedule_job":
+            title = str(decision.get("title") or "Scheduled task").strip()
+            task = decision.get("task")
+            if not isinstance(task, dict) or not task.get("action"):
+                rem_text = str(decision.get("text") or "").strip()
+                if rem_text:
+                    task = {"action": "remind", "text": rem_text}
+                else:
+                    return {"ok": False, "action": action, "method": "schedule_job", "error": "Missing `task` payload for scheduled job."}
+
+            now_utc = datetime.now(timezone.utc)
+            next_run: datetime | None = None
+            delay_raw = decision.get("delay_seconds")
+            run_at_raw = str(decision.get("run_at") or "").strip()
+            iv_raw = decision.get("interval_seconds")
+            interval_sec = int(iv_raw) if isinstance(iv_raw, (int, float)) and iv_raw > 0 else None
+
+            if isinstance(delay_raw, (int, float)) and delay_raw > 0:
+                next_run = now_utc + timedelta(seconds=int(delay_raw))
+            elif run_at_raw:
+                try:
+                    parsed_dt = datetime.fromisoformat(run_at_raw.replace("Z", "+00:00"))
+                    if parsed_dt.tzinfo is None:
+                        parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                    next_run = parsed_dt.astimezone(timezone.utc)
+                except ValueError:
+                    return {"ok": False, "action": action, "method": "schedule_job", "error": f"Invalid run_at timestamp: {run_at_raw}"}
+            elif interval_sec:
+                next_run = now_utc + timedelta(seconds=interval_sec)
+            else:
+                return {"ok": False, "action": action, "method": "schedule_job", "error": "Provide delay_seconds, run_at, or interval_seconds."}
+
+            job_id = self.db.create_scheduled_job(
+                chat_id=ctx["chat_id"],
+                title=title,
+                task_payload=task,
+                next_run_at=next_run,
+                interval_seconds=interval_sec,
+                created_by=ctx.get("sender_id"),
+            )
+            return {
+                "ok": True,
+                "action": action,
+                "method": "schedule_job",
+                "result": {
+                    "job_id": job_id,
+                    "title": title,
+                    "next_run_at_utc": next_run.isoformat(),
+                    "interval_seconds": interval_sec,
+                },
+            }
+
+        if action == "list_jobs":
+            jobs = self.db.list_scheduled_jobs(ctx["chat_id"])
+            return {"ok": True, "action": action, "method": "list_jobs", "result": jobs}
+
+        if action == "cancel_job":
+            jid = decision.get("job_id")
+            title = str(decision.get("title") or "").strip()
+            ok = self.db.cancel_scheduled_job(ctx["chat_id"], job_id=int(jid) if isinstance(jid, (int, str)) and str(jid).isdigit() else None, title=title)
+            return {"ok": ok, "action": action, "method": "cancel_job", "error": "" if ok else "No matching pending job found."}
+
+        if action == "create_trigger":
+            event_type = str(decision.get("event_type") or "").strip().lower()
+            if event_type not in {"join", "leave", "join_request", "message", "chat_update"}:
+                return {"ok": False, "action": action, "method": "create_trigger", "error": f"Unsupported event_type '{event_type}'. Use join, leave, join_request, message, or chat_update."}
+            task = decision.get("task")
+            if not isinstance(task, dict) or not task.get("action"):
+                return {"ok": False, "action": action, "method": "create_trigger", "error": "Missing `task` payload for trigger."}
+            title = str(decision.get("title") or f"On {event_type}").strip()
+            filter_text = str(decision.get("filter_text") or "").strip()
+            trig_id = self.db.create_event_trigger(
+                chat_id=ctx["chat_id"],
+                event_type=event_type,
+                title=title,
+                task_payload=task,
+                filter_text=filter_text,
+                created_by=ctx.get("sender_id"),
+            )
+            return {
+                "ok": True,
+                "action": action,
+                "method": "create_trigger",
+                "result": {"trigger_id": trig_id, "event_type": event_type, "title": title, "filter_text": filter_text},
+            }
+
+        if action == "list_triggers":
+            trigs = self.db.list_event_triggers(ctx["chat_id"])
+            return {"ok": True, "action": action, "method": "list_triggers", "result": trigs}
+
+        if action == "delete_trigger":
+            tid = decision.get("trigger_id")
+            title = str(decision.get("title") or "").strip()
+            ok = self.db.delete_event_trigger(ctx["chat_id"], trigger_id=int(tid) if isinstance(tid, (int, str)) and str(tid).isdigit() else None, title=title)
+            return {"ok": ok, "action": action, "method": "delete_trigger", "error": "" if ok else "No matching trigger found."}
 
         if action == "remember":
             key = str(decision.get("key") or "").strip()

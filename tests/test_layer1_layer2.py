@@ -269,5 +269,81 @@ class TestDazV2(unittest.TestCase):
         self.assertEqual(res["result"][0]["mem_value"], "Amo")
         self.assertIsNone(res["result"][0]["expires_at"])
 
+
+    def test_persistent_scheduling_and_claim_due_jobs(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        ctx = {"chat_id": -100123, "sender_id": 555}
+        # 1. One-shot reminder
+        res1 = self.executor.execute(
+            {
+                "action": "schedule_job",
+                "title": "Drink water",
+                "delay_seconds": 60,
+                "task": {"action": "remind", "text": "Drink water!"},
+            },
+            ctx,
+        )
+        self.assertTrue(res1["ok"])
+        jid1 = res1["result"]["job_id"]
+
+        # 2. Recurring multi-step task
+        res2 = self.executor.execute(
+            {
+                "action": "schedule_job",
+                "title": "Daily check",
+                "delay_seconds": 30,
+                "interval_seconds": 3600,
+                "task": {"action": "multi", "steps": [{"action": "remind", "text": "Hourly ping"}]},
+            },
+            ctx,
+        )
+        self.assertTrue(res2["ok"])
+        self.assertEqual(len(self.db.list_scheduled_jobs(-100123)), 2)
+
+        # Claim in the future: one-shot becomes done, recurring advances next_run_at
+        future = datetime.now(timezone.utc) + timedelta(seconds=120)
+        due = self.db.claim_due_jobs(limit=10, now_utc=future)
+        self.assertEqual(len(due), 2)
+        remaining = self.db.list_scheduled_jobs(-100123)
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0]["title"], "Daily check")
+
+        # Cancel remaining job
+        c_res = self.executor.execute({"action": "cancel_job", "job_id": remaining[0]["id"]}, ctx)
+        self.assertTrue(c_res["ok"])
+        self.assertEqual(len(self.db.list_scheduled_jobs(-100123)), 0)
+
+    def test_persistent_event_triggers_and_placeholders(self) -> None:
+        ctx = {"chat_id": -100123, "sender_id": 555}
+        t_res = self.executor.execute(
+            {
+                "action": "create_trigger",
+                "title": "Auto-approve & welcome",
+                "event_type": "join_request",
+                "task": {
+                    "action": "multi",
+                    "steps": [
+                        {"action": "tg_api", "method": "approveChatJoinRequest", "params": {"user_id": "EVENT_USER_ID"}},
+                        {"action": "tg_api", "method": "sendMessage", "params": {"text": "Welcome {EVENT_FULL_NAME}!"}},
+                    ],
+                },
+            },
+            ctx,
+        )
+        self.assertTrue(t_res["ok"])
+        trigs = self.db.list_event_triggers(-100123, event_type="join_request")
+        self.assertEqual(len(trigs), 1)
+
+        ev_ctx = {"chat_id": -100123, "event_user_id": 999, "event_full_name": "Alice"}
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "ok", "result": True}) as mock_api:
+            exec_res = self.executor.execute(trigs[0]["task"], ev_ctx)
+            self.assertTrue(exec_res["ok"])
+            self.assertEqual(mock_api.call_args_list[0][0], ("approveChatJoinRequest", {"chat_id": -100123, "user_id": 999}))
+            self.assertEqual(mock_api.call_args_list[1][0], ("sendMessage", {"chat_id": -100123, "text": "Welcome Alice!"}))
+
+        d_res = self.executor.execute({"action": "delete_trigger", "trigger_id": trigs[0]["id"]}, ctx)
+        self.assertTrue(d_res["ok"])
+        self.assertEqual(len(self.db.list_event_triggers(-100123)), 0)
+
 if __name__ == "__main__":
     unittest.main()

@@ -165,6 +165,52 @@ def _record_incoming_update(update: Update, db: Database) -> bool:
     return True
 
 
+def _run_matching_triggers(
+    chat_id: int,
+    event_type: str,
+    event_ctx: dict[str, Any],
+    db: Database,
+    executor: Layer2Executor,
+) -> None:
+    triggers = db.list_event_triggers(chat_id, event_type=event_type)
+    ev_text = str(event_ctx.get("event_text") or "").lower()
+    for trig in triggers:
+        flt = str(trig.get("filter_text") or "").strip().lower()
+        if flt and flt not in ev_text:
+            continue
+        try:
+            executor.execute(trig["task"], event_ctx)
+        except Exception:
+            logger.exception("Trigger %s (%s) execution failed", trig.get("id"), event_type)
+
+
+async def _scheduler_loop(app: Application) -> None:
+    db: Database = app.bot_data["db"]
+    executor: Layer2Executor = app.bot_data["executor"]
+    logger.info("Persistent scheduler loop started.")
+    while True:
+        try:
+            due = await asyncio.to_thread(db.claim_due_jobs, 10)
+            for job in due:
+                job_ctx = {
+                    "chat_id": job["chat_id"],
+                    "sender_id": job.get("created_by"),
+                }
+                try:
+                    await asyncio.to_thread(executor.execute, job["task"], job_ctx)
+                except Exception:
+                    logger.exception("Scheduled job %s failed", job.get("id"))
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            logger.exception("Scheduler loop tick error")
+        await asyncio.sleep(5)
+
+
+async def _post_init(app: Application) -> None:
+    app.create_task(_scheduler_loop(app))
+
+
 async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     req = update.chat_join_request
     if not req:
@@ -173,6 +219,15 @@ async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     user = req.from_user
     db.upsert_user(req.chat.id, user.id, user.username or "", user.full_name or "")
     db.add_join_request(req.chat.id, user.id, user.username or "", user.full_name or "")
+    executor: Layer2Executor = context.bot_data["executor"]
+    ev_ctx = {
+        "chat_id": req.chat.id,
+        "event_user_id": user.id,
+        "event_username": f"@{user.username}" if user.username else "",
+        "event_full_name": user.full_name or "there",
+        "event_text": "",
+    }
+    await asyncio.to_thread(_run_matching_triggers, req.chat.id, "join_request", ev_ctx, db, executor)
 
 
 async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -184,6 +239,20 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     db.upsert_user(cmu.chat.id, user.id, user.username or "", user.full_name or "")
     if cmu.new_chat_member.status in {"member", "administrator", "creator"}:
         db.remove_join_request(cmu.chat.id, user.id)
+    executor: Layer2Executor = context.bot_data["executor"]
+    old_st = cmu.old_chat_member.status
+    new_st = cmu.new_chat_member.status
+    ev_ctx = {
+        "chat_id": cmu.chat.id,
+        "event_user_id": user.id,
+        "event_username": f"@{user.username}" if user.username else "",
+        "event_full_name": user.full_name or "there",
+        "event_text": "",
+    }
+    if old_st in {"left", "kicked"} and new_st in {"member", "administrator"}:
+        await asyncio.to_thread(_run_matching_triggers, cmu.chat.id, "join", ev_ctx, db, executor)
+    elif new_st in {"left", "kicked"} and old_st not in {"left", "kicked"}:
+        await asyncio.to_thread(_run_matching_triggers, cmu.chat.id, "leave", ev_ctx, db, executor)
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -270,6 +339,60 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.message.reply_text(f"Forgot memory: <code>{key.lower()}</code>", parse_mode=ParseMode.HTML)
 
 
+async def cmd_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    db: Database = context.bot_data["db"]
+    jobs = db.list_scheduled_jobs(update.effective_chat.id)
+    if not jobs:
+        await update.message.reply_text("No active scheduled jobs in this chat.")
+        return
+    lines = ["**Scheduled Jobs**"]
+    for j in jobs:
+        iv = f"every {j['interval_seconds']}s" if j.get("interval_seconds") else "one-time"
+        lines.append(f"• `#{j['id']}` **{j['title']}** — next: `{j['next_run_at']}` ({iv})")
+    await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)[:TELEGRAM_MAX_LEN]), parse_mode=ParseMode.HTML)
+
+
+async def cmd_cancel_job(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    arg = " ".join(context.args or []).strip().lstrip("#")
+    if not arg:
+        await update.message.reply_text("Usage: /cancel_job <job_id>")
+        return
+    db: Database = context.bot_data["db"]
+    ok = db.cancel_scheduled_job(update.effective_chat.id, job_id=int(arg) if arg.isdigit() else None, title="" if arg.isdigit() else arg)
+    await update.message.reply_text("Cancelled job." if ok else "No matching pending job found.")
+
+
+async def cmd_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    db: Database = context.bot_data["db"]
+    trigs = db.list_event_triggers(update.effective_chat.id)
+    if not trigs:
+        await update.message.reply_text("No active event triggers in this chat.")
+        return
+    lines = ["**Event Triggers**"]
+    for t in trigs:
+        flt = f" (filter: `{t['filter_text']}`)" if t.get("filter_text") else ""
+        lines.append(f"• `#{t['id']}` **{t['title']}** on `{t['event_type']}`{flt}")
+    await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)[:TELEGRAM_MAX_LEN]), parse_mode=ParseMode.HTML)
+
+
+async def cmd_delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    arg = " ".join(context.args or []).strip().lstrip("#")
+    if not arg:
+        await update.message.reply_text("Usage: /delete_trigger <trigger_id>")
+        return
+    db: Database = context.bot_data["db"]
+    ok = db.delete_event_trigger(update.effective_chat.id, trigger_id=int(arg) if arg.isdigit() else None, title="" if arg.isdigit() else arg)
+    await update.message.reply_text("Deleted trigger." if ok else "No matching trigger found.")
+
+
 def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor) -> dict:
     chat_id = ctx_snapshot["chat_id"]
     saved = db.list_saved_commands()
@@ -332,11 +455,26 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not _record_incoming_update(update, db):
         return
 
-    if not user or user.is_bot or not _is_authorized(update):
+    if not user or user.is_bot:
         return
 
     text = (msg.text or msg.caption or "").strip()
     if not text:
+        return
+
+    executor: Layer2Executor = context.bot_data["executor"]
+    ev_ctx = {
+        "chat_id": chat.id,
+        "sender_id": user.id,
+        "event_user_id": user.id,
+        "event_username": f"@{user.username}" if user.username else "",
+        "event_full_name": user.full_name or "there",
+        "event_message_id": msg.message_id,
+        "event_text": text,
+    }
+    await asyncio.to_thread(_run_matching_triggers, chat.id, "message", ev_ctx, db, executor)
+
+    if not _is_authorized(update):
         return
 
     is_private = chat.type == ChatType.PRIVATE
@@ -465,6 +603,54 @@ async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TY
         )
 
 
+async def handle_status_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    chat = update.effective_chat
+    if not msg or not chat:
+        return
+    db: Database = context.bot_data["db"]
+    executor: Layer2Executor = context.bot_data["executor"]
+
+    if msg.new_chat_members:
+        for m in msg.new_chat_members:
+            db.upsert_user(chat.id, m.id, m.username or "", m.full_name or "")
+            if not m.is_bot:
+                ev_ctx = {
+                    "chat_id": chat.id,
+                    "event_user_id": m.id,
+                    "event_username": f"@{m.username}" if m.username else "",
+                    "event_full_name": m.full_name or "there",
+                    "event_message_id": msg.message_id,
+                    "event_text": "",
+                }
+                await asyncio.to_thread(_run_matching_triggers, chat.id, "join", ev_ctx, db, executor)
+
+    if msg.left_chat_member and not msg.left_chat_member.is_bot:
+        m = msg.left_chat_member
+        ev_ctx = {
+            "chat_id": chat.id,
+            "event_user_id": m.id,
+            "event_username": f"@{m.username}" if m.username else "",
+            "event_full_name": m.full_name or "there",
+            "event_message_id": msg.message_id,
+            "event_text": "",
+        }
+        await asyncio.to_thread(_run_matching_triggers, chat.id, "leave", ev_ctx, db, executor)
+
+    if msg.pinned_message or msg.new_chat_title or msg.new_chat_photo or msg.delete_chat_photo:
+        actor = update.effective_user
+        ev_text = msg.new_chat_title or (msg.pinned_message.text or msg.pinned_message.caption or "" if msg.pinned_message else "chat_update")
+        ev_ctx = {
+            "chat_id": chat.id,
+            "event_user_id": actor.id if actor else None,
+            "event_username": f"@{actor.username}" if actor and actor.username else "",
+            "event_full_name": actor.full_name if actor else "someone",
+            "event_message_id": msg.message_id,
+            "event_text": ev_text,
+        }
+        await asyncio.to_thread(_run_matching_triggers, chat.id, "chat_update", ev_ctx, db, executor)
+
+
 def main() -> None:
     if not TELEGRAM_BOT_TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
@@ -473,7 +659,7 @@ def main() -> None:
     db = Database(database_url=DATABASE_URL)
     executor = Layer2Executor(TELEGRAM_BOT_TOKEN, db)
 
-    app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+    app = Application.builder().token(TELEGRAM_BOT_TOKEN).post_init(_post_init).build()
     app.bot_data["db"] = db
     app.bot_data["executor"] = executor
 
@@ -484,9 +670,14 @@ def main() -> None:
     app.add_handler(CommandHandler(["memories", "mem"], cmd_memories))
     app.add_handler(CommandHandler(["remember", "save"], cmd_remember))
     app.add_handler(CommandHandler("forget", cmd_forget))
+    app.add_handler(CommandHandler(["jobs", "schedules"], cmd_jobs))
+    app.add_handler(CommandHandler("cancel_job", cmd_cancel_job))
+    app.add_handler(CommandHandler("triggers", cmd_triggers))
+    app.add_handler(CommandHandler("delete_trigger", cmd_delete_trigger))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.CAPTION | filters.PHOTO) & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.StatusUpdate.ALL, handle_status_update))
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND, handle_edited_message))
 
     logger.info("Starting Daz 2-Layer v2...")
