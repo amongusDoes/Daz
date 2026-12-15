@@ -229,6 +229,26 @@ class Layer2Executor:
             "result": data.get("result"),
         }
 
+    def run_matching_triggers(self, chat_id: int, event_type: str, event_ctx: dict[str, Any]) -> int:
+        triggers = self.db.list_event_triggers(chat_id, event_type=event_type)
+        ev_text = str(event_ctx.get("event_text") or "").lower()
+        ev_uid = event_ctx.get("event_user_id")
+        executed = 0
+        for trig in triggers:
+            flt_uid = trig.get("filter_user_id")
+            if flt_uid is not None:
+                if ev_uid is None or int(ev_uid) != int(flt_uid):
+                    continue
+            flt = str(trig.get("filter_text") or "").strip().lower()
+            if flt and flt not in ev_text:
+                continue
+            try:
+                self.execute(trig["task"], event_ctx)
+                executed += 1
+            except Exception:
+                logger.exception("Trigger %s (%s) execution failed", trig.get("id"), event_type)
+        return executed
+
     def execute(self, decision: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         action = decision.get("action", "chat")
 
@@ -326,6 +346,31 @@ class Layer2Executor:
             task = decision.get("task")
             if not isinstance(task, dict) or not task.get("action"):
                 return {"ok": False, "action": action, "method": "create_trigger", "error": "Missing `task` payload for trigger."}
+            raw_fuid = decision.get("filter_user_id")
+            resolved_fuid: int | None = None
+            if raw_fuid is not None and raw_fuid != "":
+                if isinstance(raw_fuid, int) and not isinstance(raw_fuid, bool):
+                    resolved_fuid = raw_fuid
+                elif isinstance(raw_fuid, str):
+                    tok = raw_fuid.strip()
+                    up = tok.upper()
+                    if up in {"SENDER", "SELF", "MY_ID", "CURRENT_USER"}:
+                        if not ctx.get("sender_id"):
+                            return {"ok": False, "action": action, "method": "create_trigger", "error": "Could not determine sender user ID for trigger filter."}
+                        resolved_fuid = int(ctx["sender_id"])
+                    elif up in {"REPLY_USER", "REPLIED_USER"}:
+                        if not ctx.get("reply_user_id"):
+                            return {"ok": False, "action": action, "method": "create_trigger", "error": "No replied-to user found to filter this trigger."}
+                        resolved_fuid = int(ctx["reply_user_id"])
+                    elif tok.startswith("@"):
+                        found = self.db.find_user_by_username(ctx["chat_id"], tok)
+                        if not found:
+                            return {"ok": False, "action": action, "method": "create_trigger", "error": f"Could not find {tok} in recent chat members yet. Have them send a message or reply to them first."}
+                        resolved_fuid = int(found["user_id"])
+                    elif tok.lstrip("-").isdigit():
+                        resolved_fuid = int(tok)
+                    else:
+                        return {"ok": False, "action": action, "method": "create_trigger", "error": f"Could not resolve target user '{tok}' for trigger. Use a @username, numeric user_id, or reply to their message."}
             title = str(decision.get("title") or f"On {event_type}").strip()
             filter_text = str(decision.get("filter_text") or "").strip()
             trig_id = self.db.create_event_trigger(
@@ -334,13 +379,20 @@ class Layer2Executor:
                 title=title,
                 task_payload=task,
                 filter_text=filter_text,
+                filter_user_id=resolved_fuid,
                 created_by=ctx.get("sender_id"),
             )
             return {
                 "ok": True,
                 "action": action,
                 "method": "create_trigger",
-                "result": {"trigger_id": trig_id, "event_type": event_type, "title": title, "filter_text": filter_text},
+                "result": {
+                    "trigger_id": trig_id,
+                    "event_type": event_type,
+                    "title": title,
+                    "filter_text": filter_text,
+                    "filter_user_id": resolved_fuid,
+                },
             }
 
         if action == "list_triggers":

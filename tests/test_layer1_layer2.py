@@ -345,5 +345,33 @@ class TestDazV2(unittest.TestCase):
         self.assertTrue(d_res["ok"])
         self.assertEqual(len(self.db.list_event_triggers(-100123)), 0)
 
+    def test_event_trigger_user_filter(self) -> None:
+        self.db.upsert_user(-100123, 777, "bob", "Bob")
+        ctx = {"chat_id": -100123, "sender_id": 555}
+        # Create trigger scoped to @bob
+        t_res = self.executor.execute(
+            {
+                "action": "create_trigger",
+                "title": "React to Bob",
+                "event_type": "message",
+                "filter_user_id": "@bob",
+                "task": {"action": "tg_api", "method": "setMessageReaction", "params": {"message_id": "EVENT_MESSAGE_ID", "reaction": ["🔥"]}},
+            },
+            ctx,
+        )
+        self.assertTrue(t_res["ok"])
+        self.assertEqual(t_res["result"]["filter_user_id"], 777)
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "ok", "result": True}) as mock_api:
+            # Another user sends a message -> should NOT trigger
+            self.executor.run_matching_triggers(-100123, "message", {"chat_id": -100123, "event_user_id": 888, "event_message_id": 10, "event_text": "hi"})
+            mock_api.assert_not_called()
+
+            # Bob sends a message -> SHOULD trigger
+            self.executor.run_matching_triggers(-100123, "message", {"chat_id": -100123, "event_user_id": 777, "event_message_id": 11, "event_text": "yo"})
+            mock_api.assert_called_once()
+            self.assertEqual(mock_api.call_args[0][0], "setMessageReaction")
+            self.assertEqual(mock_api.call_args[0][1]["message_id"], 11)
+
 if __name__ == "__main__":
     unittest.main()

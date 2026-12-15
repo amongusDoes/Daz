@@ -71,6 +71,7 @@ def _start_health_server() -> None:
     logger.info("Health server listening on port %s", port)
 
 
+
 def _is_authorized(update: Update) -> bool:
     if not OWNER_IDS:
         return True
@@ -172,16 +173,7 @@ def _run_matching_triggers(
     db: Database,
     executor: Layer2Executor,
 ) -> None:
-    triggers = db.list_event_triggers(chat_id, event_type=event_type)
-    ev_text = str(event_ctx.get("event_text") or "").lower()
-    for trig in triggers:
-        flt = str(trig.get("filter_text") or "").strip().lower()
-        if flt and flt not in ev_text:
-            continue
-        try:
-            executor.execute(trig["task"], event_ctx)
-        except Exception:
-            logger.exception("Trigger %s (%s) execution failed", trig.get("id"), event_type)
+    executor.run_matching_triggers(chat_id, event_type, event_ctx)
 
 
 async def _scheduler_loop(app: Application) -> None:
@@ -376,7 +368,12 @@ async def cmd_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     lines = ["**Event Triggers**"]
     for t in trigs:
-        flt = f" (filter: `{t['filter_text']}`)" if t.get("filter_text") else ""
+        parts = []
+        if t.get("filter_user_id") is not None:
+            parts.append(f"user: `{t['filter_user_id']}`")
+        if t.get("filter_text"):
+            parts.append(f"filter: `{t['filter_text']}`")
+        flt = f" ({', '.join(parts)})" if parts else ""
         lines.append(f"• `#{t['id']}` **{t['title']}** on `{t['event_type']}`{flt}")
     await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)[:TELEGRAM_MAX_LEN]), parse_mode=ParseMode.HTML)
 

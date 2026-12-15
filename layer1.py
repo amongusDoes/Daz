@@ -1,8 +1,8 @@
-from datetime import datetime, timezone
 import html
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlparse, urlunparse
 
@@ -172,7 +172,7 @@ def build_layer1_prompt(
         "12. If the user asks for multiple actions in one message (e.g. pin and react, kick and invite, or do X then Y), output {\"action\": \"multi\", \"steps\": [{\"action\": \"tg_api\", \"method\": \"...\", \"params\": {...}}, ...]}.\n"
         "13. For setMessageReaction with multiple emojis, pass `reaction` as a list of emojis like `[\"👍\", \"🔥\"]`.\n"
         "14. SCHEDULING: To schedule ANY reminder, alert, single task, or `multi` task for later (one-time or recurring), output {\"action\": \"schedule_job\", \"title\": \"...\", \"delay_seconds\": int_or_null, \"run_at\": iso_utc_or_null, \"interval_seconds\": int_or_null, \"task\": <any tg_api/multi/remind JSON>}. For reminders/alerts use `task`: {\"action\": \"remind\", \"text\": \"...\"}. To list or cancel scheduled jobs: {\"action\": \"list_jobs\"} or {\"action\": \"cancel_job\", \"job_id\": int_or_null, \"title\": \"...\"}.\n"
-        "15. EVENT TRIGGERS: To react automatically to Telegram updates (`join`, `leave`, `join_request`, `message`, `chat_update`), output {\"action\": \"create_trigger\", \"title\": \"...\", \"event_type\": \"...\", \"filter_text\": \"...\", \"task\": <any tg_api/multi/remind JSON>}. Inside trigger `task` params you may use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}`. To list/delete triggers: {\"action\": \"list_triggers\"} or {\"action\": \"delete_trigger\", \"trigger_id\": int_or_null, \"title\": \"...\"}.\n"
+        "15. EVENT TRIGGERS: To react automatically to Telegram updates (`join`, `leave`, `join_request`, `message`, `chat_update`), output {\"action\": \"create_trigger\", \"title\": \"...\", \"event_type\": \"...\", \"filter_text\": \"...\", \"filter_user_id\": int_or_username_or_null, \"task\": <any tg_api/multi/remind JSON>}. If the trigger is for a SPECIFIC user (e.g., 'when @bob messages', 'when I message', 'when the replied user joins'), set `filter_user_id` to their numeric `user_id` from LIVE CONTEXT/MEMORIES, `\"@username\"`, `\"SENDER\"`, or `\"REPLY_USER\"`; leave `filter_user_id` as `null` ONLY when it applies to everyone. Inside trigger `task` params you may use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}`. To list/delete triggers: {\"action\": \"list_triggers\"} or {\"action\": \"delete_trigger\", \"trigger_id\": int_or_null, \"title\": \"...\"}.\n"
         "16. Otherwise, for a single Telegram action output {\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}.\n\n"
         f"CORE METHODS:\n{format_core_methods_for_prompt()}\n"
         f"{extra_block}"

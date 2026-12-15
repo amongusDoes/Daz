@@ -169,6 +169,7 @@ class Database:
                     title TEXT NOT NULL DEFAULT '',
                     event_type TEXT NOT NULL,
                     filter_text TEXT NOT NULL DEFAULT '',
+                    filter_user_id BIGINT,
                     task_json TEXT NOT NULL,
                     enabled BOOLEAN NOT NULL DEFAULT TRUE,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -284,6 +285,7 @@ class Database:
                     title TEXT NOT NULL DEFAULT '',
                     event_type TEXT NOT NULL,
                     filter_text TEXT NOT NULL DEFAULT '',
+                    filter_user_id INTEGER,
                     task_json TEXT NOT NULL,
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -292,6 +294,12 @@ class Database:
             ]
         for stmt in ddl:
             self._execute(stmt)
+        if self._use_pg:
+            self._execute("ALTER TABLE event_triggers ADD COLUMN IF NOT EXISTS filter_user_id BIGINT;")
+        else:
+            cols = [r["name"] for r in self._execute("PRAGMA table_info(event_triggers)", fetch="all")]
+            if "filter_user_id" not in cols:
+                self._execute("ALTER TABLE event_triggers ADD COLUMN filter_user_id INTEGER;")
         logger.info("Database initialized (%s)", "PostgreSQL/Neon" if self._use_pg else "SQLite")
 
     # --- Users ---
@@ -760,6 +768,7 @@ class Database:
         title: str,
         task_payload: dict[str, Any],
         filter_text: str = "",
+        filter_user_id: int | None = None,
         created_by: int | None = None,
     ) -> int:
         ph = self._ph()
@@ -773,21 +782,21 @@ class Database:
                 if self._use_pg:
                     cur.execute(
                         f"""
-                        INSERT INTO event_triggers (chat_id, created_by, title, event_type, filter_text, task_json, enabled)
-                        VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                        INSERT INTO event_triggers (chat_id, created_by, title, event_type, filter_text, filter_user_id, task_json, enabled)
+                        VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
                         RETURNING id
                         """,
-                        (chat_id, created_by, title[:200], clean_evt, filter_text.strip()[:200], task_str, enabled_val),
+                        (chat_id, created_by, title[:200], clean_evt, filter_text.strip()[:200], filter_user_id, task_str, enabled_val),
                     )
                     row = cur.fetchone()
                     conn.commit()
                     return int(row["id"])
                 cur.execute(
                     f"""
-                    INSERT INTO event_triggers (chat_id, created_by, title, event_type, filter_text, task_json, enabled)
-                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                    INSERT INTO event_triggers (chat_id, created_by, title, event_type, filter_text, filter_user_id, task_json, enabled)
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
                     """,
-                    (chat_id, created_by, title[:200], clean_evt, filter_text.strip()[:200], task_str, enabled_val),
+                    (chat_id, created_by, title[:200], clean_evt, filter_text.strip()[:200], filter_user_id, task_str, enabled_val),
                 )
                 trig_id = int(cur.lastrowid)
                 conn.commit()
@@ -800,13 +809,13 @@ class Database:
         enabled_cond = "enabled = TRUE" if self._use_pg else "enabled = 1"
         if event_type:
             rows = self._execute(
-                f"SELECT id, chat_id, created_by, title, event_type, filter_text, task_json FROM event_triggers WHERE chat_id = {ph} AND event_type = {ph} AND {enabled_cond} ORDER BY id ASC",
+                f"SELECT id, chat_id, created_by, title, event_type, filter_text, filter_user_id, task_json FROM event_triggers WHERE chat_id = {ph} AND event_type = {ph} AND {enabled_cond} ORDER BY id ASC",
                 (chat_id, event_type.strip().lower()),
                 fetch="all",
             )
         else:
             rows = self._execute(
-                f"SELECT id, chat_id, created_by, title, event_type, filter_text, task_json FROM event_triggers WHERE chat_id = {ph} AND {enabled_cond} ORDER BY id ASC",
+                f"SELECT id, chat_id, created_by, title, event_type, filter_text, filter_user_id, task_json FROM event_triggers WHERE chat_id = {ph} AND {enabled_cond} ORDER BY id ASC",
                 (chat_id,),
                 fetch="all",
             )
