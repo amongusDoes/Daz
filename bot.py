@@ -79,7 +79,7 @@ def _is_authorized(update: Update) -> bool:
     return bool(user and user.id in OWNER_IDS)
 
 
-def _build_context_snapshot(update: Update, db: Database, bot: Any = None) -> dict:
+def _build_context_snapshot(update: Update, db: Database, bot: Any = None, directly_addressed: bool = True, chat_settings: dict[str, Any] | None = None) -> dict:
     msg = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
@@ -134,6 +134,8 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None) -> di
         "reply_sender_name": reply_msg.from_user.full_name if reply_msg and reply_msg.from_user else "",
         "reply_username": f"@{reply_msg.from_user.username}" if reply_msg and reply_msg.from_user and reply_msg.from_user.username else "",
         "photo_file_id": photo_file_id,
+        "directly_addressed": directly_addressed,
+        "chat_settings": chat_settings or {},
         "recent_messages": recent_summary,
         "pending_join_requests": pending_joins[:5],
     }
@@ -428,6 +430,9 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         else:
             return {"reply": f"I couldn't find a Bot API method matching '{decision.get('query', '')}'."}
 
+    if decision.get("action") == "ignore":
+        return {"ignore": True}
+
     if decision.get("action") == "chat":
         react_emoji = str(decision.get("react_emoji") or "").strip()
         if react_emoji and ctx_snapshot.get("current_message_id"):
@@ -451,6 +456,9 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             "file_content": exec_res["file_content"],
             "filename": exec_res["filename"],
         }
+
+    if not ctx_snapshot.get("directly_addressed", True) and exec_res.get("ok"):
+        return {"ignore": True}
 
     reply = format_execution_reply(AI_BASE_URL, user_text, exec_res, api_key=AI_API_KEY, model=AI_MODEL)
     db.append_chat_history(chat_id, "User", user_text)
@@ -501,18 +509,32 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     mentioned = bool(bot_username and f"@{bot_username}" in text.lower())
     called_daz = "daz" in text.lower()
 
-    if not (is_private or replied_to_me or mentioned or called_daz):
+    settings = db.get_chat_settings(chat.id, is_private=is_private)
+    directly_addressed = is_private or replied_to_me or mentioned or called_daz
+
+    if settings.get("response_mode") == "off":
         return
+    allowed_uid = settings.get("allowed_user_id")
+    if allowed_uid is not None and user.id != int(allowed_uid):
+        return
+    if not directly_addressed:
+        if not settings.get("watch_all_messages", True) or settings.get("response_mode") == "mention_only":
+            return
 
-    ctx_snapshot = _build_context_snapshot(update, db, bot=context.bot)
-    executor: Layer2Executor = context.bot_data["executor"]
+    ctx_snapshot = _build_context_snapshot(
+        update, db, bot=context.bot, directly_addressed=directly_addressed, chat_settings=settings
+    )
 
-    await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+    if directly_addressed:
+        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
     try:
         result = await asyncio.to_thread(_run_two_layer_turn, text, ctx_snapshot, db, executor)
     except Exception as exc:
         logger.exception("Turn failed")
-        result = {"reply": f"Error: {exc}"}
+        result = {"reply": f"Error: {exc}"} if directly_addressed else {"ignore": True}
+
+    if result.get("ignore"):
+        return
 
     if result.get("file_content"):
         bio = io.BytesIO(result["file_content"].encode("utf-8"))

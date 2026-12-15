@@ -390,5 +390,68 @@ class TestDazV2(unittest.TestCase):
                 {"chat_id": -100123, "text": 'Welcome <a href="tg://user?id=12345">kuromi</a>!', "parse_mode": "HTML"},
             )
 
+
+    def test_blank_message_trigger_rejected_and_chat_mode_toggles(self) -> None:
+        self.db.upsert_user(-100123, 777, "bob", "Bob")
+        ctx = {"chat_id": -100123, "sender_id": 555}
+
+        # Blank message trigger (no filter_text and no filter_user_id) must be rejected
+        bad = self.executor.execute(
+            {
+                "action": "create_trigger",
+                "title": "Bad blank trigger",
+                "event_type": "message",
+                "filter_text": "",
+                "task": {"action": "tg_api", "method": "deleteMessage", "params": {"message_id": "EVENT_MESSAGE_ID"}},
+            },
+            ctx,
+        )
+        self.assertFalse(bad["ok"])
+
+        # Default settings watch all messages in smart mode
+        defaults = self.db.get_chat_settings(-100123, is_private=False)
+        self.assertTrue(defaults["watch_all_messages"])
+        self.assertEqual(defaults["response_mode"], "smart")
+        self.assertIsNone(defaults["allowed_user_id"])
+
+        # Toggle to mention_only and restrict to @bob
+        res1 = self.executor.execute(
+            {
+                "action": "set_chat_mode",
+                "scope": "current",
+                "watch_all_messages": False,
+                "response_mode": "mention_only",
+                "allowed_user_id": "@bob",
+            },
+            ctx,
+        )
+        self.assertTrue(res1["ok"])
+        s1 = self.db.get_chat_settings(-100123, is_private=False)
+        self.assertFalse(s1["watch_all_messages"])
+        self.assertEqual(s1["response_mode"], "mention_only")
+        self.assertEqual(s1["allowed_user_id"], 777)
+
+        # Clear allowed user & re-enable smart watch_all
+        res2 = self.executor.execute(
+            {
+                "action": "set_chat_mode",
+                "scope": "current",
+                "watch_all_messages": True,
+                "response_mode": "smart",
+                "clear_allowed_user": True,
+            },
+            ctx,
+        )
+        self.assertTrue(res2["ok"])
+        s2 = self.db.get_chat_settings(-100123, is_private=False)
+        self.assertTrue(s2["watch_all_messages"])
+        self.assertEqual(s2["response_mode"], "smart")
+        self.assertIsNone(s2["allowed_user_id"])
+
+        # Ignore action returns cleanly
+        ign = self.executor.execute({"action": "ignore"}, ctx)
+        self.assertTrue(ign["ok"])
+        self.assertEqual(ign["action"], "ignore")
+
 if __name__ == "__main__":
     unittest.main()

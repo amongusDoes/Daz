@@ -175,6 +175,15 @@ class Database:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_settings (
+                    chat_id BIGINT PRIMARY KEY,
+                    watch_all_messages BOOLEAN NOT NULL DEFAULT TRUE,
+                    response_mode TEXT NOT NULL DEFAULT 'smart',
+                    allowed_user_id BIGINT,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
             ]
         else:
             ddl = [
@@ -289,6 +298,15 @@ class Database:
                     task_json TEXT NOT NULL,
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_settings (
+                    chat_id INTEGER PRIMARY KEY,
+                    watch_all_messages INTEGER NOT NULL DEFAULT 1,
+                    response_mode TEXT NOT NULL DEFAULT 'smart',
+                    allowed_user_id INTEGER,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 """,
             ]
@@ -849,3 +867,71 @@ class Database:
                 return changed
             finally:
                 conn.close()
+
+    # --- Chat Listening & Response Settings ---
+    def get_chat_settings(self, chat_id: int, is_private: bool = False) -> dict[str, Any]:
+        ph = self._ph()
+        row = self._execute(
+            f"SELECT chat_id, watch_all_messages, response_mode, allowed_user_id FROM chat_settings WHERE chat_id = {ph}",
+            (chat_id,),
+            fetch="one",
+        )
+        if not row:
+            scope_id = -1 if is_private else 0
+            row = self._execute(
+                f"SELECT chat_id, watch_all_messages, response_mode, allowed_user_id FROM chat_settings WHERE chat_id = {ph}",
+                (scope_id,),
+                fetch="one",
+            )
+        if not row:
+            return {
+                "chat_id": chat_id,
+                "watch_all_messages": True,
+                "response_mode": "smart",
+                "allowed_user_id": None,
+            }
+        return {
+            "chat_id": row["chat_id"],
+            "watch_all_messages": bool(row["watch_all_messages"]),
+            "response_mode": str(row.get("response_mode") or "smart"),
+            "allowed_user_id": row.get("allowed_user_id"),
+        }
+
+    def set_chat_settings(
+        self,
+        chat_id: int,
+        watch_all_messages: bool | None = None,
+        response_mode: str | None = None,
+        allowed_user_id: int | None = None,
+        clear_allowed_user: bool = False,
+    ) -> dict[str, Any]:
+        cur = self.get_chat_settings(chat_id, is_private=(chat_id == -1))
+        new_watch = cur["watch_all_messages"] if watch_all_messages is None else bool(watch_all_messages)
+        new_mode = cur["response_mode"] if response_mode is None else str(response_mode).strip().lower()
+        if clear_allowed_user:
+            new_uid = None
+        elif allowed_user_id is not None:
+            new_uid = int(allowed_user_id)
+        else:
+            new_uid = cur.get("allowed_user_id")
+
+        ph = self._ph()
+        watch_val = new_watch if self._use_pg else int(new_watch)
+        self._execute(
+            f"""
+            INSERT INTO chat_settings (chat_id, watch_all_messages, response_mode, allowed_user_id)
+            VALUES ({ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (chat_id) DO UPDATE SET
+                watch_all_messages = EXCLUDED.watch_all_messages,
+                response_mode = EXCLUDED.response_mode,
+                allowed_user_id = EXCLUDED.allowed_user_id,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (chat_id, watch_val, new_mode, new_uid),
+        )
+        return {
+            "chat_id": chat_id,
+            "watch_all_messages": new_watch,
+            "response_mode": new_mode,
+            "allowed_user_id": new_uid,
+        }

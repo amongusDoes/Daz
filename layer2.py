@@ -389,6 +389,13 @@ class Layer2Executor:
                         return {"ok": False, "action": action, "method": "create_trigger", "error": f"Could not resolve target user '{tok}' for trigger. Use a @username, numeric user_id, or reply to their message."}
             title = str(decision.get("title") or f"On {event_type}").strip()
             filter_text = str(decision.get("filter_text") or "").strip()
+            if event_type == "message" and not filter_text and resolved_fuid is None:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "method": "create_trigger",
+                    "error": "A message trigger needs a `filter_text` keyword or a specific `filter_user_id` so it doesn't fire on every message. For judgment-based rules, use `remember` instead.",
+                }
             trig_id = self.db.create_event_trigger(
                 chat_id=ctx["chat_id"],
                 event_type=event_type,
@@ -509,5 +516,58 @@ class Layer2Executor:
                 if isinstance(uid, int):
                     self.db.remove_join_request(ctx["chat_id"], uid)
             return res
+
+        if action == "set_chat_mode":
+            scope = str(decision.get("scope") or "current").strip().lower()
+            if scope == "all_groups":
+                target_cid = 0
+            elif scope == "private":
+                target_cid = -1
+            else:
+                target_cid = ctx["chat_id"]
+
+            raw_watch = decision.get("watch_all_messages")
+            watch_val = bool(raw_watch) if isinstance(raw_watch, bool) else None
+            raw_mode = decision.get("response_mode")
+            mode_val = str(raw_mode).strip().lower() if isinstance(raw_mode, str) and raw_mode.strip() else None
+            if mode_val is not None and mode_val not in {"smart", "mention_only", "always", "off"}:
+                return {"ok": False, "action": action, "method": "set_chat_mode", "error": f"Invalid response_mode '{mode_val}'."}
+
+            clear_allowed = bool(decision.get("clear_allowed_user"))
+            raw_auid = decision.get("allowed_user_id")
+            resolved_auid: int | None = None
+            if raw_auid is not None and raw_auid != "":
+                if isinstance(raw_auid, int) and not isinstance(raw_auid, bool):
+                    resolved_auid = raw_auid
+                elif isinstance(raw_auid, str):
+                    tok = raw_auid.strip()
+                    up = tok.upper()
+                    if up in {"SENDER", "SELF", "MY_ID", "CURRENT_USER"}:
+                        if not ctx.get("sender_id"):
+                            return {"ok": False, "action": action, "method": "set_chat_mode", "error": "Could not determine sender user ID."}
+                        resolved_auid = int(ctx["sender_id"])
+                    elif up in {"REPLY_USER", "REPLIED_USER"}:
+                        if not ctx.get("reply_user_id"):
+                            return {"ok": False, "action": action, "method": "set_chat_mode", "error": "No replied-to user found."}
+                        resolved_auid = int(ctx["reply_user_id"])
+                    elif tok.startswith("@"):
+                        found = self.db.find_user_by_username(ctx["chat_id"], tok)
+                        if not found:
+                            return {"ok": False, "action": action, "method": "set_chat_mode", "error": f"Could not find {tok} in recent chat members yet."}
+                        resolved_auid = int(found["user_id"])
+                    elif tok.lstrip("-").isdigit():
+                        resolved_auid = int(tok)
+
+            updated = self.db.set_chat_settings(
+                target_cid,
+                watch_all_messages=watch_val,
+                response_mode=mode_val,
+                allowed_user_id=resolved_auid,
+                clear_allowed_user=clear_allowed,
+            )
+            return {"ok": True, "action": action, "method": "set_chat_mode", "result": {"scope": scope, **updated}}
+
+        if action == "ignore":
+            return {"ok": True, "action": "ignore"}
 
         return {"ok": True, "action": "chat", "reply": decision.get("reply", "")}
