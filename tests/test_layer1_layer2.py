@@ -373,5 +373,22 @@ class TestDazV2(unittest.TestCase):
             self.assertEqual(mock_api.call_args[0][0], "setMessageReaction")
             self.assertEqual(mock_api.call_args[0][1]["message_id"], 11)
 
+    def test_text_mention_and_tg_links(self) -> None:
+        self.assertEqual(
+            markdown_to_telegram_html("Hey [kuromi](tg://user?id=12345)!"),
+            'Hey <a href="tg://user?id=12345">kuromi</a>!',
+        )
+        ev_ctx = {"chat_id": -100123, "event_user_id": 12345, "event_full_name": "kuromi"}
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": True}) as mock_api:
+            res = self.executor.execute(
+                {"action": "tg_api", "method": "sendMessage", "params": {"text": "Welcome {EVENT_MENTION}!"}},
+                ev_ctx,
+            )
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with(
+                "sendMessage",
+                {"chat_id": -100123, "text": 'Welcome <a href="tg://user?id=12345">kuromi</a>!', "parse_mode": "HTML"},
+            )
+
 if __name__ == "__main__":
     unittest.main()

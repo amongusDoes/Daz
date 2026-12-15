@@ -166,6 +166,10 @@ def _record_incoming_update(update: Update, db: Database) -> bool:
     return True
 
 
+_RECENT_TRIGGER_EVENTS: dict[tuple[int, str, int | None], float] = {}
+_RECENT_TRIGGER_LOCK = threading.Lock()
+
+
 def _run_matching_triggers(
     chat_id: int,
     event_type: str,
@@ -173,6 +177,19 @@ def _run_matching_triggers(
     db: Database,
     executor: Layer2Executor,
 ) -> None:
+    if event_type in {"join", "leave"}:
+        import time
+        now = time.monotonic()
+        key = (chat_id, event_type, event_ctx.get("event_user_id"))
+        with _RECENT_TRIGGER_LOCK:
+            last = _RECENT_TRIGGER_EVENTS.get(key)
+            if last is not None and (now - last) < 15.0:
+                return
+            _RECENT_TRIGGER_EVENTS[key] = now
+            if len(_RECENT_TRIGGER_EVENTS) > 500:
+                cutoff = now - 60.0
+                for k in [k for k, ts in _RECENT_TRIGGER_EVENTS.items() if ts < cutoff]:
+                    del _RECENT_TRIGGER_EVENTS[k]
     executor.run_matching_triggers(chat_id, event_type, event_ctx)
 
 

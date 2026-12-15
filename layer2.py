@@ -1,3 +1,4 @@
+import html
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -7,6 +8,7 @@ import requests
 
 from db import Database
 from docs_lookup import build_methods_export_text, search_bot_api_docs
+from layer1 import markdown_to_telegram_html
 
 logger = logging.getLogger("Daz.Layer2")
 
@@ -189,10 +191,18 @@ class Layer2Executor:
                 params["reaction"] = normalized
 
         # Substitute event template variables inside text/caption strings
+        ev_uid_val = ctx.get("event_user_id") or ctx.get("sender_id")
+        ev_name_val = str(ctx.get("event_full_name") or ctx.get("sender_name") or "there")
+        ev_mention_val = (
+            f'<a href="tg://user?id={ev_uid_val}">{html.escape(ev_name_val, quote=False)}</a>'
+            if ev_uid_val
+            else html.escape(ev_name_val, quote=False)
+        )
         ev_vars = {
-            "{EVENT_USER_ID}": str(ctx.get("event_user_id") or ctx.get("sender_id") or ""),
+            "{EVENT_USER_ID}": str(ev_uid_val or ""),
             "{EVENT_USERNAME}": str(ctx.get("event_username") or ctx.get("sender_username") or ""),
-            "{EVENT_FULL_NAME}": str(ctx.get("event_full_name") or ctx.get("sender_name") or "there"),
+            "{EVENT_FULL_NAME}": ev_name_val,
+            "{EVENT_MENTION}": ev_mention_val,
             "{EVENT_TEXT}": str(ctx.get("event_text") or ""),
         }
         for skey in ("text", "caption"):
@@ -201,6 +211,12 @@ class Layer2Executor:
                 for ph_key, ph_val in ev_vars.items():
                     if ph_key in sval:
                         sval = sval.replace(ph_key, ph_val)
+                if "parse_mode" not in params:
+                    if '<a href="' in sval:
+                        params["parse_mode"] = "HTML"
+                    elif re.search(r"\[[^\]]+\]\((?:https?|tg)://[^)\s]+\)", sval):
+                        sval = markdown_to_telegram_html(sval)
+                        params["parse_mode"] = "HTML"
                 params[skey] = sval
 
         return params, None
