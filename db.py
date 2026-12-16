@@ -378,6 +378,7 @@ class Database:
         clean = raw.lstrip("@").lower().strip()
         if not clean:
             return None
+        # 1. Exact username in current chat
         row = self._execute(
             f"SELECT user_id, username, full_name FROM known_users WHERE chat_id = {ph} AND username = {ph} LIMIT 1",
             (chat_id, clean),
@@ -385,6 +386,7 @@ class Database:
         )
         if row:
             return row
+        # 2. Exact full_name in current chat
         row = self._execute(
             f"SELECT user_id, username, full_name FROM known_users WHERE chat_id = {ph} AND LOWER(full_name) = {ph} ORDER BY updated_at DESC LIMIT 1",
             (chat_id, clean),
@@ -392,6 +394,7 @@ class Database:
         )
         if row:
             return row
+        # 3. Exact username across chats
         row = self._execute(
             f"SELECT user_id, username, full_name FROM known_users WHERE username = {ph} ORDER BY updated_at DESC LIMIT 1",
             (clean,),
@@ -399,6 +402,7 @@ class Database:
         )
         if row:
             return row
+        # 4. Partial full_name or username match in current chat (min 2 chars)
         if len(clean) >= 2:
             like_pat = f"%{clean}%"
             row = self._execute(
@@ -902,6 +906,59 @@ class Database:
             except ValueError:
                 r["task"] = {}
         return rows
+
+    def update_event_trigger(
+        self,
+        chat_id: int,
+        trigger_id: int | None = None,
+        match_title: str = "",
+        title: str | None = None,
+        event_type: str | None = None,
+        filter_text: str | None = None,
+        filter_user_id: int | None = None,
+        clear_filter_user: bool = False,
+        task_payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        trigs = self.list_event_triggers(chat_id)
+        target = None
+        if trigger_id is not None:
+            target = next((t for t in trigs if int(t["id"]) == int(trigger_id)), None)
+        elif match_title.strip():
+            mt = match_title.strip().lower()
+            target = next((t for t in trigs if mt in str(t.get("title") or "").lower()), None)
+        if not target:
+            return None
+
+        new_title = (title.strip()[:200] if isinstance(title, str) and title.strip() else target["title"])
+        new_evt = (event_type.strip().lower() if isinstance(event_type, str) and event_type.strip() else target["event_type"])
+        new_ftext = (filter_text.strip()[:200] if isinstance(filter_text, str) else target.get("filter_text", ""))
+        if clear_filter_user:
+            new_fuid = None
+        elif filter_user_id is not None:
+            new_fuid = int(filter_user_id)
+        else:
+            new_fuid = target.get("filter_user_id")
+        new_task = task_payload if isinstance(task_payload, dict) and task_payload.get("action") else target["task"]
+        task_str = json.dumps(new_task, ensure_ascii=False)
+
+        ph = self._ph()
+        self._execute(
+            f"""
+            UPDATE event_triggers
+            SET title = {ph}, event_type = {ph}, filter_text = {ph}, filter_user_id = {ph}, task_json = {ph}
+            WHERE chat_id = {ph} AND id = {ph}
+            """,
+            (new_title, new_evt, new_ftext, new_fuid, task_str, chat_id, target["id"]),
+        )
+        return {
+            "id": target["id"],
+            "chat_id": chat_id,
+            "title": new_title,
+            "event_type": new_evt,
+            "filter_text": new_ftext,
+            "filter_user_id": new_fuid,
+            "task": new_task,
+        }
 
     def delete_event_trigger(self, chat_id: int, trigger_id: int | None = None, title: str = "") -> bool:
         ph = self._ph()

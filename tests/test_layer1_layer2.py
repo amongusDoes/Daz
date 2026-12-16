@@ -492,8 +492,10 @@ class TestDazV2(unittest.TestCase):
             )
             self.assertTrue(res["ok"])
             self.assertEqual(res["ephemeral_seconds"], 30)
+            # ephemeral_seconds must be stripped before calling Telegram Bot API
             mock_api.assert_called_once_with("sendMessage", {"chat_id": -100123, "text": "Temp alert!"})
 
+        # Should not be due immediately, should be due after 35s
         self.assertEqual(len(self.db.claim_due_deletes(limit=10, now_utc=datetime.now(timezone.utc))), 0)
         due = self.db.claim_due_deletes(limit=10, now_utc=datetime.now(timezone.utc) + timedelta(seconds=35))
         self.assertEqual(len(due), 1)
@@ -506,6 +508,7 @@ class TestDazV2(unittest.TestCase):
         self.db.record_message(-100123, 101, 555, "amo", "owner msg")
 
         ctx = {"chat_id": -100123, "sender_id": 555, "current_message_id": 102}
+        # Targeting Kuromi's message must pick 100, not owner's 101
         with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "deleteMessage", "result": True}) as mock_api:
             res = self.executor.execute(
                 {"action": "tg_api", "method": "deleteMessage", "params": {"message_id": "USER_MESSAGE:Kuromi"}},
@@ -514,6 +517,7 @@ class TestDazV2(unittest.TestCase):
             self.assertTrue(res["ok"])
             mock_api.assert_called_once_with("deleteMessage", {"chat_id": -100123, "message_id": 100})
 
+        # Trigger created by owner (555) for "Kuromi" (777)
         t_res = self.executor.execute(
             {
                 "action": "create_trigger",
@@ -528,9 +532,11 @@ class TestDazV2(unittest.TestCase):
         self.assertEqual(t_res["result"]["filter_user_id"], 777)
 
         with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": {"message_id": 902}}) as mock_api:
+            # Owner update -> must NOT trigger
             self.executor.run_matching_triggers(-100123, "chat_update", {"chat_id": -100123, "event_user_id": 555, "event_full_name": "Amo"})
             mock_api.assert_not_called()
 
+            # Kuromi update -> MUST fire
             self.executor.run_matching_triggers(-100123, "chat_update", {"chat_id": -100123, "event_user_id": 777, "event_full_name": "Kuromi"})
             mock_api.assert_called_once_with("sendMessage", {"chat_id": -100123, "text": "Updated Kuromi"})
 
@@ -539,6 +545,7 @@ class TestDazV2(unittest.TestCase):
         self.db.upsert_user(-100123, 777, "bob", "Bob")
         ctx = {"chat_id": -100123, "sender_id": 555}
 
+        # 1. remind with ephemeral_user_id -> sends sendMessage with ephemeral_message_parameters
         with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": {"ephemeral_message_id": 11}}) as mock_api:
             res = self.executor.execute(
                 {"action": "remind", "text": "Only Bob sees this", "ephemeral_user_id": "@bob"},
@@ -554,6 +561,7 @@ class TestDazV2(unittest.TestCase):
                 },
             )
 
+        # 2. trigger with ephemeral_message_parameters.receiver_user_id = EVENT_USER_ID
         t_res = self.executor.execute(
             {
                 "action": "create_trigger",
@@ -581,6 +589,47 @@ class TestDazV2(unittest.TestCase):
                     "ephemeral_message_parameters": {"receiver_user_id": 777},
                 },
             )
+
+
+    def test_edit_trigger_and_hash_id_deletion(self) -> None:
+        self.db.upsert_user(-100123, 6349073059, "Itz_kmii", "Kuromi")
+        ctx = {"chat_id": -100123, "sender_id": 555}
+        t_res = self.executor.execute(
+            {
+                "action": "create_trigger",
+                "title": "Welcome @Itz_kmii on join",
+                "event_type": "join",
+                "filter_user_id": "@Itz_kmii",
+                "task": {"action": "tg_api", "method": "sendMessage", "params": {"text": "Welcome {EVENT_MENTION}!"}},
+            },
+            ctx,
+        )
+        self.assertTrue(t_res["ok"])
+        tid = t_res["result"]["trigger_id"]
+
+        # Edit trigger #id to apply to everyone
+        e_res = self.executor.execute(
+            {
+                "action": "edit_trigger",
+                "trigger_id": f"#{tid}",
+                "title": "Welcome everyone on join",
+                "clear_filter_user": True,
+            },
+            ctx,
+        )
+        self.assertTrue(e_res["ok"])
+        self.assertIsNone(e_res["result"]["filter_user_id"])
+        self.assertEqual(e_res["result"]["title"], "Welcome everyone on join")
+
+        # Now any joining user triggers it
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": True}) as mock_api:
+            self.executor.run_matching_triggers(-100123, "join", {"chat_id": -100123, "event_user_id": 888, "event_full_name": "NewUser"})
+            mock_api.assert_called_once()
+
+        # Delete via #id
+        d_res = self.executor.execute({"action": "delete_trigger", "trigger_id": f"#{tid}"}, ctx)
+        self.assertTrue(d_res["ok"])
+        self.assertEqual(len(self.db.list_event_triggers(-100123)), 0)
 
 if __name__ == "__main__":
     unittest.main()

@@ -527,9 +527,9 @@ class Layer2Executor:
             return {"ok": True, "action": action, "method": "list_jobs", "result": jobs}
 
         if action == "cancel_job":
-            jid = decision.get("job_id")
+            jid_raw = str(decision.get("job_id") or "").strip().lstrip("#")
             title = str(decision.get("title") or "").strip()
-            ok = self.db.cancel_scheduled_job(ctx["chat_id"], job_id=int(jid) if isinstance(jid, (int, str)) and str(jid).isdigit() else None, title=title)
+            ok = self.db.cancel_scheduled_job(ctx["chat_id"], job_id=int(jid_raw) if jid_raw.isdigit() else None, title=title)
             return {"ok": ok, "action": action, "method": "cancel_job", "error": "" if ok else "No matching pending job found."}
 
         if action == "create_trigger":
@@ -597,10 +597,65 @@ class Layer2Executor:
             trigs = self.db.list_event_triggers(ctx["chat_id"])
             return {"ok": True, "action": action, "method": "list_triggers", "result": trigs}
 
+        if action == "edit_trigger":
+            tid_raw = str(decision.get("trigger_id") or "").strip().lstrip("#")
+            tid = int(tid_raw) if tid_raw.isdigit() else None
+            match_title = str(decision.get("match_title") or decision.get("old_title") or "").strip()
+            if tid is None and not match_title:
+                match_title = str(decision.get("title") or "").strip()
+            new_title = decision.get("title")
+            new_evt = decision.get("event_type")
+            if isinstance(new_evt, str) and new_evt.strip():
+                ev_low = new_evt.strip().lower()
+                if ev_low not in {"join", "leave", "join_request", "message", "chat_update"}:
+                    return {"ok": False, "action": action, "method": "edit_trigger", "error": f"Unsupported event_type '{ev_low}'."}
+            new_ftext = decision.get("filter_text")
+            clear_fuid = bool(decision.get("clear_filter_user"))
+            raw_fuid = decision.get("filter_user_id")
+            resolved_fuid: int | None = None
+            if not clear_fuid and raw_fuid is not None and raw_fuid != "":
+                if isinstance(raw_fuid, int) and not isinstance(raw_fuid, bool):
+                    resolved_fuid = raw_fuid
+                elif isinstance(raw_fuid, str):
+                    tok = raw_fuid.strip()
+                    up = tok.upper()
+                    if up in {"ALL", "EVERYONE", "ANYONE", "NONE", "NULL"}:
+                        clear_fuid = True
+                    elif up in {"SENDER", "SELF", "MY_ID", "CURRENT_USER"}:
+                        if not ctx.get("sender_id"):
+                            return {"ok": False, "action": action, "method": "edit_trigger", "error": "Could not determine sender user ID."}
+                        resolved_fuid = int(ctx["sender_id"])
+                    elif up in {"REPLY_USER", "REPLIED_USER"}:
+                        if not ctx.get("reply_user_id"):
+                            return {"ok": False, "action": action, "method": "edit_trigger", "error": "No replied-to user found."}
+                        resolved_fuid = int(ctx["reply_user_id"])
+                    elif tok.lstrip("-").isdigit():
+                        resolved_fuid = int(tok)
+                    else:
+                        found = self.db.find_user(ctx["chat_id"], tok)
+                        if not found:
+                            return {"ok": False, "action": action, "method": "edit_trigger", "error": f"Could not find {tok} in recent chat members yet."}
+                        resolved_fuid = int(found["user_id"])
+            new_task = decision.get("task") if isinstance(decision.get("task"), dict) else None
+            updated = self.db.update_event_trigger(
+                chat_id=ctx["chat_id"],
+                trigger_id=tid,
+                match_title=match_title,
+                title=str(new_title) if isinstance(new_title, str) else None,
+                event_type=str(new_evt) if isinstance(new_evt, str) else None,
+                filter_text=str(new_ftext) if isinstance(new_ftext, str) else None,
+                filter_user_id=resolved_fuid,
+                clear_filter_user=clear_fuid,
+                task_payload=new_task,
+            )
+            if not updated:
+                return {"ok": False, "action": action, "method": "edit_trigger", "error": "No matching trigger found to edit."}
+            return {"ok": True, "action": action, "method": "edit_trigger", "result": updated}
+
         if action == "delete_trigger":
-            tid = decision.get("trigger_id")
+            tid_raw = str(decision.get("trigger_id") or "").strip().lstrip("#")
             title = str(decision.get("title") or "").strip()
-            ok = self.db.delete_event_trigger(ctx["chat_id"], trigger_id=int(tid) if isinstance(tid, (int, str)) and str(tid).isdigit() else None, title=title)
+            ok = self.db.delete_event_trigger(ctx["chat_id"], trigger_id=int(tid_raw) if tid_raw.isdigit() else None, title=title)
             return {"ok": ok, "action": action, "method": "delete_trigger", "error": "" if ok else "No matching trigger found."}
 
         if action == "remember":

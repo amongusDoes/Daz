@@ -153,6 +153,20 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
             }
             for u in (db.list_known_users(chat.id, limit=20) if chat else [])
         ],
+        "active_triggers": [
+            {
+                "id": t["id"],
+                "title": t["title"],
+                "event_type": t["event_type"],
+                "filter_text": t.get("filter_text", ""),
+                "filter_user_id": t.get("filter_user_id"),
+            }
+            for t in (db.list_event_triggers(chat.id)[:15] if chat else [])
+        ],
+        "active_jobs": [
+            {"id": j["id"], "title": j["title"], "next_run_at": str(j.get("next_run_at", ""))}
+            for j in (db.list_scheduled_jobs(chat.id)[:10] if chat else [])
+        ],
         "recent_messages": recent_summary,
         "pending_join_requests": pending_joins[:5],
     }
