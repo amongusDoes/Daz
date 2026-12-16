@@ -173,6 +173,11 @@ class Layer2Executor:
             if not photo or (isinstance(photo, str) and photo.strip().upper() == "ATTACHED_PHOTO"):
                 file_id = ctx.get("photo_file_id")
                 if not file_id:
+                    for rm in reversed(self.db.get_recent_messages(chat_id, limit=6)):
+                        if rm.get("file_id"):
+                            file_id = rm["file_id"]
+                            break
+                if not file_id:
                     return params, "No photo was attached or replied to. Send or reply to a photo and ask again."
                 params["photo"] = file_id
 
@@ -221,20 +226,55 @@ class Layer2Executor:
 
         return params, None
 
+    def _download_telegram_file(self, file_id: str) -> tuple[bytes | None, str, str | None]:
+        try:
+            info_resp = requests.get(
+                f"https://api.telegram.org/bot{self.bot_token}/getFile",
+                params={"file_id": file_id},
+                timeout=15,
+            )
+            info = info_resp.json()
+            if not info.get("ok") or not (info.get("result") or {}).get("file_path"):
+                return None, "", info.get("description") or "Could not fetch file info from Telegram."
+            file_path = info["result"]["file_path"]
+            dl_resp = requests.get(
+                f"https://api.telegram.org/file/bot{self.bot_token}/{file_path}",
+                timeout=20,
+            )
+            dl_resp.raise_for_status()
+            filename = file_path.rsplit("/", 1)[-1] or "photo.jpg"
+            return dl_resp.content, filename, None
+        except Exception as exc:
+            return None, "", f"Failed to download photo from Telegram: {exc}"
+
     def _call_telegram_api(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         url = f"https://api.telegram.org/bot{self.bot_token}/{method}"
         try:
-            resp = requests.post(url, json=params, timeout=20)
+            if method == "setChatPhoto" and isinstance(params.get("photo"), str):
+                img_bytes, fname, dl_err = self._download_telegram_file(params["photo"])
+                if dl_err or not img_bytes:
+                    return {"ok": False, "method": method, "params": params, "error": dl_err or "Could not download photo."}
+                resp = requests.post(
+                    url,
+                    data={"chat_id": str(params["chat_id"])},
+                    files={"photo": (fname, img_bytes, "image/jpeg")},
+                    timeout=25,
+                )
+            else:
+                resp = requests.post(url, json=params, timeout=20)
             data = resp.json()
         except Exception as exc:
             return {"ok": False, "method": method, "params": params, "error": f"HTTP error: {exc}"}
 
         if not data.get("ok"):
+            desc = data.get("description") or f"Telegram error {data.get('error_code')}"
+            if method == "deleteChatPhoto" and "CHAT_NOT_MODIFIED" in desc:
+                desc = "This chat doesn't have a group photo right now."
             return {
                 "ok": False,
                 "method": method,
                 "params": params,
-                "error": data.get("description") or f"Telegram error {data.get('error_code')}",
+                "error": desc,
                 "telegram_response": data,
             }
 

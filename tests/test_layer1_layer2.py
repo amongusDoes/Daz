@@ -453,5 +453,32 @@ class TestDazV2(unittest.TestCase):
         self.assertTrue(ign["ok"])
         self.assertEqual(ign["action"], "ignore")
 
+
+    def test_set_chat_photo_uploads_input_file_and_recent_fallback(self) -> None:
+        self.db.record_message(-100123, 801, 555, "amo", "", file_id="AgACAgUAAxkBAAI_TEST")
+        ctx = {"chat_id": -100123, "photo_file_id": ""}
+
+        class FakeResp:
+            def __init__(self, payload):
+                self._payload = payload
+            def json(self):
+                return self._payload
+
+        with patch.object(self.executor, "_download_telegram_file", return_value=(b"JPEGDATA", "pic.jpg", None)) as mock_dl:
+            with patch("layer2.requests.post", return_value=FakeResp({"ok": True, "result": True})) as mock_post:
+                res = self.executor.execute(
+                    {"action": "tg_api", "method": "setChatPhoto", "params": {"photo": "ATTACHED_PHOTO"}},
+                    ctx,
+                )
+                self.assertTrue(res["ok"])
+                mock_dl.assert_called_once_with("AgACAgUAAxkBAAI_TEST")
+                self.assertIn("files", mock_post.call_args.kwargs)
+                self.assertEqual(mock_post.call_args.kwargs["data"], {"chat_id": "-100123"})
+
+        with patch("layer2.requests.post", return_value=FakeResp({"ok": False, "error_code": 400, "description": "Bad Request: CHAT_NOT_MODIFIED"})):
+            dres = self.executor.execute({"action": "tg_api", "method": "deleteChatPhoto", "params": {}}, ctx)
+            self.assertFalse(dres["ok"])
+            self.assertIn("doesn't have a group photo", dres["error"])
+
 if __name__ == "__main__":
     unittest.main()

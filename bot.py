@@ -91,12 +91,21 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
     user_prev_msgs = [m for m in prev_msgs if user and m.get("user_id") == user.id]
     prev_user_msg_id = user_prev_msgs[-1]["message_id"] if user_prev_msgs else None
 
+    def _extract_image_file_id(m: Any) -> str:
+        if not m:
+            return ""
+        if getattr(m, "photo", None):
+            return m.photo[-1].file_id
+        doc = getattr(m, "document", None)
+        if doc and str(getattr(doc, "mime_type", "")).startswith("image/"):
+            return doc.file_id
+        sticker = getattr(m, "sticker", None)
+        if sticker and not getattr(sticker, "is_animated", False) and not getattr(sticker, "is_video", False):
+            return sticker.file_id
+        return ""
+
     reply_msg = msg.reply_to_message if msg else None
-    photo_file_id = ""
-    if msg and msg.photo:
-        photo_file_id = msg.photo[-1].file_id
-    elif reply_msg and reply_msg.photo:
-        photo_file_id = reply_msg.photo[-1].file_id
+    photo_file_id = _extract_image_file_id(msg) or _extract_image_file_id(reply_msg)
 
     pending_joins = db.get_pending_join_requests(chat.id) if chat else []
 
@@ -150,7 +159,11 @@ def _record_incoming_update(update: Update, db: Database) -> bool:
     if user:
         db.upsert_user(chat.id, user.id, user.username or "", user.full_name or "")
     if msg:
-        photo_id = msg.photo[-1].file_id if msg.photo else ""
+        photo_id = ""
+        if msg.photo:
+            photo_id = msg.photo[-1].file_id
+        elif msg.document and str(getattr(msg.document, "mime_type", "")).startswith("image/"):
+            photo_id = msg.document.file_id
         text = (msg.text or msg.caption or "").strip()
         is_new = db.record_message(
             chat_id=chat.id,
