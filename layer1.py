@@ -234,7 +234,8 @@ def build_layer1_prompt(
         "11. EPHEMERAL (`EphemeralMessageParameters`, visible only to target+Daz): On `tg_api` send methods pass `ephemeral_message_parameters: {\"receiver_user_id\": <target>}`; on `chat`/`remind` pass `ephemeral_user_id` (+ optional `ephemeral_seconds`).\n"
         "12. CHAT MODE: `{\"action\": \"set_chat_mode\", \"scope\": \"current|all_groups|private\", \"watch_all_messages\": bool|null, \"response_mode\": \"smart|mention_only|always|off|null\", \"allowed_user_id\": int|str|null, \"clear_allowed_user\": bool}` ('watch every message'=`smart`). Wrap dual-scope toggles in `multi`.\n"
         "13. CAPABILITIES: When asked what you can do, list ONLY capabilities backed by CORE METHODS and registered actions (including `editMessageText`). Never claim unimplemented features.\n"
-        "14. Single Telegram action: `{\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}`.\n\n"
+        "14. Single Telegram action: `{\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}`.\n"
+        "15. LEARNING & PUBLIC CHATS: `set_learning_mode` (`enabled: bool`); `review_learning` (organize observed chat into reviewable draft); `read_public_chat` (`url: https://t.me/s/...` view-only); `train_public_chat` (`url: https://t.me/s/...` create training draft); `approve_learning_draft` (`draft_id`); `reject_learning_draft` (`draft_id`).\n\n"
         f"CORE METHODS:\n{format_core_methods_for_prompt()}\n"
         f"{extra_block}"
         f"SAVED COMMANDS:\n{saved_block}\n\n"
@@ -321,6 +322,9 @@ _FAST_CONFIRM_METHODS = {
     "setMyDescription",
     "setMessageReaction",
     "editMessageText",
+    "set_learning_mode",
+    "approve_learning_draft",
+    "reject_learning_draft",
 }
 
 
@@ -394,6 +398,15 @@ def _fast_confirm_reply(exec_result: dict[str, Any]) -> str | None:
         return "Updated my description."
     if method == "editMessageText":
         return "Edited."
+    if method == "set_learning_mode":
+        enabled = bool((exec_result.get("result") or {}).get("learning_mode"))
+        return "Learning mode is ON — I'll observe conversations here. Run /learn review anytime to organize & review a draft." if enabled else "Learning mode is OFF."
+    if method == "approve_learning_draft":
+        res = exec_result.get("result") or {}
+        return f"Approved Draft #{res.get('draft_id')} and saved {res.get('saved_items', 0)} item(s) to my knowledgebase."
+    if method == "reject_learning_draft":
+        res = exec_result.get("result") or {}
+        return f"Discarded Draft #{res.get('draft_id')}."
     return None
 
 
