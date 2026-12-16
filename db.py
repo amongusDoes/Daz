@@ -234,6 +234,18 @@ class Database:
                     UNIQUE (chat_id, message_id)
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS learning_drafts (
+                    id BIGSERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    source_label TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    items_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_by BIGINT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
             ]
         else:
             ddl = [
@@ -368,15 +380,34 @@ class Database:
                     UNIQUE (chat_id, message_id)
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS learning_drafts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    source_label TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    items_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_by INTEGER,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
             ]
         for stmt in ddl:
             self._execute(stmt)
         if self._use_pg:
             self._execute("ALTER TABLE event_triggers ADD COLUMN IF NOT EXISTS filter_user_id BIGINT;")
+            self._execute("ALTER TABLE chat_settings ADD COLUMN IF NOT EXISTS learning_mode BOOLEAN NOT NULL DEFAULT FALSE;")
+            self._execute("ALTER TABLE chat_settings ADD COLUMN IF NOT EXISTS last_learned_msg_id BIGINT;")
         else:
             cols = [r["name"] for r in self._execute("PRAGMA table_info(event_triggers)", fetch="all")]
             if "filter_user_id" not in cols:
                 self._execute("ALTER TABLE event_triggers ADD COLUMN filter_user_id INTEGER;")
+            cs_cols = [r["name"] for r in self._execute("PRAGMA table_info(chat_settings)", fetch="all")]
+            if "learning_mode" not in cs_cols:
+                self._execute("ALTER TABLE chat_settings ADD COLUMN learning_mode INTEGER NOT NULL DEFAULT 0;")
+            if "last_learned_msg_id" not in cs_cols:
+                self._execute("ALTER TABLE chat_settings ADD COLUMN last_learned_msg_id INTEGER;")
         logger.info("Database initialized (%s)", "PostgreSQL/Neon" if self._use_pg else "SQLite")
 
     # --- Users ---
@@ -1097,14 +1128,14 @@ class Database:
             return dict(self._settings_cache[chat_id])
         ph = self._ph()
         row = self._execute(
-            f"SELECT chat_id, watch_all_messages, response_mode, allowed_user_id FROM chat_settings WHERE chat_id = {ph}",
+            f"SELECT chat_id, watch_all_messages, response_mode, allowed_user_id, learning_mode, last_learned_msg_id FROM chat_settings WHERE chat_id = {ph}",
             (chat_id,),
             fetch="one",
         )
         if not row:
             scope_id = -1 if is_private else 0
             row = self._execute(
-                f"SELECT chat_id, watch_all_messages, response_mode, allowed_user_id FROM chat_settings WHERE chat_id = {ph}",
+                f"SELECT chat_id, watch_all_messages, response_mode, allowed_user_id, learning_mode, last_learned_msg_id FROM chat_settings WHERE chat_id = {ph}",
                 (scope_id,),
                 fetch="one",
             )
@@ -1114,12 +1145,16 @@ class Database:
                 "watch_all_messages": True,
                 "response_mode": "smart",
                 "allowed_user_id": None,
+                "learning_mode": False,
+                "last_learned_msg_id": None,
             }
         res = {
             "chat_id": row["chat_id"],
             "watch_all_messages": bool(row["watch_all_messages"]),
             "response_mode": str(row.get("response_mode") or "smart"),
             "allowed_user_id": row.get("allowed_user_id"),
+            "learning_mode": bool(row.get("learning_mode")),
+            "last_learned_msg_id": row.get("last_learned_msg_id"),
         }
         self._settings_cache[chat_id] = res
         return dict(res)
@@ -1131,10 +1166,14 @@ class Database:
         response_mode: str | None = None,
         allowed_user_id: int | None = None,
         clear_allowed_user: bool = False,
+        learning_mode: bool | None = None,
+        last_learned_msg_id: int | None = None,
     ) -> dict[str, Any]:
         cur = self.get_chat_settings(chat_id, is_private=(chat_id == -1))
         new_watch = cur["watch_all_messages"] if watch_all_messages is None else bool(watch_all_messages)
         new_mode = cur["response_mode"] if response_mode is None else str(response_mode).strip().lower()
+        new_learn = bool(cur.get("learning_mode")) if learning_mode is None else bool(learning_mode)
+        new_last_learned = cur.get("last_learned_msg_id") if last_learned_msg_id is None else int(last_learned_msg_id)
         if clear_allowed_user:
             new_uid = None
         elif allowed_user_id is not None:
@@ -1144,17 +1183,20 @@ class Database:
 
         ph = self._ph()
         watch_val = new_watch if self._use_pg else int(new_watch)
+        learn_val = new_learn if self._use_pg else int(new_learn)
         self._execute(
             f"""
-            INSERT INTO chat_settings (chat_id, watch_all_messages, response_mode, allowed_user_id)
-            VALUES ({ph}, {ph}, {ph}, {ph})
+            INSERT INTO chat_settings (chat_id, watch_all_messages, response_mode, allowed_user_id, learning_mode, last_learned_msg_id)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
             ON CONFLICT (chat_id) DO UPDATE SET
                 watch_all_messages = EXCLUDED.watch_all_messages,
                 response_mode = EXCLUDED.response_mode,
                 allowed_user_id = EXCLUDED.allowed_user_id,
+                learning_mode = EXCLUDED.learning_mode,
+                last_learned_msg_id = EXCLUDED.last_learned_msg_id,
                 updated_at = CURRENT_TIMESTAMP
             """,
-            (chat_id, watch_val, new_mode, new_uid),
+            (chat_id, watch_val, new_mode, new_uid, learn_val, new_last_learned),
         )
         if chat_id in (0, -1):
             self._settings_cache.clear()
@@ -1165,6 +1207,8 @@ class Database:
             "watch_all_messages": new_watch,
             "response_mode": new_mode,
             "allowed_user_id": new_uid,
+            "learning_mode": new_learn,
+            "last_learned_msg_id": new_last_learned,
         }
 
     # --- Persistent Ephemeral Message Deletes ---
@@ -1212,3 +1256,112 @@ class Database:
                 return rows
             finally:
                 self._release(conn)
+
+    # --- Observation / Learning Mode & Review Drafts ---
+    def get_messages_for_learning(self, chat_id: int, limit: int = 100) -> list[dict[str, Any]]:
+        settings = self.get_chat_settings(chat_id)
+        since_id = settings.get("last_learned_msg_id")
+        ph = self._ph()
+        if since_id:
+            rows = self._execute(
+                f"""
+                SELECT message_id, user_id, username, text, is_bot, created_at
+                FROM recent_messages
+                WHERE chat_id = {ph} AND message_id > {ph} AND text <> ''
+                ORDER BY message_id ASC
+                LIMIT {ph}
+                """,
+                (chat_id, int(since_id), limit),
+                fetch="all",
+            )
+        else:
+            rows = self._execute(
+                f"""
+                SELECT message_id, user_id, username, text, is_bot, created_at
+                FROM recent_messages
+                WHERE chat_id = {ph} AND text <> ''
+                ORDER BY message_id DESC
+                LIMIT {ph}
+                """,
+                (chat_id, limit),
+                fetch="all",
+            )
+            rows = list(reversed(rows))
+        return rows
+
+    def create_learning_draft(
+        self,
+        chat_id: int,
+        source_label: str,
+        summary: str,
+        draft_data: dict[str, Any],
+        created_by: int | None = None,
+    ) -> dict[str, Any]:
+        ph = self._ph()
+        items_json = json.dumps(draft_data, ensure_ascii=False)
+        if self._use_pg:
+            row = self._execute(
+                f"""
+                INSERT INTO learning_drafts (chat_id, source_label, summary, items_json, status, created_by)
+                VALUES ({ph}, {ph}, {ph}, {ph}, 'pending', {ph})
+                RETURNING id, chat_id, source_label, summary, items_json, status, created_by, created_at
+                """,
+                (chat_id, source_label[:200], summary[:1000], items_json, created_by),
+                fetch="one",
+            )
+        else:
+            self._execute(
+                f"""
+                INSERT INTO learning_drafts (chat_id, source_label, summary, items_json, status, created_by)
+                VALUES ({ph}, {ph}, {ph}, {ph}, 'pending', {ph})
+                """,
+                (chat_id, source_label[:200], summary[:1000], items_json, created_by),
+            )
+            row = self._execute(
+                f"SELECT id, chat_id, source_label, summary, items_json, status, created_by, created_at FROM learning_drafts WHERE chat_id = {ph} ORDER BY id DESC LIMIT 1",
+                (chat_id,),
+                fetch="one",
+            )
+        row["items"] = json.loads(row.get("items_json") or "{}")
+        return row
+
+    def get_learning_draft(self, chat_id: int, draft_id: int) -> dict[str, Any] | None:
+        ph = self._ph()
+        row = self._execute(
+            f"SELECT id, chat_id, source_label, summary, items_json, status, created_by, created_at FROM learning_drafts WHERE chat_id = {ph} AND id = {ph}",
+            (chat_id, draft_id),
+            fetch="one",
+        )
+        if not row:
+            return None
+        row["items"] = json.loads(row.get("items_json") or "{}")
+        return row
+
+    def list_learning_drafts(self, chat_id: int, status: str | None = None, limit: int = 15) -> list[dict[str, Any]]:
+        ph = self._ph()
+        if status:
+            rows = self._execute(
+                f"SELECT id, chat_id, source_label, summary, items_json, status, created_by, created_at FROM learning_drafts WHERE chat_id = {ph} AND status = {ph} ORDER BY id DESC LIMIT {ph}",
+                (chat_id, status, limit),
+                fetch="all",
+            )
+        else:
+            rows = self._execute(
+                f"SELECT id, chat_id, source_label, summary, items_json, status, created_by, created_at FROM learning_drafts WHERE chat_id = {ph} ORDER BY id DESC LIMIT {ph}",
+                (chat_id, limit),
+                fetch="all",
+            )
+        for r in rows:
+            r["items"] = json.loads(r.get("items_json") or "{}")
+        return rows
+
+    def update_learning_draft_status(self, chat_id: int, draft_id: int, status: str) -> bool:
+        ph = self._ph()
+        row = self.get_learning_draft(chat_id, draft_id)
+        if not row:
+            return False
+        self._execute(
+            f"UPDATE learning_drafts SET status = {ph} WHERE chat_id = {ph} AND id = {ph}",
+            (status, chat_id, draft_id),
+        )
+        return True
