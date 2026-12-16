@@ -158,6 +158,27 @@ class Layer2Executor:
                 if not resolved:
                     return val, "I don't have a previously targeted message recorded yet."
                 return resolved, None
+            if token in {"LAST_SENT_MESSAGE", "JUST_SENT_MESSAGE", "PREVIOUS_STEP_MESSAGE"}:
+                resolved = ctx.get("last_sent_message_id") or self.db.get_previous_bot_message_id(
+                    chat_id, ctx.get("self_bot_id"), ctx.get("current_message_id"), 1
+                )
+                if not resolved:
+                    return val, "I haven't sent a message to target yet."
+                return resolved, None
+            if token in {"SELF_LAST_MESSAGE", "BOT_LAST_MESSAGE", "YOUR_LAST_MESSAGE", "MY_BOT_MESSAGE"}:
+                resolved = self.db.get_previous_bot_message_id(
+                    chat_id, ctx.get("self_bot_id"), ctx.get("current_message_id"), 1
+                )
+                if not resolved:
+                    return val, "I couldn't find a recent message sent by me in this chat."
+                return resolved, None
+            m_self_prev = re.match(r"^(?:SELF_LAST|BOT_LAST)_(\d+)$", token)
+            if m_self_prev:
+                n = int(m_self_prev.group(1))
+                resolved = self.db.get_previous_bot_message_id(chat_id, ctx.get("self_bot_id"), ctx.get("current_message_id"), n)
+                if not resolved:
+                    return val, f"Could not find my message {n} steps back in recent chat history."
+                return resolved, None
             if token in {"MY_PREVIOUS_MESSAGE", "PREVIOUS_USER_MESSAGE", "MY_LAST_MESSAGE"}:
                 resolved = ctx.get("previous_user_message_id") or self.db.get_previous_user_message_id(
                     chat_id, ctx.get("sender_id"), ctx.get("current_message_id"), 1
@@ -445,9 +466,14 @@ class Layer2Executor:
             if not isinstance(steps, list) or not steps:
                 return {"ok": False, "action": "multi", "method": "multi", "error": "No steps provided for multi action."}
             results = []
+            step_ctx = dict(ctx)
             for step in steps[:10]:
                 if isinstance(step, dict):
-                    results.append(self.execute(step, ctx))
+                    step_res = self.execute(step, step_ctx)
+                    results.append(step_res)
+                    s_obj = step_res.get("result")
+                    if step_res.get("ok") and isinstance(s_obj, dict) and isinstance(s_obj.get("message_id"), int):
+                        step_ctx["last_sent_message_id"] = s_obj["message_id"]
             all_ok = all(r.get("ok") for r in results)
             any_ok = any(r.get("ok") for r in results)
             return {
@@ -744,8 +770,28 @@ class Layer2Executor:
                         fb_res["fallback_from"] = orig_emoji
                         fb_res["fallback_to"] = fb_emoji
                         res = fb_res
-            # Remember last targeted message for follow-ups like "reply to the message you reacted to"
+            # Record bot-sent messages and update last targeted message
             if res.get("ok"):
+                res_obj = res.get("result")
+                if isinstance(res_obj, dict) and isinstance(res_obj.get("message_id"), int) and method in EPHEMERAL_SEND_METHODS:
+                    sent_mid = res_obj["message_id"]
+                    target_cid = resolved_params.get("chat_id", ctx["chat_id"])
+                    if isinstance(target_cid, int):
+                        self.db.record_message(
+                            chat_id=target_cid,
+                            message_id=sent_mid,
+                            user_id=ctx.get("self_bot_id"),
+                            username=str(ctx.get("self_bot_username") or "Daz"),
+                            text=str(resolved_params.get("text") or resolved_params.get("caption") or "")[:1000],
+                            is_bot=True,
+                        )
+                        self.db.set_last_target_message(ctx["chat_id"], sent_mid)
+                    if isinstance(ctx, dict):
+                        ctx["last_sent_message_id"] = sent_mid
+                elif method == "editMessageText" and isinstance(resolved_params.get("message_id"), int) and isinstance(resolved_params.get("text"), str):
+                    target_cid = resolved_params.get("chat_id", ctx["chat_id"])
+                    if isinstance(target_cid, int):
+                        self.db.update_message_text(target_cid, resolved_params["message_id"], resolved_params["text"])
                 target_mid = resolved_params.get("message_id") or (resolved_params.get("reply_parameters") or {}).get("message_id")
                 if isinstance(target_mid, int) and method in {"setMessageReaction", "pinChatMessage", "sendMessage", "editMessageText", "copyMessage", "forwardMessage"}:
                     self.db.set_last_target_message(ctx["chat_id"], target_mid)

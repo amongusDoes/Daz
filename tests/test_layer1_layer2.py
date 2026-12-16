@@ -663,5 +663,58 @@ class TestDazV2(unittest.TestCase):
         self.executor.execute({"action": "delete_trigger", "trigger_id": t["result"]["trigger_id"]}, ctx)
         self.assertEqual(len(self.db.list_event_triggers(-100123)), 0)
 
+    def test_send_then_edit_chain_and_delete_self_last_message(self) -> None:
+        from docs_lookup import CORE_METHODS
+        self.assertIn("editMessageText", CORE_METHODS)
+
+        # User sent 699; Daz sends 700 and edits 700 in one multi turn
+        self.db.record_message(-100123, 699, 555, "amo", "send hello then edit")
+        ctx = {"chat_id": -100123, "sender_id": 555, "self_bot_id": 999, "self_bot_username": "@DAZ_xBot", "current_message_id": 699}
+
+        def fake_api(method, params):
+            if method == "sendMessage":
+                return {"ok": True, "method": method, "params": params, "result": {"message_id": 700}}
+            return {"ok": True, "method": method, "params": params, "result": True}
+
+        with patch.object(self.executor, "_call_telegram_api", side_effect=fake_api) as mock_api:
+            res = self.executor.execute(
+                {
+                    "action": "multi",
+                    "steps": [
+                        {"action": "tg_api", "method": "sendMessage", "params": {"text": "hello"}},
+                        {"action": "tg_api", "method": "editMessageText", "params": {"message_id": "LAST_SENT_MESSAGE", "text": "hello again"}},
+                    ],
+                },
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["all_ok"])
+            self.assertEqual(mock_api.call_args_list[1][0], ("editMessageText", {"chat_id": -100123, "message_id": 700, "text": "hello again"}))
+
+        # User sends 701 ("Delete your last message") -> SELF_LAST_MESSAGE must resolve to 700, not 699 or 701
+        self.db.record_message(-100123, 701, 555, "amo", "Delete your last message")
+        ctx2 = {"chat_id": -100123, "sender_id": 555, "self_bot_id": 999, "current_message_id": 701}
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "deleteMessage", "result": True}) as mock_api:
+            d_res = self.executor.execute(
+                {"action": "tg_api", "method": "deleteMessage", "params": {"message_id": "SELF_LAST_MESSAGE"}},
+                ctx2,
+            )
+            self.assertTrue(d_res["ok"])
+            mock_api.assert_called_once_with("deleteMessage", {"chat_id": -100123, "message_id": 700})
+
+    def test_forget_normalized_key_and_truncation_guard(self) -> None:
+        ctx = {"chat_id": -100123}
+        self.executor.execute({"action": "remember", "key": "favourite_colour", "value": "green"}, ctx)
+        self.assertEqual(len(self.db.list_memories(-100123)), 1)
+        # Forget with space instead of underscore must still erase it
+        self.executor.execute({"action": "forget", "key": "favourite colour"}, ctx)
+        self.assertEqual(len(self.db.list_memories(-100123)), 0)
+
+        # Truncated JSON or mid-word reply must not leak raw JSON or cut off mid-word
+        parsed = parse_json_decision('{"action": "chat", "reply": "Looks like you are asking about something spe')
+        self.assertEqual(parsed["action"], "chat")
+        self.assertEqual(parsed["reply"], "Looks like you are asking about something.")
+
+
 if __name__ == "__main__":
     unittest.main()

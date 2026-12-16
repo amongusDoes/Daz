@@ -628,12 +628,26 @@ class Database:
             (chat_id, clean_key, value.strip()[:1000], expires_at),
         )
 
-    def delete_memory(self, chat_id: int, key: str) -> None:
+    def delete_memory(self, chat_id: int, key: str) -> bool:
         ph = self._ph()
-        self._execute(
-            f"DELETE FROM memories WHERE chat_id = {ph} AND mem_key = {ph}",
-            (chat_id, key.strip().lower()),
-        )
+        clean = key.strip().lower()
+        if not clean:
+            return False
+        norm_space = clean.replace("_", " ")
+        norm_under = clean.replace(" ", "_")
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                cur.execute(
+                    f"DELETE FROM memories WHERE chat_id = {ph} AND (mem_key = {ph} OR mem_key = {ph} OR REPLACE(mem_key, '_', ' ') = {ph})",
+                    (chat_id, clean, norm_under, norm_space),
+                )
+                deleted = cur.rowcount > 0
+                conn.commit()
+                return deleted
+            finally:
+                self._release(conn)
 
     def list_memories(self, chat_id: int) -> list[dict[str, Any]]:
         ph = self._ph()
@@ -694,6 +708,43 @@ class Database:
                 LIMIT {ph}
                 """,
                 (chat_id, idx + 1),
+                fetch="all",
+            )
+        if len(rows) > idx:
+            return rows[idx]["message_id"]
+        return None
+
+    def get_previous_bot_message_id(
+        self, chat_id: int, bot_id: int | None, before_message_id: int | None, offset: int = 1
+    ) -> int | None:
+        ph = self._ph()
+        idx = max(1, int(offset)) - 1
+        bot_cond = f"(is_bot = TRUE OR user_id = {ph})" if self._use_pg else f"(is_bot = 1 OR user_id = {ph})"
+        if bot_id is None:
+            bot_cond = "is_bot = TRUE" if self._use_pg else "is_bot = 1"
+            args: tuple[Any, ...] = (chat_id, before_message_id, idx + 1) if before_message_id is not None else (chat_id, idx + 1)
+        else:
+            args = (chat_id, bot_id, before_message_id, idx + 1) if before_message_id is not None else (chat_id, bot_id, idx + 1)
+        if before_message_id is not None:
+            rows = self._execute(
+                f"""
+                SELECT message_id FROM recent_messages
+                WHERE chat_id = {ph} AND {bot_cond} AND message_id < {ph}
+                ORDER BY message_id DESC
+                LIMIT {ph}
+                """,
+                args,
+                fetch="all",
+            )
+        else:
+            rows = self._execute(
+                f"""
+                SELECT message_id FROM recent_messages
+                WHERE chat_id = {ph} AND {bot_cond}
+                ORDER BY message_id DESC
+                LIMIT {ph}
+                """,
+                args,
                 fetch="all",
             )
         if len(rows) > idx:
