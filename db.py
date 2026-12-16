@@ -3,6 +3,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,11 @@ logger = logging.getLogger("Daz.DB")
 
 try:
     import psycopg2
+    from psycopg2 import pool as pg_pool
     from psycopg2.extras import RealDictCursor
 except ImportError:
     psycopg2 = None
+    pg_pool = None
     RealDictCursor = None
 
 
@@ -25,39 +28,77 @@ class Database:
         self.sqlite_path = Path(sqlite_path)
         self._lock = threading.Lock()
         self._use_pg = bool(self.database_url and psycopg2 is not None)
+        self._pg_pool = (
+            pg_pool.ThreadedConnectionPool(1, 10, self.database_url, connect_timeout=10)
+            if self._use_pg and pg_pool is not None
+            else None
+        )
+        self._last_mem_prune = 0.0
+        self._saved_commands_cache: list[dict[str, Any]] | None = None
+        self._triggers_cache: dict[int, list[dict[str, Any]]] = {}
+        self._settings_cache: dict[int, dict[str, Any]] = {}
         self._init_schema()
 
     def _connect(self) -> Any:
         if self._use_pg:
+            if self._pg_pool is not None:
+                return self._pg_pool.getconn()
             return psycopg2.connect(self.database_url, connect_timeout=10)
         conn = sqlite3.connect(self.sqlite_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         return conn
+
+    def _release(self, conn: Any, close: bool = False) -> None:
+        if self._use_pg and self._pg_pool is not None:
+            try:
+                self._pg_pool.putconn(conn, close=close)
+            except Exception:
+                pass
+        else:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def _ph(self) -> str:
         return "%s" if self._use_pg else "?"
 
     def _execute(self, sql: str, params: tuple[Any, ...] = (), fetch: str = "none") -> Any:
         with self._lock:
-            conn = self._connect()
-            try:
-                if self._use_pg:
-                    cur = conn.cursor(cursor_factory=RealDictCursor)
-                else:
-                    cur = conn.cursor()
-                cur.execute(sql, params)
-                if fetch == "one":
-                    row = cur.fetchone()
+            last_exc: Exception | None = None
+            attempts = 2 if self._use_pg else 1
+            for attempt in range(attempts):
+                conn = self._connect()
+                broken = False
+                try:
+                    if self._use_pg:
+                        cur = conn.cursor(cursor_factory=RealDictCursor)
+                    else:
+                        cur = conn.cursor()
+                    cur.execute(sql, params)
+                    if fetch == "one":
+                        row = cur.fetchone()
+                        conn.commit()
+                        return dict(row) if row else None
+                    if fetch == "all":
+                        rows = cur.fetchall()
+                        conn.commit()
+                        return [dict(r) for r in rows]
                     conn.commit()
-                    return dict(row) if row else None
-                if fetch == "all":
-                    rows = cur.fetchall()
-                    conn.commit()
-                    return [dict(r) for r in rows]
-                conn.commit()
-                return None
-            finally:
-                conn.close()
+                    return None
+                except Exception as exc:
+                    broken = True
+                    last_exc = exc
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    if not (self._use_pg and attempt == 0 and isinstance(exc, (psycopg2.InterfaceError, psycopg2.OperationalError))):
+                        raise
+                finally:
+                    self._release(conn, close=broken)
+            if last_exc is not None:
+                raise last_exc
 
     def _init_schema(self) -> None:
         if self._use_pg:
@@ -445,7 +486,7 @@ class Database:
                 conn.commit()
                 return inserted
             finally:
-                conn.close()
+                self._release(conn)
 
     def get_recent_messages(self, chat_id: int, limit: int = 10) -> list[dict[str, Any]]:
         ph = self._ph()
@@ -507,8 +548,11 @@ class Database:
             """,
             (clean_trigger, method.strip(), json.dumps(params_template, ensure_ascii=False), description.strip()),
         )
+        self._saved_commands_cache = None
 
     def list_saved_commands(self) -> list[dict[str, Any]]:
+        if self._saved_commands_cache is not None:
+            return [dict(r) for r in self._saved_commands_cache]
         rows = self._execute(
             "SELECT trigger, method, params_json, description FROM saved_commands ORDER BY trigger ASC",
             fetch="all",
@@ -518,7 +562,8 @@ class Database:
                 r["params"] = json.loads(r.get("params_json") or "{}")
             except ValueError:
                 r["params"] = {}
-        return rows
+        self._saved_commands_cache = rows
+        return [dict(r) for r in rows]
 
     # --- Bot Methods Cache ---
     def cache_method(self, method_name: str, summary: str, params: list[str], source_url: str = "") -> None:
@@ -592,12 +637,16 @@ class Database:
 
     def list_memories(self, chat_id: int) -> list[dict[str, Any]]:
         ph = self._ph()
-        if self._use_pg:
-            self._execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= NOW()")
-        else:
-            self._execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP")
+        now_mono = time.monotonic()
+        if now_mono - self._last_mem_prune >= 60.0:
+            self._last_mem_prune = now_mono
+            if self._use_pg:
+                self._execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= NOW()")
+            else:
+                self._execute("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP")
+        now_expr = "NOW()" if self._use_pg else "CURRENT_TIMESTAMP"
         return self._execute(
-            f"SELECT mem_key, mem_value, expires_at FROM memories WHERE chat_id = {ph} ORDER BY updated_at DESC LIMIT 30",
+            f"SELECT mem_key, mem_value, expires_at FROM memories WHERE chat_id = {ph} AND (expires_at IS NULL OR expires_at > {now_expr}) ORDER BY updated_at DESC LIMIT 30",
             (chat_id,),
             fetch="all",
         )
@@ -745,6 +794,7 @@ class Database:
                     )
                     row = cur.fetchone()
                     conn.commit()
+                    self._triggers_cache.pop(chat_id, None)
                     return int(row["id"])
                 cur.execute(
                     f"""
@@ -757,7 +807,7 @@ class Database:
                 conn.commit()
                 return job_id
             finally:
-                conn.close()
+                self._release(conn)
 
     def list_scheduled_jobs(self, chat_id: int, include_done: bool = False) -> list[dict[str, Any]]:
         ph = self._ph()
@@ -794,9 +844,11 @@ class Database:
                     return False
                 changed = cur.rowcount > 0
                 conn.commit()
+                if changed:
+                    self._triggers_cache.pop(chat_id, None)
                 return changed
             finally:
-                conn.close()
+                self._release(conn)
 
     def claim_due_jobs(self, limit: int = 10, now_utc: datetime | None = None) -> list[dict[str, Any]]:
         ph = self._ph()
@@ -839,7 +891,7 @@ class Database:
                 conn.commit()
                 return claimed
             finally:
-                conn.close()
+                self._release(conn)
 
     # --- Persistent Event Triggers ---
     def create_event_trigger(
@@ -881,31 +933,32 @@ class Database:
                 )
                 trig_id = int(cur.lastrowid)
                 conn.commit()
+                self._triggers_cache.pop(chat_id, None)
                 return trig_id
             finally:
-                conn.close()
+                self._release(conn)
 
     def list_event_triggers(self, chat_id: int, event_type: str | None = None) -> list[dict[str, Any]]:
-        ph = self._ph()
-        enabled_cond = "enabled = TRUE" if self._use_pg else "enabled = 1"
-        if event_type:
-            rows = self._execute(
-                f"SELECT id, chat_id, created_by, title, event_type, filter_text, filter_user_id, task_json FROM event_triggers WHERE chat_id = {ph} AND event_type = {ph} AND {enabled_cond} ORDER BY id ASC",
-                (chat_id, event_type.strip().lower()),
-                fetch="all",
-            )
-        else:
+        cached = self._triggers_cache.get(chat_id)
+        if cached is None:
+            ph = self._ph()
+            enabled_cond = "enabled = TRUE" if self._use_pg else "enabled = 1"
             rows = self._execute(
                 f"SELECT id, chat_id, created_by, title, event_type, filter_text, filter_user_id, task_json FROM event_triggers WHERE chat_id = {ph} AND {enabled_cond} ORDER BY id ASC",
                 (chat_id,),
                 fetch="all",
             )
-        for r in rows:
-            try:
-                r["task"] = json.loads(r.get("task_json") or "{}")
-            except ValueError:
-                r["task"] = {}
-        return rows
+            for r in rows:
+                try:
+                    r["task"] = json.loads(r.get("task_json") or "{}")
+                except ValueError:
+                    r["task"] = {}
+            self._triggers_cache[chat_id] = rows
+            cached = rows
+        if event_type:
+            et = event_type.strip().lower()
+            return [dict(r) for r in cached if r.get("event_type") == et]
+        return [dict(r) for r in cached]
 
     def update_event_trigger(
         self,
@@ -950,6 +1003,7 @@ class Database:
             """,
             (new_title, new_evt, new_ftext, new_fuid, task_str, chat_id, target["id"]),
         )
+        self._triggers_cache.pop(chat_id, None)
         return {
             "id": target["id"],
             "chat_id": chat_id,
@@ -980,12 +1034,16 @@ class Database:
                     return False
                 changed = cur.rowcount > 0
                 conn.commit()
+                if changed:
+                    self._triggers_cache.pop(chat_id, None)
                 return changed
             finally:
-                conn.close()
+                self._release(conn)
 
     # --- Chat Listening & Response Settings ---
     def get_chat_settings(self, chat_id: int, is_private: bool = False) -> dict[str, Any]:
+        if chat_id in self._settings_cache:
+            return dict(self._settings_cache[chat_id])
         ph = self._ph()
         row = self._execute(
             f"SELECT chat_id, watch_all_messages, response_mode, allowed_user_id FROM chat_settings WHERE chat_id = {ph}",
@@ -1006,12 +1064,14 @@ class Database:
                 "response_mode": "smart",
                 "allowed_user_id": None,
             }
-        return {
+        res = {
             "chat_id": row["chat_id"],
             "watch_all_messages": bool(row["watch_all_messages"]),
             "response_mode": str(row.get("response_mode") or "smart"),
             "allowed_user_id": row.get("allowed_user_id"),
         }
+        self._settings_cache[chat_id] = res
+        return dict(res)
 
     def set_chat_settings(
         self,
@@ -1045,6 +1105,10 @@ class Database:
             """,
             (chat_id, watch_val, new_mode, new_uid),
         )
+        if chat_id in (0, -1):
+            self._settings_cache.clear()
+        else:
+            self._settings_cache.pop(chat_id, None)
         return {
             "chat_id": chat_id,
             "watch_all_messages": new_watch,
@@ -1096,4 +1160,4 @@ class Database:
                 conn.commit()
                 return rows
             finally:
-                conn.close()
+                self._release(conn)

@@ -1,3 +1,4 @@
+from functools import lru_cache
 import json
 import logging
 import re
@@ -5,7 +6,11 @@ from typing import Any
 from urllib.parse import quote_plus
 
 import requests
+from requests.adapters import HTTPAdapter
 from bs4 import BeautifulSoup
+
+_HTTP = requests.Session()
+_HTTP.mount("https://", HTTPAdapter(pool_connections=5, pool_maxsize=10))
 
 logger = logging.getLogger("Daz.Docs")
 
@@ -40,6 +45,7 @@ CORE_METHODS: dict[str, dict[str, Any]] = {
 }
 
 
+@lru_cache(maxsize=1)
 def format_core_methods_for_prompt() -> str:
     lines = []
     for name, info in CORE_METHODS.items():
@@ -55,7 +61,7 @@ def search_bot_api_docs(query: str, timeout: int = 12) -> list[dict[str, Any]]:
         return []
     url = f"{DOCS_SEARCH_BASE}{quote_plus(q)}"
     try:
-        resp = requests.get(url, timeout=timeout, headers={"User-Agent": "DazBot/2.0"})
+        resp = _HTTP.get(url, timeout=timeout, headers={"User-Agent": "DazBot/2.0"})
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
         results: list[dict[str, Any]] = []

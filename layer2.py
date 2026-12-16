@@ -6,6 +6,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
+
+_ORIG_REQUESTS_POST = requests.post
+_ORIG_REQUESTS_GET = requests.get
+_HTTP = requests.Session()
+_HTTP.mount("https://", HTTPAdapter(pool_connections=10, pool_maxsize=20))
 
 from db import Database
 from docs_lookup import build_methods_export_text, search_bot_api_docs
@@ -347,7 +353,8 @@ class Layer2Executor:
 
     def _download_telegram_file(self, file_id: str) -> tuple[bytes | None, str, str | None]:
         try:
-            info_resp = requests.get(
+            get_fn = _HTTP.get if requests.get is _ORIG_REQUESTS_GET else requests.get
+            info_resp = get_fn(
                 f"https://api.telegram.org/bot{self.bot_token}/getFile",
                 params={"file_id": file_id},
                 timeout=15,
@@ -356,7 +363,7 @@ class Layer2Executor:
             if not info.get("ok") or not (info.get("result") or {}).get("file_path"):
                 return None, "", info.get("description") or "Could not fetch file info from Telegram."
             file_path = info["result"]["file_path"]
-            dl_resp = requests.get(
+            dl_resp = get_fn(
                 f"https://api.telegram.org/file/bot{self.bot_token}/{file_path}",
                 timeout=20,
             )
@@ -368,19 +375,20 @@ class Layer2Executor:
 
     def _call_telegram_api(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         url = f"https://api.telegram.org/bot{self.bot_token}/{method}"
+        post_fn = _HTTP.post if requests.post is _ORIG_REQUESTS_POST else requests.post
         try:
             if method == "setChatPhoto" and isinstance(params.get("photo"), str):
                 img_bytes, fname, dl_err = self._download_telegram_file(params["photo"])
                 if dl_err or not img_bytes:
                     return {"ok": False, "method": method, "params": params, "error": dl_err or "Could not download photo."}
-                resp = requests.post(
+                resp = post_fn(
                     url,
                     data={"chat_id": str(params["chat_id"])},
                     files={"photo": (fname, img_bytes, "image/jpeg")},
                     timeout=25,
                 )
             else:
-                resp = requests.post(url, json=params, timeout=20)
+                resp = post_fn(url, json=params, timeout=20)
             data = resp.json()
         except Exception as exc:
             return {"ok": False, "method": method, "params": params, "error": f"HTTP error: {exc}"}

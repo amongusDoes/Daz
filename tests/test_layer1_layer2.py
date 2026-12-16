@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from db import Database
-from layer1 import _compact_result_for_llm, markdown_to_telegram_html, parse_json_decision
+from layer1 import _compact_result_for_llm, format_execution_reply, markdown_to_telegram_html, parse_json_decision
 from layer2 import Layer2Executor
 
 
@@ -532,7 +532,7 @@ class TestDazV2(unittest.TestCase):
         self.assertEqual(t_res["result"]["filter_user_id"], 777)
 
         with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": {"message_id": 902}}) as mock_api:
-            # Owner update -> must NOT trigger
+            # Owner update -> must NOT fire
             self.executor.run_matching_triggers(-100123, "chat_update", {"chat_id": -100123, "event_user_id": 555, "event_full_name": "Amo"})
             mock_api.assert_not_called()
 
@@ -629,6 +629,38 @@ class TestDazV2(unittest.TestCase):
         # Delete via #id
         d_res = self.executor.execute({"action": "delete_trigger", "trigger_id": f"#{tid}"}, ctx)
         self.assertTrue(d_res["ok"])
+        self.assertEqual(len(self.db.list_event_triggers(-100123)), 0)
+
+    def test_fast_confirm_reply_skips_second_llm_and_cache_invalidation(self) -> None:
+        # Fast-path actions should NOT call_llm
+        with patch("layer1.call_llm") as mock_llm:
+            r1 = format_execution_reply("https://fake", "pin this", {"ok": True, "method": "pinChatMessage"})
+            r2 = format_execution_reply("https://fake", "delete #4", {"ok": True, "method": "delete_trigger"})
+            r3 = format_execution_reply("https://fake", "react fire", {"ok": True, "method": "setMessageReaction", "params": {"reaction": [{"emoji": "🔥"}]}})
+            self.assertEqual(r1, "Pinned.")
+            self.assertEqual(r2, "Deleted that trigger.")
+            self.assertEqual(r3, "Reacted with 🔥.")
+            mock_llm.assert_not_called()
+
+        # Info/list actions MUST still call_llm
+        with patch("layer1.call_llm", return_value="Admins: Amo") as mock_llm:
+            r_info = format_execution_reply("https://fake", "who are admins", {"ok": True, "method": "getChatAdministrators", "result": []})
+            self.assertEqual(r_info, "Admins: Amo")
+            mock_llm.assert_called_once()
+
+        # Trigger cache invalidation check
+        ctx = {"chat_id": -100123, "sender_id": 555}
+        t = self.executor.execute(
+            {
+                "action": "create_trigger",
+                "title": "Cached trigger",
+                "event_type": "join",
+                "task": {"action": "remind", "text": "hi"},
+            },
+            ctx,
+        )
+        self.assertEqual(len(self.db.list_event_triggers(-100123)), 1)
+        self.executor.execute({"action": "delete_trigger", "trigger_id": t["result"]["trigger_id"]}, ctx)
         self.assertEqual(len(self.db.list_event_triggers(-100123)), 0)
 
 if __name__ == "__main__":

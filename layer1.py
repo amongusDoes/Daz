@@ -7,6 +7,11 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 import requests
+from requests.adapters import HTTPAdapter
+
+_HTTP = requests.Session()
+_HTTP.mount("https://", HTTPAdapter(pool_connections=10, pool_maxsize=20))
+_HTTP.mount("http://", HTTPAdapter(pool_connections=5, pool_maxsize=10))
 
 from docs_lookup import format_core_methods_for_prompt
 
@@ -70,16 +75,16 @@ def call_llm(base_url: str, prompt: str, api_key: str = "", model: str = "gpt-4o
         params[target_key] = prompt
         clean_url = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
 
-        resp = requests.get(clean_url, params=params, headers=headers, timeout=timeout)
+        resp = _HTTP.get(clean_url, params=params, headers=headers, timeout=timeout)
         if resp.status_code in (400, 404, 405, 414, 415, 422):
-            resp = requests.post(clean_url, json=params, headers=headers, timeout=timeout)
+            resp = _HTTP.post(clean_url, json=params, headers=headers, timeout=timeout)
             if resp.status_code in (400, 404, 405, 415, 422):
-                resp = requests.post(clean_url, data=params, headers=headers, timeout=timeout)
+                resp = _HTTP.post(clean_url, data=params, headers=headers, timeout=timeout)
     else:
         url = base_url.rstrip("/")
         if not url.endswith("/chat/completions"):
             url = f"{url}/chat/completions"
-        resp = requests.post(
+        resp = _HTTP.post(
             url,
             json={
                 "model": model or "gpt-4o-mini",
@@ -239,6 +244,107 @@ def _compact_result_for_llm(exec_result: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
+_FAST_CONFIRM_METHODS = {
+    "remember",
+    "forget",
+    "create_trigger",
+    "edit_trigger",
+    "delete_trigger",
+    "schedule_job",
+    "cancel_job",
+    "set_chat_mode",
+    "save_command",
+    "pinChatMessage",
+    "unpinChatMessage",
+    "deleteMessage",
+    "deleteEphemeralMessage",
+    "banChatMember",
+    "unbanChatMember",
+    "approveChatJoinRequest",
+    "declineChatJoinRequest",
+    "promoteChatMember",
+    "restrictChatMember",
+    "setChatTitle",
+    "setChatDescription",
+    "setChatPhoto",
+    "deleteChatPhoto",
+    "setMyName",
+    "setMyDescription",
+    "setMessageReaction",
+}
+
+
+def _fast_confirm_reply(exec_result: dict[str, Any]) -> str | None:
+    """Instant 0ms confirmation for deterministic actions without an extra LLM round-trip."""
+    method = str(exec_result.get("method") or "")
+    if method not in _FAST_CONFIRM_METHODS:
+        return None
+    if method == "remember":
+        return f"Got it, I'll remember that."
+    if method == "forget":
+        return "Forgot that."
+    if method == "create_trigger":
+        return "Got it — trigger is set."
+    if method == "edit_trigger":
+        return "Updated that trigger."
+    if method == "delete_trigger":
+        return "Deleted that trigger."
+    if method == "schedule_job":
+        return "Scheduled — I'll handle it when it's due."
+    if method == "cancel_job":
+        return "Cancelled that scheduled task."
+    if method == "set_chat_mode":
+        res = exec_result.get("result") or {}
+        mode = res.get("response_mode")
+        if mode == "off":
+            return "Muted."
+        if mode == "mention_only":
+            return "Got it — I'll only reply when mentioned or replied to."
+        if mode == "smart":
+            return "Got it — watching messages in smart mode."
+        return "Updated chat mode."
+    if method == "save_command":
+        trig = exec_result.get("trigger") or "command"
+        return f"Saved `{trig}`."
+    if method == "setMessageReaction":
+        params = exec_result.get("params") or {}
+        react = params.get("reaction")
+        if isinstance(react, list) and react and isinstance(react[0], dict) and react[0].get("emoji"):
+            return f"Reacted with {react[0]['emoji']}."
+        return "Reacted."
+    if method == "pinChatMessage":
+        return "Pinned."
+    if method == "unpinChatMessage":
+        return "Unpinned."
+    if method in {"deleteMessage", "deleteEphemeralMessage"}:
+        return "Deleted."
+    if method == "banChatMember":
+        return "Banned."
+    if method == "unbanChatMember":
+        return "Unbanned."
+    if method == "approveChatJoinRequest":
+        return "Approved join request."
+    if method == "declineChatJoinRequest":
+        return "Declined join request."
+    if method == "promoteChatMember":
+        return "Updated permissions."
+    if method == "restrictChatMember":
+        return "Updated member restrictions."
+    if method == "setChatTitle":
+        return "Updated group title."
+    if method == "setChatDescription":
+        return "Updated group description."
+    if method == "setChatPhoto":
+        return "Updated group photo."
+    if method == "deleteChatPhoto":
+        return "Removed group photo."
+    if method == "setMyName":
+        return "Updated my name."
+    if method == "setMyDescription":
+        return "Updated my description."
+    return None
+
+
 def format_execution_reply(
     base_url: str,
     user_text: str,
@@ -254,6 +360,10 @@ def format_execution_reply(
     if not ok:
         # Never let the LLM turn an error into a fake success
         return f"Couldn't run `{method}`: {err}" if method else f"Action failed: {err}"
+
+    fast = _fast_confirm_reply(exec_result)
+    if fast is not None:
+        return fast
 
     compact_res = _compact_result_for_llm(exec_result)
     prompt = (

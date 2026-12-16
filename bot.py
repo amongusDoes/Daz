@@ -112,12 +112,16 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
     bot_id = getattr(bot, "id", None)
     recent_summary = [
         {
-            "message_id": m["message_id"],
-            "user_id": m.get("user_id"),
-            "is_self": bool(bot_id and m.get("user_id") == bot_id),
-            "username": f"@{m['username']}" if m.get("username") else "",
-            "text": (m.get("text") or "")[:200],
-            "has_file": bool(m.get("file_id")),
+            k: v
+            for k, v in {
+                "message_id": m["message_id"],
+                "user_id": m.get("user_id"),
+                "is_self": True if (bot_id and m.get("user_id") == bot_id) else None,
+                "username": f"@{m['username']}" if m.get("username") else None,
+                "text": (m.get("text") or "")[:200] or None,
+                "has_file": True if m.get("file_id") else None,
+            }.items()
+            if v is not None
         }
         for m in prev_msgs[-8:]
     ]
@@ -147,19 +151,27 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
         "chat_settings": chat_settings or {},
         "known_users": [
             {
-                "user_id": u["user_id"],
-                "username": f"@{u['username']}" if u.get("username") else "",
-                "full_name": u.get("full_name") or "",
+                k: v
+                for k, v in {
+                    "user_id": u["user_id"],
+                    "username": f"@{u['username']}" if u.get("username") else None,
+                    "full_name": u.get("full_name") or None,
+                }.items()
+                if v is not None
             }
             for u in (db.list_known_users(chat.id, limit=20) if chat else [])
         ],
         "active_triggers": [
             {
-                "id": t["id"],
-                "title": t["title"],
-                "event_type": t["event_type"],
-                "filter_text": t.get("filter_text", ""),
-                "filter_user_id": t.get("filter_user_id"),
+                k: v
+                for k, v in {
+                    "id": t["id"],
+                    "title": t["title"],
+                    "event_type": t["event_type"],
+                    "filter_text": t.get("filter_text") or None,
+                    "filter_user_id": t.get("filter_user_id"),
+                }.items()
+                if v is not None
             }
             for t in (db.list_event_triggers(chat.id)[:15] if chat else [])
         ],
@@ -597,7 +609,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
     if directly_addressed:
-        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+        async def _send_typing() -> None:
+            try:
+                await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+            except Exception:
+                pass
+        asyncio.create_task(_send_typing())
     try:
         result = await asyncio.to_thread(_run_two_layer_turn, text, ctx_snapshot, db, executor)
     except Exception as exc:
