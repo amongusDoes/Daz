@@ -24,6 +24,8 @@ from db import Database
 from docs_lookup import build_methods_export_text
 from layer1 import build_layer1_prompt, call_llm, format_execution_reply, markdown_to_telegram_html, parse_json_decision
 from layer2 import Layer2Executor
+from learning import apply_draft_to_memories, distill_conversation_to_draft, format_draft_for_review
+from public_chat_reader import extract_tme_s_urls, fetch_public_telegram_preview
 from retrieval import filter_dynamic_items, score_text, select_relevant_memories, select_relevant_messages
 
 load_dotenv()
@@ -511,6 +513,127 @@ async def cmd_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)[:TELEGRAM_MAX_LEN]), parse_mode=ParseMode.HTML)
 
 
+
+async def cmd_learn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    chat_id = update.effective_chat.id
+    db: Database = context.bot_data["db"]
+    args = context.args or []
+    sub = args[0].lower() if args else "status"
+
+    if sub in {"on", "enable", "start"}:
+        db.set_chat_settings(chat_id, learning_mode=True)
+        await update.message.reply_text(
+            "Learning mode is **ON** for this chat. I'll observe conversations without auto-saving anything.\n"
+            "Run `/learn review` anytime to organize what I've seen into a reviewable draft.",
+            parse_mode="Markdown",
+        )
+        return
+
+    if sub in {"off", "disable", "stop"}:
+        db.set_chat_settings(chat_id, learning_mode=False)
+        await update.message.reply_text("Learning mode is OFF for this chat.")
+        return
+
+    if sub in {"review", "digest", "organize"}:
+        msgs = db.get_messages_for_learning(chat_id, limit=100)
+        if not msgs:
+            await update.message.reply_text("No new messages to organize since the last review.")
+            return
+        await update.message.reply_text(f"Organizing {len(msgs)} observed message(s) into a draft for your review...")
+        chat_title = getattr(update.effective_chat, "title", None) or "current chat"
+        draft_data = await asyncio.to_thread(
+            distill_conversation_to_draft, AI_BASE_URL, msgs, chat_title, AI_API_KEY, AI_MODEL
+        )
+        draft = db.create_learning_draft(
+            chat_id,
+            source_label=chat_title,
+            summary=draft_data.get("summary", ""),
+            draft_data=draft_data,
+            created_by=update.effective_user.id if update.effective_user else None,
+        )
+        db.set_chat_settings(chat_id, last_learned_msg_id=msgs[-1]["message_id"])
+        text = format_draft_for_review(draft)[:TELEGRAM_MAX_LEN]
+        try:
+            await update.message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
+        except Exception:
+            await update.message.reply_text(text)
+        return
+
+    if sub in {"url", "train", "read"} and len(args) >= 2:
+        target = args[1]
+        await update.message.reply_text(f"Reading public preview `{target}` without joining...", parse_mode="Markdown")
+        preview = await asyncio.to_thread(fetch_public_telegram_preview, target)
+        if not preview.get("ok"):
+            await update.message.reply_text(preview.get("error", "Could not read that public chat."))
+            return
+        draft_data = await asyncio.to_thread(
+            distill_conversation_to_draft,
+            AI_BASE_URL,
+            preview["messages"],
+            f"{preview.get('title', '')} ({preview.get('url', '')})",
+            AI_API_KEY,
+            AI_MODEL,
+        )
+        draft = db.create_learning_draft(
+            chat_id,
+            source_label=preview.get("url", target),
+            summary=draft_data.get("summary", ""),
+            draft_data=draft_data,
+            created_by=update.effective_user.id if update.effective_user else None,
+        )
+        text = format_draft_for_review(draft)[:TELEGRAM_MAX_LEN]
+        try:
+            await update.message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
+        except Exception:
+            await update.message.reply_text(text)
+        return
+
+    if sub == "drafts":
+        drafts = db.list_learning_drafts(chat_id, status="pending", limit=10)
+        if not drafts:
+            await update.message.reply_text("No pending learning drafts.")
+            return
+        lines = ["**Pending Learning Drafts**"]
+        for d in drafts:
+            lines.append(f"• `#{d['id']}` ({d['source_label']}): {d['summary'][:120]}")
+        lines.append("\nRun `/learn approve <id>` to save or `/learn reject <id>` to discard.")
+        await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)[:TELEGRAM_MAX_LEN]), parse_mode=ParseMode.HTML)
+        return
+
+    if sub == "approve" and len(args) >= 2 and args[1].lstrip("#").isdigit():
+        did = int(args[1].lstrip("#"))
+        draft = db.get_learning_draft(chat_id, did)
+        if not draft:
+            await update.message.reply_text(f"Draft #{did} not found.")
+            return
+        saved_n = apply_draft_to_memories(db, chat_id, draft)
+        await update.message.reply_text(f"Approved Draft #{did} and saved {saved_n} item(s) to my knowledgebase.")
+        return
+
+    if sub == "reject" and len(args) >= 2 and args[1].lstrip("#").isdigit():
+        did = int(args[1].lstrip("#"))
+        ok = db.update_learning_draft_status(chat_id, did, "rejected")
+        await update.message.reply_text(f"Discarded Draft #{did}." if ok else f"Draft #{did} not found.")
+        return
+
+    settings = db.get_chat_settings(chat_id, is_private=(update.effective_chat.type == ChatType.PRIVATE))
+    unreviewed = len(db.get_messages_for_learning(chat_id, limit=100))
+    pending = len(db.list_learning_drafts(chat_id, status="pending", limit=20))
+    status_str = "ON" if settings.get("learning_mode") else "OFF"
+    await update.message.reply_text(
+        f"Learning mode: **{status_str}**\n"
+        f"Unreviewed messages: `{unreviewed}` | Pending drafts: `{pending}`\n\n"
+        "Commands:\n"
+        "• `/learn on` / `/learn off`\n"
+        "• `/learn review` — organize observed chat into a draft\n"
+        "• `/learn url https://t.me/s/<username>` — train from a public chat without joining\n"
+        "• `/learn drafts` | `/learn approve <id>` | `/learn reject <id>`",
+        parse_mode="Markdown",
+    )
+
+
 async def cmd_delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.effective_chat or not _is_authorized(update):
         return
@@ -586,6 +709,45 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         if eph_uid:
             out["ephemeral_user_id"] = eph_uid
         return out
+
+    if decision.get("action") == "review_learning":
+        msgs = db.get_messages_for_learning(chat_id, limit=100)
+        if not msgs:
+            return {"reply": "No new observed messages to organize yet."}
+        draft_data = distill_conversation_to_draft(AI_BASE_URL, msgs, "current chat", AI_API_KEY, AI_MODEL)
+        draft = db.create_learning_draft(
+            chat_id,
+            source_label="current chat",
+            summary=draft_data.get("summary", ""),
+            draft_data=draft_data,
+            created_by=ctx_snapshot.get("sender_id"),
+        )
+        db.set_chat_settings(chat_id, last_learned_msg_id=msgs[-1]["message_id"])
+        return {"reply": format_draft_for_review(draft)}
+
+    if decision.get("action") == "train_public_chat":
+        url = str(decision.get("url") or "").strip()
+        if not url:
+            urls = extract_tme_s_urls(user_text)
+            url = urls[0] if urls else ""
+        preview = fetch_public_telegram_preview(url)
+        if not preview.get("ok"):
+            return {"reply": preview.get("error", "Could not read that public chat.")}
+        draft_data = distill_conversation_to_draft(
+            AI_BASE_URL,
+            preview["messages"],
+            f"{preview.get('title', '')} ({preview.get('url', '')})",
+            AI_API_KEY,
+            AI_MODEL,
+        )
+        draft = db.create_learning_draft(
+            chat_id,
+            source_label=preview.get("url", url),
+            summary=draft_data.get("summary", ""),
+            draft_data=draft_data,
+            created_by=ctx_snapshot.get("sender_id"),
+        )
+        return {"reply": format_draft_for_review(draft)}
 
     exec_res = executor.execute(decision, ctx_snapshot)
     if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
@@ -890,6 +1052,7 @@ def main() -> None:
     app.add_handler(CommandHandler("cancel_job", cmd_cancel_job))
     app.add_handler(CommandHandler("triggers", cmd_triggers))
     app.add_handler(CommandHandler("delete_trigger", cmd_delete_trigger))
+    app.add_handler(CommandHandler("learn", cmd_learn))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, handle_message))
