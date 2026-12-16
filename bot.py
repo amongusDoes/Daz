@@ -24,6 +24,7 @@ from db import Database
 from docs_lookup import build_methods_export_text
 from layer1 import build_layer1_prompt, call_llm, format_execution_reply, markdown_to_telegram_html, parse_json_decision
 from layer2 import Layer2Executor
+from retrieval import filter_dynamic_items, score_text, select_relevant_memories, select_relevant_messages
 
 load_dotenv()
 
@@ -84,7 +85,7 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
     chat = update.effective_chat
     user = update.effective_user
 
-    recent = db.get_recent_messages(chat.id, limit=8) if chat else []
+    recent = db.get_recent_messages(chat.id, limit=60) if chat else []
     # Previous message before the current user command
     prev_msgs = [m for m in recent if msg and m["message_id"] < msg.message_id]
     prev_msg_id = prev_msgs[-1]["message_id"] if prev_msgs else None
@@ -110,8 +111,16 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
     pending_joins = db.get_pending_join_requests(chat.id) if chat else []
 
     bot_id = getattr(bot, "id", None)
-    recent_summary = [
-        {
+    cur_text = (msg.text or msg.caption or "") if msg else ""
+    reply_text = (reply_msg.text or reply_msg.caption or "")[:300] if reply_msg else ""
+    retrieval_query = f"{cur_text} {reply_text}".strip()
+
+    latest_msgs, recalled_msgs = select_relevant_messages(
+        retrieval_query, prev_msgs, always_recent=6, max_recalled=4
+    )
+
+    def _compact_msg(m: dict[str, Any]) -> dict[str, Any]:
+        return {
             k: v
             for k, v in {
                 "message_id": m["message_id"],
@@ -123,11 +132,47 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
             }.items()
             if v is not None
         }
-        for m in prev_msgs[-8:]
-    ]
-    reply_text = (reply_msg.text or reply_msg.caption or "")[:300] if reply_msg else ""
 
-    return {
+    recent_summary = [_compact_msg(m) for m in latest_msgs]
+    recalled_summary = [_compact_msg(m) for m in recalled_msgs]
+
+    # Dynamic context loading: only include relevant known_users, triggers, and jobs
+    active_user_ids = {
+        uid for uid in (
+            user.id if user else None,
+            reply_msg.from_user.id if reply_msg and reply_msg.from_user else None,
+            *(m.get("user_id") for m in latest_msgs),
+            *(m.get("user_id") for m in recalled_msgs),
+        ) if uid
+    }
+    all_users = db.list_known_users(chat.id, limit=40) if chat else []
+    relevant_users = [
+        u for u in all_users
+        if u["user_id"] in active_user_ids
+        or score_text(retrieval_query, f"{u.get('username') or ''} {u.get('full_name') or ''}") >= 0.2
+    ][:10]
+
+    all_triggers = db.list_event_triggers(chat.id) if chat else []
+    relevant_triggers = filter_dynamic_items(
+        retrieval_query,
+        all_triggers,
+        text_fn=lambda t: f"{t.get('title', '')} {t.get('event_type', '')} {t.get('filter_text', '')}",
+        intent_keywords={"trigger", "triggers", "auto", "join", "leave", "welcome", "approve", "rule", "event", "delete", "edit"},
+        max_when_relevant=12,
+        max_when_idle=2,
+    )
+
+    all_jobs = db.list_scheduled_jobs(chat.id) if chat else []
+    relevant_jobs = filter_dynamic_items(
+        retrieval_query,
+        all_jobs,
+        text_fn=lambda j: f"{j.get('title', '')}",
+        intent_keywords={"job", "jobs", "remind", "reminder", "schedule", "scheduled", "timer", "cancel", "task", "tasks"},
+        max_when_relevant=10,
+        max_when_idle=2,
+    )
+
+    snap: dict[str, Any] = {
         "self_bot_id": bot_id,
         "self_bot_username": f"@{bot.username}" if bot and getattr(bot, "username", None) else "",
         "self_bot_name": getattr(bot, "first_name", None) or "Daz",
@@ -159,7 +204,7 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
                 }.items()
                 if v is not None
             }
-            for u in (db.list_known_users(chat.id, limit=20) if chat else [])
+            for u in relevant_users
         ],
         "active_triggers": [
             {
@@ -173,15 +218,18 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
                 }.items()
                 if v is not None
             }
-            for t in (db.list_event_triggers(chat.id)[:15] if chat else [])
+            for t in relevant_triggers
         ],
         "active_jobs": [
             {"id": j["id"], "title": j["title"], "next_run_at": str(j.get("next_run_at", ""))}
-            for j in (db.list_scheduled_jobs(chat.id)[:10] if chat else [])
+            for j in relevant_jobs
         ],
         "recent_messages": recent_summary,
         "pending_join_requests": pending_joins[:5],
     }
+    if recalled_summary:
+        snap["recalled_messages"] = recalled_summary
+    return snap
 
 
 def _record_incoming_update(update: Update, db: Database) -> bool:
@@ -477,9 +525,21 @@ async def cmd_delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor) -> dict:
     chat_id = ctx_snapshot["chat_id"]
-    saved = db.list_saved_commands()
+    query_with_reply = f"{user_text} {ctx_snapshot.get('reply_text', '')}".strip()
+    all_saved = db.list_saved_commands()
+    saved = filter_dynamic_items(
+        query_with_reply,
+        all_saved,
+        text_fn=lambda c: f"{c.get('trigger', '')} {c.get('method', '')} {c.get('description', '')}",
+        intent_keywords={"command", "commands", "saved", "run", "export", "methods"},
+        max_when_relevant=15,
+        max_when_idle=3,
+    )
     history = db.get_chat_history(chat_id, limit=8)
-    memories = db.list_memories(chat_id)
+    all_memories = db.list_memories(chat_id)
+    memories = select_relevant_memories(query_with_reply, all_memories, max_items=12)
+    sender_label = ctx_snapshot.get("sender_name") or ctx_snapshot.get("sender_username") or "User"
+    user_role = f"User ({sender_label})" if ctx_snapshot.get("chat_type") in ("group", "supergroup") else "User" 
 
     prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories)
     raw_decision = call_llm(AI_BASE_URL, prompt, api_key=AI_API_KEY, model=AI_MODEL)
@@ -511,7 +571,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 ctx_snapshot,
             )
         reply = str(decision.get("reply") or "").strip() or "I'm not sure how to respond to that."
-        db.append_chat_history(chat_id, "User", user_text)
+        db.append_chat_history(chat_id, user_role, user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
         out: dict[str, Any] = {"reply": reply}
         eph = executor._extract_ephemeral_seconds(decision)
@@ -539,7 +599,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         return {"ignore": True}
 
     reply = format_execution_reply(AI_BASE_URL, user_text, exec_res, api_key=AI_API_KEY, model=AI_MODEL)
-    db.append_chat_history(chat_id, "User", user_text)
+    db.append_chat_history(chat_id, user_role, user_text)
     db.append_chat_history(chat_id, "Assistant", reply)
     return {"reply": reply}
 
