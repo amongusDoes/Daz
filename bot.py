@@ -145,6 +145,14 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
         "photo_file_id": photo_file_id,
         "directly_addressed": directly_addressed,
         "chat_settings": chat_settings or {},
+        "known_users": [
+            {
+                "user_id": u["user_id"],
+                "username": f"@{u['username']}" if u.get("username") else "",
+                "full_name": u.get("full_name") or "",
+            }
+            for u in (db.list_known_users(chat.id, limit=20) if chat else [])
+        ],
         "recent_messages": recent_summary,
         "pending_join_requests": pending_joins[:5],
     }
@@ -224,6 +232,16 @@ async def _scheduler_loop(app: Application) -> None:
                     await asyncio.to_thread(executor.execute, job["task"], job_ctx)
                 except Exception:
                     logger.exception("Scheduled job %s failed", job.get("id"))
+            due_deletes = await asyncio.to_thread(db.claim_due_deletes, 20)
+            for d in due_deletes:
+                try:
+                    await asyncio.to_thread(
+                        executor._call_telegram_api,
+                        "deleteMessage",
+                        {"chat_id": d["chat_id"], "message_id": d["message_id"]},
+                    )
+                except Exception:
+                    logger.exception("Ephemeral delete failed for msg %s", d.get("message_id"))
         except asyncio.CancelledError:
             break
         except Exception:
@@ -273,10 +291,19 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "event_full_name": user.full_name or "there",
         "event_text": "",
     }
-    if old_st in {"left", "kicked"} and new_st in {"member", "administrator"}:
+    old_is_member = old_st in {"member", "administrator", "creator"} or (
+        old_st == "restricted" and bool(getattr(cmu.old_chat_member, "is_member", False))
+    )
+    new_is_member = new_st in {"member", "administrator", "creator"} or (
+        new_st == "restricted" and bool(getattr(cmu.new_chat_member, "is_member", False))
+    )
+    if not old_is_member and new_is_member:
         await asyncio.to_thread(_run_matching_triggers, cmu.chat.id, "join", ev_ctx, db, executor)
-    elif new_st in {"left", "kicked"} and old_st not in {"left", "kicked"}:
+    elif old_is_member and not new_is_member:
         await asyncio.to_thread(_run_matching_triggers, cmu.chat.id, "leave", ev_ctx, db, executor)
+    elif old_st != new_st:
+        ev_ctx["event_text"] = f"{old_st} -> {new_st}"
+        await asyncio.to_thread(_run_matching_triggers, cmu.chat.id, "chat_update", ev_ctx, db, executor)
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -460,7 +487,11 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         reply = str(decision.get("reply") or "").strip() or "I'm not sure how to respond to that."
         db.append_chat_history(chat_id, "User", user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
-        return {"reply": reply}
+        out: dict[str, Any] = {"reply": reply}
+        eph = executor._extract_ephemeral_seconds(decision)
+        if eph:
+            out["ephemeral_seconds"] = eph
+        return out
 
     exec_res = executor.execute(decision, ctx_snapshot)
     if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
@@ -494,9 +525,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     text = (msg.text or msg.caption or "").strip()
-    if not text:
-        return
-
     executor: Layer2Executor = context.bot_data["executor"]
     ev_ctx = {
         "chat_id": chat.id,
@@ -508,6 +536,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "event_text": text,
     }
     await asyncio.to_thread(_run_matching_triggers, chat.id, "message", ev_ctx, db, executor)
+
+    if not text:
+        return
 
     if not _is_authorized(update):
         return
@@ -561,6 +592,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     reply = result.get("reply", "")
+    eph_sec = result.get("ephemeral_seconds")
     first_sent = None
     for i in range(0, len(reply), TELEGRAM_MAX_LEN):
         chunk = reply[i : i + TELEGRAM_MAX_LEN]
@@ -568,6 +600,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             sent = await msg.reply_text(markdown_to_telegram_html(chunk), parse_mode=ParseMode.HTML)
         except Exception:
             sent = await msg.reply_text(chunk)
+        if eph_sec and sent is not None:
+            executor.schedule_ephemeral_delete(chat.id, sent.message_id, int(eph_sec))
         if first_sent is None:
             first_sent = sent
     if first_sent is not None:
@@ -730,7 +764,7 @@ def main() -> None:
     app.add_handler(CommandHandler("delete_trigger", cmd_delete_trigger))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
-    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.CAPTION | filters.PHOTO) & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, handle_message))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.StatusUpdate.ALL, handle_status_update))
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND, handle_edited_message))
 

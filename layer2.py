@@ -1,5 +1,6 @@
 import html
 import logging
+import threading
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,6 +14,21 @@ from layer1 import markdown_to_telegram_html
 logger = logging.getLogger("Daz.Layer2")
 
 
+
+EPHEMERAL_SEND_METHODS = {
+    "sendMessage",
+    "sendPhoto",
+    "sendVideo",
+    "sendAnimation",
+    "sendDocument",
+    "sendSticker",
+    "sendVoice",
+    "sendAudio",
+    "sendPoll",
+    "sendLocation",
+    "copyMessage",
+    "forwardMessage",
+}
 
 REACTION_FALLBACKS: dict[str, str] = {
     "😂": "🤣",
@@ -36,6 +52,46 @@ class Layer2Executor:
     def __init__(self, bot_token: str, db: Database) -> None:
         self.bot_token = bot_token.strip()
         self.db = db
+
+    @staticmethod
+    def _extract_ephemeral_seconds(decision: dict[str, Any], params: dict[str, Any] | None = None) -> int | None:
+        raw_val = None
+        if isinstance(params, dict):
+            for k in ("ephemeral_seconds", "delete_after_seconds", "auto_delete_seconds", "ttl_seconds"):
+                if k in params:
+                    val = params.pop(k)
+                    if raw_val is None and val is not None:
+                        raw_val = val
+        if raw_val is None:
+            for k in ("ephemeral_seconds", "delete_after_seconds", "auto_delete_seconds"):
+                if decision.get(k) is not None:
+                    raw_val = decision.get(k)
+                    break
+        if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool) and raw_val > 0:
+            return int(raw_val)
+        if isinstance(raw_val, str) and raw_val.strip().isdigit() and int(raw_val.strip()) > 0:
+            return int(raw_val.strip())
+        return None
+
+    def schedule_ephemeral_delete(self, chat_id: int, message_id: int, delay_seconds: int) -> None:
+        delay = max(1, int(delay_seconds))
+        delete_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
+        self.db.schedule_message_delete(chat_id, message_id, delete_at)
+        if delay <= 15:
+            t = threading.Timer(delay, self._delete_ephemeral_now, args=(chat_id, message_id))
+            t.daemon = True
+            t.start()
+
+    def _delete_ephemeral_now(self, chat_id: int, message_id: int) -> None:
+        try:
+            self._call_telegram_api("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+        except Exception:
+            logger.exception("Ephemeral delete failed for chat=%s msg=%s", chat_id, message_id)
+        finally:
+            try:
+                self.db.remove_scheduled_delete(chat_id, message_id)
+            except Exception:
+                pass
 
     def _resolve_params(self, method: str, raw_params: dict[str, Any], ctx: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
         params = dict(raw_params or {})
@@ -68,12 +124,12 @@ class Layer2Executor:
                 if not reply_uid:
                     return params, "No replied-to user found. Reply to the user's message first."
                 params["chat_id"] = reply_uid
-            elif raw_cid.startswith("@"):
-                found = self.db.find_user_by_username(chat_id, raw_cid)
-                if found:
-                    params["chat_id"] = found["user_id"]
             elif raw_cid.lstrip("-").isdigit():
                 params["chat_id"] = int(raw_cid)
+            else:
+                found = self.db.find_user(chat_id, raw_cid)
+                if found:
+                    params["chat_id"] = found["user_id"]
 
         def _resolve_msg_ref(val: Any) -> tuple[Any, str | None]:
             if isinstance(val, int):
@@ -122,6 +178,15 @@ class Layer2Executor:
                 if not resolved:
                     return val, f"Could not find message {n} steps back in recent chat history."
                 return resolved, None
+            if token.startswith("USER_MESSAGE:"):
+                target_ref = val.strip().split(":", 1)[1].strip()
+                found = self.db.find_user(chat_id, target_ref)
+                if not found:
+                    return val, f"Could not find user '{target_ref}' in this chat yet."
+                resolved = self.db.get_previous_user_message_id(chat_id, found["user_id"], ctx.get("current_message_id"), 1)
+                if not resolved:
+                    return val, f"No recent message from '{target_ref}' found in chat history."
+                return resolved, None
             if token.lstrip("-").isdigit():
                 return int(token), None
             return val, None
@@ -159,13 +224,13 @@ class Layer2Executor:
                 if not pending:
                     return params, "No pending join requests recorded for this group."
                 params["user_id"] = pending[0]["user_id"]
-            elif token.startswith("@"):
-                found = self.db.find_user_by_username(chat_id, token)
+            elif token.lstrip("-").isdigit():
+                params["user_id"] = int(token)
+            else:
+                found = self.db.find_user(chat_id, token)
                 if not found:
                     return params, f"I haven't seen {token} in this chat yet, so I don't have their numeric user ID."
                 params["user_id"] = found["user_id"]
-            elif token.lstrip("-").isdigit():
-                params["user_id"] = int(token)
 
         # Resolve photo placeholder for setChatPhoto
         if method == "setChatPhoto":
@@ -298,8 +363,13 @@ class Layer2Executor:
             flt = str(trig.get("filter_text") or "").strip().lower()
             if flt and flt not in ev_text:
                 continue
+            run_ctx = dict(event_ctx)
+            if ev_uid is not None:
+                run_ctx["sender_id"] = ev_uid
+            if run_ctx.get("event_message_id") is not None:
+                run_ctx["current_message_id"] = run_ctx["event_message_id"]
             try:
-                self.execute(trig["task"], event_ctx)
+                self.execute(trig["task"], run_ctx)
                 executed += 1
             except Exception:
                 logger.exception("Trigger %s (%s) execution failed", trig.get("id"), event_type)
@@ -331,7 +401,11 @@ class Layer2Executor:
             text = str(decision.get("text") or decision.get("message") or "").strip()
             if not text:
                 return {"ok": False, "action": action, "method": "remind", "error": "Missing reminder text."}
-            return self.execute({"action": "tg_api", "method": "sendMessage", "params": {"text": text}}, ctx)
+            ephemeral_sec = self._extract_ephemeral_seconds(decision)
+            rem_params: dict[str, Any] = {"text": text}
+            if ephemeral_sec:
+                rem_params["ephemeral_seconds"] = ephemeral_sec
+            return self.execute({"action": "tg_api", "method": "sendMessage", "params": rem_params}, ctx)
 
         if action == "schedule_job":
             title = str(decision.get("title") or "Scheduled task").strip()
@@ -418,15 +492,13 @@ class Layer2Executor:
                         if not ctx.get("reply_user_id"):
                             return {"ok": False, "action": action, "method": "create_trigger", "error": "No replied-to user found to filter this trigger."}
                         resolved_fuid = int(ctx["reply_user_id"])
-                    elif tok.startswith("@"):
-                        found = self.db.find_user_by_username(ctx["chat_id"], tok)
-                        if not found:
-                            return {"ok": False, "action": action, "method": "create_trigger", "error": f"Could not find {tok} in recent chat members yet. Have them send a message or reply to them first."}
-                        resolved_fuid = int(found["user_id"])
                     elif tok.lstrip("-").isdigit():
                         resolved_fuid = int(tok)
                     else:
-                        return {"ok": False, "action": action, "method": "create_trigger", "error": f"Could not resolve target user '{tok}' for trigger. Use a @username, numeric user_id, or reply to their message."}
+                        found = self.db.find_user(ctx["chat_id"], tok)
+                        if not found:
+                            return {"ok": False, "action": action, "method": "create_trigger", "error": f"Could not find {tok} in recent chat members yet. Have them send a message or reply to them first."}
+                        resolved_fuid = int(found["user_id"])
             title = str(decision.get("title") or f"On {event_type}").strip()
             filter_text = str(decision.get("filter_text") or "").strip()
             if event_type == "message" and not filter_text and resolved_fuid is None:
@@ -521,9 +593,10 @@ class Layer2Executor:
 
         if action == "tg_api":
             method = str(decision.get("method") or "").strip()
-            raw_params = decision.get("params") if isinstance(decision.get("params"), dict) else {}
+            raw_params = dict(decision.get("params")) if isinstance(decision.get("params"), dict) else {}
             if not method:
                 return {"ok": False, "action": action, "error": "Missing Bot API method name."}
+            ephemeral_sec = self._extract_ephemeral_seconds(decision, raw_params)
             resolved_params, err = self._resolve_params(method, raw_params, ctx)
             if err:
                 return {"ok": False, "action": action, "method": method, "error": err}
@@ -555,6 +628,14 @@ class Layer2Executor:
                 uid = resolved_params.get("user_id")
                 if isinstance(uid, int):
                     self.db.remove_join_request(ctx["chat_id"], uid)
+            # Schedule ephemeral auto-delete if requested
+            if res.get("ok") and ephemeral_sec and method in EPHEMERAL_SEND_METHODS:
+                res_obj = res.get("result")
+                sent_mid = res_obj.get("message_id") if isinstance(res_obj, dict) else None
+                target_cid = resolved_params.get("chat_id", ctx["chat_id"])
+                if isinstance(sent_mid, int) and isinstance(target_cid, int):
+                    self.schedule_ephemeral_delete(target_cid, sent_mid, ephemeral_sec)
+                    res["ephemeral_seconds"] = ephemeral_sec
             return res
 
         if action == "set_chat_mode":
@@ -590,13 +671,13 @@ class Layer2Executor:
                         if not ctx.get("reply_user_id"):
                             return {"ok": False, "action": action, "method": "set_chat_mode", "error": "No replied-to user found."}
                         resolved_auid = int(ctx["reply_user_id"])
-                    elif tok.startswith("@"):
-                        found = self.db.find_user_by_username(ctx["chat_id"], tok)
+                    elif tok.lstrip("-").isdigit():
+                        resolved_auid = int(tok)
+                    else:
+                        found = self.db.find_user(ctx["chat_id"], tok)
                         if not found:
                             return {"ok": False, "action": action, "method": "set_chat_mode", "error": f"Could not find {tok} in recent chat members yet."}
                         resolved_auid = int(found["user_id"])
-                    elif tok.lstrip("-").isdigit():
-                        resolved_auid = int(tok)
 
             updated = self.db.set_chat_settings(
                 target_cid,

@@ -480,5 +480,59 @@ class TestDazV2(unittest.TestCase):
             self.assertFalse(dres["ok"])
             self.assertIn("doesn't have a group photo", dres["error"])
 
+
+    def test_ephemeral_messages_across_actions_and_triggers(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        ctx = {"chat_id": -100123, "sender_id": 555}
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": {"message_id": 901}}) as mock_api:
+            res = self.executor.execute(
+                {"action": "remind", "text": "Temp alert!", "ephemeral_seconds": 30},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["ephemeral_seconds"], 30)
+            mock_api.assert_called_once_with("sendMessage", {"chat_id": -100123, "text": "Temp alert!"})
+
+        self.assertEqual(len(self.db.claim_due_deletes(limit=10, now_utc=datetime.now(timezone.utc))), 0)
+        due = self.db.claim_due_deletes(limit=10, now_utc=datetime.now(timezone.utc) + timedelta(seconds=35))
+        self.assertEqual(len(due), 1)
+        self.assertEqual(due[0]["message_id"], 901)
+
+    def test_user_specific_targeting_by_name_and_user_message_ref(self) -> None:
+        self.db.upsert_user(-100123, 777, "", "Kuromi")
+        self.db.upsert_user(-100123, 555, "amo", "Amo")
+        self.db.record_message(-100123, 100, 777, "", "kuromi msg")
+        self.db.record_message(-100123, 101, 555, "amo", "owner msg")
+
+        ctx = {"chat_id": -100123, "sender_id": 555, "current_message_id": 102}
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "deleteMessage", "result": True}) as mock_api:
+            res = self.executor.execute(
+                {"action": "tg_api", "method": "deleteMessage", "params": {"message_id": "USER_MESSAGE:Kuromi"}},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with("deleteMessage", {"chat_id": -100123, "message_id": 100})
+
+        t_res = self.executor.execute(
+            {
+                "action": "create_trigger",
+                "title": "Watch Kuromi",
+                "event_type": "chat_update",
+                "filter_user_id": "Kuromi",
+                "task": {"action": "tg_api", "method": "sendMessage", "params": {"text": "Updated {EVENT_FULL_NAME}", "ephemeral_seconds": 25}},
+            },
+            ctx,
+        )
+        self.assertTrue(t_res["ok"])
+        self.assertEqual(t_res["result"]["filter_user_id"], 777)
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": {"message_id": 902}}) as mock_api:
+            self.executor.run_matching_triggers(-100123, "chat_update", {"chat_id": -100123, "event_user_id": 555, "event_full_name": "Amo"})
+            mock_api.assert_not_called()
+
+            self.executor.run_matching_triggers(-100123, "chat_update", {"chat_id": -100123, "event_user_id": 777, "event_full_name": "Kuromi"})
+            mock_api.assert_called_once_with("sendMessage", {"chat_id": -100123, "text": "Updated Kuromi"})
+
 if __name__ == "__main__":
     unittest.main()

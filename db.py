@@ -184,6 +184,15 @@ class Database:
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_deletes (
+                    id BIGSERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    message_id BIGINT NOT NULL,
+                    delete_at TIMESTAMPTZ NOT NULL,
+                    UNIQUE (chat_id, message_id)
+                );
+                """,
             ]
         else:
             ddl = [
@@ -309,6 +318,15 @@ class Database:
                     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_deletes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    delete_at TIMESTAMP NOT NULL,
+                    UNIQUE (chat_id, message_id)
+                );
+                """,
             ]
         for stmt in ddl:
             self._execute(stmt)
@@ -336,9 +354,28 @@ class Database:
             (chat_id, user_id, clean_uname, (full_name or "").strip()),
         )
 
-    def find_user_by_username(self, chat_id: int, username: str) -> dict[str, Any] | None:
+    def list_known_users(self, chat_id: int, limit: int = 20) -> list[dict[str, Any]]:
         ph = self._ph()
-        clean = (username or "").lstrip("@").lower().strip()
+        return self._execute(
+            f"SELECT user_id, username, full_name FROM known_users WHERE chat_id = {ph} ORDER BY updated_at DESC LIMIT {ph}",
+            (chat_id, limit),
+            fetch="all",
+        )
+
+    def find_user(self, chat_id: int, query: str) -> dict[str, Any] | None:
+        ph = self._ph()
+        raw = (query or "").strip()
+        if not raw:
+            return None
+        if raw.lstrip("-").isdigit():
+            uid = int(raw)
+            row = self._execute(
+                f"SELECT user_id, username, full_name FROM known_users WHERE chat_id = {ph} AND user_id = {ph} LIMIT 1",
+                (chat_id, uid),
+                fetch="one",
+            )
+            return row or {"user_id": uid, "username": "", "full_name": ""}
+        clean = raw.lstrip("@").lower().strip()
         if not clean:
             return None
         row = self._execute(
@@ -348,11 +385,33 @@ class Database:
         )
         if row:
             return row
-        return self._execute(
+        row = self._execute(
+            f"SELECT user_id, username, full_name FROM known_users WHERE chat_id = {ph} AND LOWER(full_name) = {ph} ORDER BY updated_at DESC LIMIT 1",
+            (chat_id, clean),
+            fetch="one",
+        )
+        if row:
+            return row
+        row = self._execute(
             f"SELECT user_id, username, full_name FROM known_users WHERE username = {ph} ORDER BY updated_at DESC LIMIT 1",
             (clean,),
             fetch="one",
         )
+        if row:
+            return row
+        if len(clean) >= 2:
+            like_pat = f"%{clean}%"
+            row = self._execute(
+                f"SELECT user_id, username, full_name FROM known_users WHERE chat_id = {ph} AND (LOWER(full_name) LIKE {ph} OR username LIKE {ph}) ORDER BY updated_at DESC LIMIT 1",
+                (chat_id, like_pat, like_pat),
+                fetch="one",
+            )
+            if row:
+                return row
+        return None
+
+    def find_user_by_username(self, chat_id: int, username: str) -> dict[str, Any] | None:
+        return self.find_user(chat_id, username)
 
     # --- Recent Messages ---
     def record_message(
@@ -935,3 +994,49 @@ class Database:
             "response_mode": new_mode,
             "allowed_user_id": new_uid,
         }
+
+    # --- Persistent Ephemeral Message Deletes ---
+    def schedule_message_delete(self, chat_id: int, message_id: int, delete_at: datetime) -> None:
+        ph = self._ph()
+        dt_val = self._fmt_dt(delete_at)
+        self._execute(
+            f"""
+            INSERT INTO scheduled_deletes (chat_id, message_id, delete_at)
+            VALUES ({ph}, {ph}, {ph})
+            ON CONFLICT (chat_id, message_id) DO UPDATE SET delete_at = EXCLUDED.delete_at
+            """,
+            (chat_id, message_id, dt_val),
+        )
+
+    def remove_scheduled_delete(self, chat_id: int, message_id: int) -> None:
+        ph = self._ph()
+        self._execute(
+            f"DELETE FROM scheduled_deletes WHERE chat_id = {ph} AND message_id = {ph}",
+            (chat_id, message_id),
+        )
+
+    def claim_due_deletes(self, limit: int = 20, now_utc: datetime | None = None) -> list[dict[str, Any]]:
+        ph = self._ph()
+        now_dt = now_utc or datetime.now(timezone.utc)
+        now_val = self._fmt_dt(now_dt)
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                cur.execute(
+                    f"""
+                    SELECT id, chat_id, message_id, delete_at
+                    FROM scheduled_deletes
+                    WHERE delete_at <= {ph}
+                    ORDER BY delete_at ASC
+                    LIMIT {ph}
+                    """,
+                    (now_val, limit),
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+                for r in rows:
+                    cur.execute(f"DELETE FROM scheduled_deletes WHERE id = {ph}", (r["id"],))
+                conn.commit()
+                return rows
+            finally:
+                conn.close()
