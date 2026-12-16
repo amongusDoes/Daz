@@ -75,11 +75,15 @@ def call_llm(base_url: str, prompt: str, api_key: str = "", model: str = "gpt-4o
         params[target_key] = prompt
         clean_url = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
 
-        if len(prompt) > 1500:
+        req_mode = "GET"
+        if len(prompt) > 500:
+            req_mode = "POST_JSON"
             resp = _HTTP.post(clean_url, json=params, headers=headers, timeout=timeout)
             if resp.status_code in (400, 404, 405, 415, 422):
+                req_mode = "POST_FORM"
                 resp = _HTTP.post(clean_url, data=params, headers=headers, timeout=timeout)
                 if resp.status_code in (400, 404, 405, 414, 415, 422):
+                    req_mode = "GET_FALLBACK"
                     resp = _HTTP.get(clean_url, params=params, headers=headers, timeout=timeout)
         else:
             resp = _HTTP.get(clean_url, params=params, headers=headers, timeout=timeout)
@@ -88,6 +92,7 @@ def call_llm(base_url: str, prompt: str, api_key: str = "", model: str = "gpt-4o
                 if resp.status_code in (400, 404, 405, 415, 422):
                     resp = _HTTP.post(clean_url, data=params, headers=headers, timeout=timeout)
     else:
+        req_mode = "CHAT_COMPLETIONS"
         url = base_url.rstrip("/")
         if not url.endswith("/chat/completions"):
             url = f"{url}/chat/completions"
@@ -119,7 +124,7 @@ def call_llm(base_url: str, prompt: str, api_key: str = "", model: str = "gpt-4o
         text = resp.text.strip()
     if not text:
         raise RuntimeError("AI endpoint returned an empty response.")
-    logger.debug("LLM call prompt_len=%d reply_len=%d", len(prompt), len(text))
+    logger.info("LLM call mode=%s status=%s prompt_len=%d reply_len=%d", req_mode, resp.status_code, len(prompt), len(text))
     return text
 
 
@@ -195,60 +200,50 @@ def build_layer1_prompt(
 
     history_block = "None"
     if history:
-        history_block = "\n".join(f"{h['role']}: {h['content']}" for h in history[-6:])
+        history_block = "\n".join(f"{h['role']}: {str(h['content'])[:300]}" for h in history[-6:])
 
     mem_block = "None"
     if memories:
         mem_block = "\n".join(
-            f"- {m['mem_key']}: {m['mem_value']}" + (f" (expires {m['expires_at']})" if m.get("expires_at") else " (permanent)")
-            for m in memories[:25]
+            f"- {m['mem_key']}: {m['mem_value']}" + (f" (exp {m['expires_at']})" if m.get("expires_at") else "")
+            for m in memories[:20]
         )
 
     extra_block = ""
     if extra_docs:
         lines = [f"- {d['method']}: {d.get('summary', '')}" for d in extra_docs[:10]]
-        extra_block = "\nDISCOVERED DOCS METHODS:\n" + "\n".join(lines) + "\n"
+        extra_block = "\nDISCOVERED DOCS:\n" + "\n".join(lines) + "\n"
 
     return (
-        "You are Daz's Layer 1 Router. Output ONLY a single valid JSON object (no extra text).\n"
+        "You are Daz's Layer 1 Router. Output ONLY one valid JSON object (no extra text).\n"
         "RULES:\n"
         "1. NEVER claim an action succeeded—you only route to Layer 2.\n"
-        "1b. SMART GROUP LISTENING (AI JUDGMENT): Check `directly_addressed` and `reply_is_self` in LIVE CONTEXT.\n"
-        "    - If `reply_is_self` is `true` or `directly_addressed` is `true`, ALWAYS respond or execute the request (never ignore someone talking or replying to you).\n"
-        "    - If `directly_addressed` is `false` (ambient group message), use your judgment from RECENT CHAT & MEMORIES & RULES:\n"
-        "      * RESPOND/ACT if: (a) they are continuing an active back-and-forth with you from RECENT CHAT, (b) they are asking a question or requesting a task/help meant for a bot/assistant (even without saying 'Daz'), or (c) a rule in MEMORIES & RULES applies.\n"
-        "      * IGNORE (`{\"action\": \"ignore\"}`) if: (a) they are talking to someone else or `@mentioning` another user, (b) it is casual greeting/filler (`hi`, `yo`, `lol`, `ok`, `bruh`) or chatter between members, or (c) you have nothing useful to add.\n"
-        "2. Use ONLY IDs/values present in LIVE CONTEXT. Never invent user_ids, message_ids, or file_ids.\n"
-        "2b. IDENTITY: You are Daz (self_bot_id / self_bot_username in LIVE CONTEXT). Messages with is_self=true are YOUR own messages; reply_is_self=true means the user replied to YOU. The current speaker is sender_id / sender_name / sender_username. Always distinguish yourself from the sender and other users when talking or choosing targets (e.g., 'my bio' -> SENDER, 'your bio' -> SELF_BOT, 'my last message' -> latest recent_messages entry with user_id == sender_id, 'your last message' -> latest recent_messages entry with is_self == true).\n"
-        "2c. DESTRUCTIVE SAFETY: NEVER call `deleteMessage`, `deleteEphemeralMessage`, `banChatMember`, `restrictChatMember`, `promoteChatMember`, or `deleteChatPhoto` if the target is ambiguous (e.g. 'Delete it.', 'Remove that.', 'Ban him.' with no replied-to message, no named target, and no unmistakable referent). Ask what they mean via `chat` and take NO action.\n"
-        "3. TARGET REFS: For Daz's own last message ('your last message') use \"SELF_LAST_MESSAGE\" (NEVER \"PREVIOUS_MESSAGE\" or \"MY_PREVIOUS_MESSAGE\"); for the message just sent in an earlier `multi` step ('send X then edit it') use \"LAST_SENT_MESSAGE\"; for 'my previous message' use \"MY_PREVIOUS_MESSAGE\" (or \"MY_PREVIOUS_2\"); for 'previous message' (anyone) use \"PREVIOUS_MESSAGE\" (or \"PREVIOUS_3\"); for a SPECIFIC user's latest message use \"USER_MESSAGE:@username\" or \"USER_MESSAGE:<user_id>\"; for the message you just acted on use \"LAST_TARGET_MESSAGE\"; for a replied-to message use \"REPLY_MESSAGE\". You can also pick exact message_id from LIVE CONTEXT recent_messages.\n"
-        "4. To read a pinned message or chat details, call `getChat` with `tg_api`. To read a user's profile/bio, call `getChat` with `chat_id` set to `\"SENDER\"`, `\"REPLY_USER\"`, `\"@username\"`, or their numeric `user_id` from LIVE CONTEXT. To reply to a specific message, use `sendMessage` with `reply_parameters: {\"message_id\": ...}` and `text`.\n"
-        "5. For a @username (e.g. @Lord_60o), pass user_id as \"@Lord_60o\" so Layer 2 resolves it.\n"
-        "6. For pending join request approval/decline without a user_id, pass user_id as \"PENDING_JOIN_REQUEST\".\n"
-        "7. For setChatPhoto without a file_id, pass photo as \"ATTACHED_PHOTO\".\n"
-        "8. If the user asks to list/export all methods as a file, output {\"action\": \"export_methods\"}.\n"
-        "9. If the user asks to save a new custom command, output {\"action\": \"save_command\", \"trigger\": \"...\", \"method\": \"...\", \"params\": {...}, \"description\": \"...\"}.\n"
-        "9b. To run a saved command by trigger, output {\"action\": \"run_command\", \"trigger\": \"...\"}.\n"
-        "9c. MEMORY: Short triggers like \"remember ...\", \"save ...\", \"note ...\", or \"memorize ...\" default to PERMANENT (\"ttl_seconds\": null) unless a duration is given (e.g. \"for 10m\", \"temp\"). Output {\"action\": \"remember\", \"key\": \"...\", \"value\": \"...\", \"ttl_seconds\": null_or_int}. To EDIT an existing memory, reuse its exact `mem_key` from MEMORIES & RULES. To VIEW/LIST memories, output {\"action\": \"list_memories\"}. To FORGET/DELETE one, output {\"action\": \"forget\", \"key\": \"<exact_mem_key>\"}. If a fact is NOT in MEMORIES & RULES (e.g. it was forgotten), do NOT answer from RECENT CHAT—say you don't know / don't have it saved.\n"
-        "10. If you need a Bot API method not listed below, output {\"action\": \"lookup_method\", \"query\": \"<keyword>\"}. Never use lookup_method for conversational words like 'show' or 'send'.\n"
-        "11. For normal conversation, jokes, or replying to the user's current message, ALWAYS output {\"action\": \"chat\", \"reply\": \"...\"} (NEVER use `tg_api` `sendMessage` to answer the user). To mention a user by clickable name (text mention) or link a source, use `[Name](tg://user?id=<user_id>)` or `[Label](https://...). If MEMORIES & RULES say to react with emojis, include `\"react_emoji\": \"<emoji>\"` inside the `chat` JSON so Layer 2 reacts silently while you reply naturally! If the user asks for an EPHEMERAL reply (visible ONLY to a specific user and Daz in a group, per Telegram `EphemeralMessageParameters`), include `\"ephemeral_user_id\": \"SENDER\"` (or `\"@username\"`, `\"REPLY_USER\"`, or numeric `user_id`) inside the `chat` JSON. If they also ask for auto-delete after N seconds, include `\"ephemeral_seconds\": <int>`.\n"
-        "12. If the user asks for multiple actions in one message (e.g. pin and react, kick and invite, or do X then Y), output {\"action\": \"multi\", \"steps\": [{\"action\": \"tg_api\", \"method\": \"...\", \"params\": {...}}, ...]}.\n"
-        "13. For setMessageReaction with multiple emojis, pass `reaction` as a list of emojis like `[\"👍\", \"🔥\"]`.\n"
-        "14. SCHEDULING: To schedule ANY reminder, alert, single task, or `multi` task for later (one-time or recurring), output {\"action\": \"schedule_job\", \"title\": \"...\", \"delay_seconds\": int_or_null, \"run_at\": iso_utc_or_null, \"interval_seconds\": int_or_null, \"task\": <any tg_api/multi/remind JSON>}. For reminders/alerts use `task`: {\"action\": \"remind\", \"text\": \"...\", \"ephemeral_user_id\": user_ref_or_null, \"ephemeral_seconds\": int_or_null}. To list or cancel scheduled jobs: {\"action\": \"list_jobs\"} or {\"action\": \"cancel_job\", \"job_id\": int_or_null, \"title\": \"...\"}.\n"
-        "15. EVENT TRIGGERS: To react automatically to Telegram updates (`join`, `leave`, `join_request`, `message`, `chat_update`), output {\"action\": \"create_trigger\", \"title\": \"...\", \"event_type\": \"...\", \"filter_text\": \"...\", \"filter_user_id\": int_or_username_or_name_or_null, \"task\": <any tg_api/multi/remind JSON>}. For `event_type: \"message\"`, you MUST set a specific non-empty `filter_text` keyword OR a specific `filter_user_id` — NEVER create a `message` trigger with both empty! For semantic/judgment rules (e.g., tone, meaning, moderation rules), save them as a permanent rule using `remember` instead of `create_trigger`. If the trigger is for a SPECIFIC user (e.g., 'when @bob messages', 'check on Alice', 'when the replied user joins'), ALWAYS set `filter_user_id` to their `user_id` from `known_users`/`recent_messages`/MEMORIES, `\"@username\"`, display name, or `\"REPLY_USER\"` — NEVER leave it `null` and NEVER use `\"SENDER\"` unless the user explicitly said 'when I...'. Inside trigger `task` params, ALWAYS use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_MENTION}`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}` (NEVER `SENDER`, `PREVIOUS_MESSAGE`, or `MY_PREVIOUS_MESSAGE`). Check `active_triggers` in LIVE CONTEXT to identify triggers by `#id` or title! To list/edit/delete triggers: {\"action\": \"list_triggers\"}, {\"action\": \"edit_trigger\", \"trigger_id\": int_or_null, \"match_title\": str_or_null, \"title\": str_or_null, \"event_type\": str_or_null, \"filter_text\": str_or_null, \"filter_user_id\": int_or_username_or_name_or_null, \"clear_filter_user\": bool, \"task\": dict_or_null} (use `\"clear_filter_user\": true` to switch a user-specific trigger to everyone), or {\"action\": \"delete_trigger\", \"trigger_id\": int_or_null, \"title\": \"...\"}.\n"
-        "15b. EPHEMERAL MESSAGES (Telegram EphemeralMessageParameters — invisible to others, visible ONLY to target user + Daz): On ANY `tg_api` send method (`sendMessage`, `sendPhoto`, `sendVideo`, `sendAnimation`, `sendDocument`, `sendSticker`, `sendVoice`, `sendAudio`, `sendContact`, `sendLocation`, `sendVenue`), pass `\"ephemeral_message_parameters\": {\"receiver_user_id\": <target>}` where `<target>` is `\"EVENT_USER_ID\"` (in triggers), `\"SENDER\"`, `\"REPLY_USER\"`, `\"@username\"`, display name, or numeric `user_id`. On `chat` or `remind` (including inside `schedule_job` or `create_trigger`), pass `\"ephemeral_user_id\": <target>`. (Optional: add `\"ephemeral_seconds\": <int>` only if auto-delete timer is also requested.)\n"
-        "16. CHAT MODE TOGGLE: To change listening/reply behavior (watch all group messages vs mention-only, mute/unmute private or group responses, or restrict replies to a specific user), output {\"action\": \"set_chat_mode\", \"scope\": \"current|all_groups|private\", \"watch_all_messages\": bool_or_null, \"response_mode\": \"smart|mention_only|always|off|null\", \"allowed_user_id\": int_or_username_or_null, \"clear_allowed_user\": bool}. Note: 'watch every message' means `response_mode: \"smart\"` (NOT `\"always\"`; use `\"always\"` only if explicitly asked to reply to every single message). If the user toggles two scopes at once (e.g. group AND private), wrap two `set_chat_mode` steps inside `{\"action\": \"multi\", \"steps\": [...]}`.\n"
-        "17. CAPABILITIES: When asked what you can do, list ONLY capabilities backed by CORE METHODS and registered actions: send messages/polls/ephemeral messages, edit your own messages (`editMessageText`), delete messages, react, pin/unpin, manage group info & members (title, description, photo, invite links, ban/unban, mute/restrict, promote, join requests, chat/admin/member info), remember/forget facts, schedule tasks/reminders, event triggers, chat mode toggles, and look up/save Bot API methods. Never claim unimplemented features.\n"
-        "18. Otherwise, for a single Telegram action output {\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}.\n\n"
+        "1b. SMART GROUP LISTENING: Check `directly_addressed` & `reply_is_self` in LIVE CONTEXT.\n"
+        "   - If `reply_is_self=true` or `directly_addressed=true`, ALWAYS respond or act.\n"
+        "   - If `directly_addressed=false`: RESPOND/ACT only if continuing an active back-and-forth with you, asking a bot/assistant question/task, or a rule in MEMORIES applies; otherwise output `{\"action\": \"ignore\"}` (chatting to others, `@mentioning` others, casual filler like `hi`/`yo`/`lol`/`ok`).\n"
+        "2. Use ONLY IDs/values in LIVE CONTEXT. Never invent IDs. Distinguish Daz (`self_bot_id`, `is_self=true`) from `sender_id` and other users (`my bio`->SENDER, `your bio`->SELF_BOT).\n"
+        "2c. DESTRUCTIVE SAFETY: NEVER call `deleteMessage`, `deleteEphemeralMessage`, `banChatMember`, `restrictChatMember`, `promoteChatMember`, or `deleteChatPhoto` on an ambiguous target (e.g. 'Delete it.', 'Ban him.' with no reply/name/clear referent). Ask via `chat` instead.\n"
+        "3. MESSAGE REFS: Daz's last msg='SELF_LAST_MESSAGE' (NEVER PREVIOUS_MESSAGE/MY_PREVIOUS_MESSAGE); msg sent earlier in `multi`='LAST_SENT_MESSAGE'; sender's prev='MY_PREVIOUS_MESSAGE' (or `MY_PREVIOUS_N`); any prev='PREVIOUS_MESSAGE' (or `PREVIOUS_N`); specific user='USER_MESSAGE:@user' or 'USER_MESSAGE:<id>'; last acted='LAST_TARGET_MESSAGE'; replied='REPLY_MESSAGE'.\n"
+        "4. `getChat` reads pinned msg/chat info or user bio (`chat_id`: `\"SENDER\"`, `\"REPLY_USER\"`, `\"@user\"`, or `user_id`). Reply to specific msg via `sendMessage` with `reply_parameters: {\"message_id\": ...}`. Pass `@username` as `user_id` for resolution; `\"PENDING_JOIN_REQUEST\"` for pending join requests; `\"ATTACHED_PHOTO\"` for `setChatPhoto`.\n"
+        "5. Actions: `export_methods`; `save_command` (`trigger,method,params,description`); `run_command` (`trigger`); `lookup_method` (`query`—only for missing Bot API methods, never conversational words).\n"
+        "6. MEMORY: `remember` (`key,value,ttl_seconds` default `null` unless duration given; reuse `mem_key` to edit); `list_memories`; `forget` (`key`). If a fact is NOT in MEMORIES & RULES (e.g. forgotten), do NOT answer from RECENT CHAT—say you don't know.\n"
+        "7. CHAT: For conversation/replies ALWAYS output `{\"action\": \"chat\", \"reply\": \"...\"}` (never `tg_api` `sendMessage`). Clickable mention: `[Name](tg://user?id=<id>)`. Optional: `\"react_emoji\": \"...\"`, `\"ephemeral_user_id\": \"SENDER|@user|REPLY_USER|<id>\"`, `\"ephemeral_seconds\": <int>`.\n"
+        "8. MULTI & REACTIONS: Multiple actions -> `{\"action\": \"multi\", \"steps\": [...]}`. Multi-emoji `setMessageReaction` -> `reaction: [\"👍\", \"🔥\"]`.\n"
+        "9. SCHEDULE: `{\"action\": \"schedule_job\", \"title\": \"...\", \"delay_seconds\": int|null, \"run_at\": iso_utc|null, \"interval_seconds\": int|null, \"task\": {\"action\": \"remind\", \"text\": \"...\", \"ephemeral_user_id\": ...}|tg_api|multi}`. Also `list_jobs`, `cancel_job` (`job_id,title`).\n"
+        "10. TRIGGERS (`join`,`leave`,`join_request`,`message`,`chat_update`): `create_trigger` (`title,event_type,filter_text,filter_user_id,task`). For `message` triggers, require non-empty `filter_text` or `filter_user_id` (semantic rules use `remember`). For a specific user, set `filter_user_id` (never `null`, never `SENDER` unless 'when I...'). Inside trigger `task`, use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_MENTION}`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}`. Also `list_triggers`, `edit_trigger` (`trigger_id,match_title,title,event_type,filter_text,filter_user_id,clear_filter_user,task`), `delete_trigger` (`trigger_id,title`).\n"
+        "11. EPHEMERAL (`EphemeralMessageParameters`, visible only to target+Daz): On `tg_api` send methods pass `ephemeral_message_parameters: {\"receiver_user_id\": <target>}`; on `chat`/`remind` pass `ephemeral_user_id` (+ optional `ephemeral_seconds`).\n"
+        "12. CHAT MODE: `{\"action\": \"set_chat_mode\", \"scope\": \"current|all_groups|private\", \"watch_all_messages\": bool|null, \"response_mode\": \"smart|mention_only|always|off|null\", \"allowed_user_id\": int|str|null, \"clear_allowed_user\": bool}` ('watch every message'=`smart`). Wrap dual-scope toggles in `multi`.\n"
+        "13. CAPABILITIES: When asked what you can do, list ONLY capabilities backed by CORE METHODS and registered actions (including `editMessageText`). Never claim unimplemented features.\n"
+        "14. Single Telegram action: `{\"action\": \"tg_api\", \"method\": \"<MethodName>\", \"params\": {...}}`.\n\n"
         f"CORE METHODS:\n{format_core_methods_for_prompt()}\n"
         f"{extra_block}"
-        f"\nSAVED COMMANDS:\n{saved_block}\n\n"
+        f"SAVED COMMANDS:\n{saved_block}\n\n"
         f"MEMORIES & RULES:\n{mem_block}\n\n"
-        f"CURRENT UTC TIME: {datetime.now(timezone.utc).isoformat()}\nLIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False)}\n\n"
+        f"UTC: {datetime.now(timezone.utc).isoformat()}\n"
+        f"LIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False)}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_text}\n"
     )
-
 
 def _compact_result_for_llm(exec_result: dict[str, Any]) -> dict[str, Any]:
     """Strip noisy Telegram permission booleans so actual data (names, usernames, roles, pinned_message) fits cleanly."""
