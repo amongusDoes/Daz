@@ -534,5 +534,53 @@ class TestDazV2(unittest.TestCase):
             self.executor.run_matching_triggers(-100123, "chat_update", {"chat_id": -100123, "event_user_id": 777, "event_full_name": "Kuromi"})
             mock_api.assert_called_once_with("sendMessage", {"chat_id": -100123, "text": "Updated Kuromi"})
 
+
+    def test_telegram_native_ephemeral_message_parameters(self) -> None:
+        self.db.upsert_user(-100123, 777, "bob", "Bob")
+        ctx = {"chat_id": -100123, "sender_id": 555}
+
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": {"ephemeral_message_id": 11}}) as mock_api:
+            res = self.executor.execute(
+                {"action": "remind", "text": "Only Bob sees this", "ephemeral_user_id": "@bob"},
+                ctx,
+            )
+            self.assertTrue(res["ok"])
+            mock_api.assert_called_once_with(
+                "sendMessage",
+                {
+                    "chat_id": -100123,
+                    "text": "Only Bob sees this",
+                    "ephemeral_message_parameters": {"receiver_user_id": 777},
+                },
+            )
+
+        t_res = self.executor.execute(
+            {
+                "action": "create_trigger",
+                "title": "Ephemeral welcome",
+                "event_type": "join",
+                "task": {
+                    "action": "tg_api",
+                    "method": "sendMessage",
+                    "params": {
+                        "text": "Secret welcome {EVENT_FULL_NAME}",
+                        "ephemeral_message_parameters": {"receiver_user_id": "EVENT_USER_ID"},
+                    },
+                },
+            },
+            ctx,
+        )
+        self.assertTrue(t_res["ok"])
+        with patch.object(self.executor, "_call_telegram_api", return_value={"ok": True, "method": "sendMessage", "result": {"ephemeral_message_id": 12}}) as mock_api:
+            self.executor.run_matching_triggers(-100123, "join", {"chat_id": -100123, "event_user_id": 777, "event_full_name": "Bob"})
+            mock_api.assert_called_once_with(
+                "sendMessage",
+                {
+                    "chat_id": -100123,
+                    "text": "Secret welcome Bob",
+                    "ephemeral_message_parameters": {"receiver_user_id": 777},
+                },
+            )
+
 if __name__ == "__main__":
     unittest.main()

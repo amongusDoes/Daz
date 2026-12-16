@@ -209,6 +209,60 @@ class Layer2Executor:
             if "reply_parameters" not in params and "reply_to_message_id" not in params and isinstance(target_id, int):
                 params["reply_parameters"] = {"message_id": target_id}
 
+        def _resolve_user_ref(raw_val: Any) -> tuple[Any, str | None]:
+            if isinstance(raw_val, int) and not isinstance(raw_val, bool):
+                return raw_val, None
+            if not isinstance(raw_val, str):
+                return raw_val, None
+            tok = raw_val.strip()
+            up = tok.upper()
+            if up in {"EVENT_USER", "EVENT_USER_ID"}:
+                ev_uid = ctx.get("event_user_id") or ctx.get("sender_id")
+                if not ev_uid:
+                    return raw_val, "No event user ID available."
+                return ev_uid, None
+            if up in {"SENDER", "SELF", "MY_ID", "CURRENT_USER"}:
+                sender_id = ctx.get("sender_id")
+                if not sender_id:
+                    return raw_val, "Could not determine the sender's user ID."
+                return sender_id, None
+            if up in {"REPLY_USER", "REPLIED_USER"}:
+                reply_uid = ctx.get("reply_user_id")
+                if not reply_uid:
+                    return raw_val, "No replied-to user found. Reply to the user's message first."
+                return reply_uid, None
+            if up in {"PENDING_JOIN_REQUEST", "JOIN_REQUEST"}:
+                pending = self.db.get_pending_join_requests(chat_id)
+                if not pending:
+                    return raw_val, "No pending join requests recorded for this group."
+                return pending[0]["user_id"], None
+            if tok.lstrip("-").isdigit():
+                return int(tok), None
+            found = self.db.find_user(chat_id, tok)
+            if not found:
+                return raw_val, f"I haven't seen {tok} in this chat yet, so I don't have their numeric user ID."
+            return found["user_id"], None
+
+        # Resolve ephemeral_message_parameters (Telegram Bot API 10.3+ user-only invisible group messages)
+        eph_shorthand_uid = None
+        for k in ("ephemeral_user_id", "receiver_user_id", "visible_to_user_id"):
+            if k in params:
+                val = params.pop(k)
+                if val is not None and val != "" and eph_shorthand_uid is None:
+                    eph_shorthand_uid = val
+        if params.pop("ephemeral", None) is True and eph_shorthand_uid is None and "ephemeral_message_parameters" not in params:
+            eph_shorthand_uid = "EVENT_USER_ID" if ctx.get("event_user_id") else "SENDER"
+        if eph_shorthand_uid is not None and "ephemeral_message_parameters" not in params:
+            params["ephemeral_message_parameters"] = {"receiver_user_id": eph_shorthand_uid}
+        if isinstance(params.get("ephemeral_message_parameters"), dict):
+            ep_dict = dict(params["ephemeral_message_parameters"])
+            if ep_dict.get("receiver_user_id") not in (None, ""):
+                resolved_ruid, rerr = _resolve_user_ref(ep_dict["receiver_user_id"])
+                if rerr:
+                    return params, rerr
+                ep_dict["receiver_user_id"] = resolved_ruid
+            params["ephemeral_message_parameters"] = ep_dict
+
         # Resolve user_id placeholders (@username or PENDING_JOIN_REQUEST)
         user_id = params.get("user_id")
         if isinstance(user_id, str):
@@ -405,6 +459,15 @@ class Layer2Executor:
             rem_params: dict[str, Any] = {"text": text}
             if ephemeral_sec:
                 rem_params["ephemeral_seconds"] = ephemeral_sec
+            if isinstance(decision.get("ephemeral_message_parameters"), dict):
+                rem_params["ephemeral_message_parameters"] = decision["ephemeral_message_parameters"]
+            else:
+                eph_uid = decision.get("ephemeral_user_id") or decision.get("receiver_user_id") or (
+                    "EVENT_USER_ID" if decision.get("ephemeral") is True and ctx.get("event_user_id")
+                    else ("SENDER" if decision.get("ephemeral") is True else None)
+                )
+                if eph_uid is not None and eph_uid != "":
+                    rem_params["ephemeral_message_parameters"] = {"receiver_user_id": eph_uid}
             return self.execute({"action": "tg_api", "method": "sendMessage", "params": rem_params}, ctx)
 
         if action == "schedule_job":

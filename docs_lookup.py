@@ -11,11 +11,13 @@ logger = logging.getLogger("Daz.Docs")
 
 DOCS_SEARCH_BASE = "https://docs-bot-ycm4.onrender.com/api/search?format=html&limit=100&q="
 
+# Curated core methods so Layer 1 stays tiny, accurate, and deterministic
 CORE_METHODS: dict[str, dict[str, Any]] = {
-    "sendMessage": {"params": ["chat_id", "text", "reply_parameters?"], "desc": "Send a text message"},
+    "sendMessage": {"params": ["chat_id", "text", "reply_parameters?", "ephemeral_message_parameters?"], "desc": "Send a text message (use ephemeral_message_parameters: {receiver_user_id} for invisible user-only ephemeral msg)"},
     "pinChatMessage": {"params": ["chat_id", "message_id", "disable_notification?"], "desc": "Pin a message in a group/channel"},
     "unpinChatMessage": {"params": ["chat_id", "message_id?"], "desc": "Unpin a specific or latest pinned message"},
     "deleteMessage": {"params": ["chat_id", "message_id"], "desc": "Delete a message"},
+    "deleteEphemeralMessage": {"params": ["chat_id", "ephemeral_message_id"], "desc": "Delete an ephemeral message"},
     "setMessageReaction": {"params": ["chat_id", "message_id", "reaction"], "desc": "React to a message with emoji array [{\"type\":\"emoji\",\"emoji\":\"😂\"}]"},
     "setChatTitle": {"params": ["chat_id", "title"], "desc": "Change group/channel title"},
     "setChatDescription": {"params": ["chat_id", "description?"], "desc": "Change group/channel description"},
@@ -59,6 +61,7 @@ def search_bot_api_docs(query: str, timeout: int = 12) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         seen: set[str] = set()
 
+        # Extract candidate method headings / code blocks / list items
         for tag in soup.find_all(["h1", "h2", "h3", "h4", "li", "tr", "div", "p", "a"]):
             text = " ".join(tag.get_text(" ", strip=True).split())
             if not text or len(text) < 4:
@@ -67,6 +70,7 @@ def search_bot_api_docs(query: str, timeout: int = 12) -> list[dict[str, Any]]:
             if not m:
                 continue
             method_name = m.group(1)
+            # Bot API methods are camelCase (e.g., sendMessage, setChatTitle)
             if not any(c.isupper() for c in method_name):
                 continue
             if method_name in seen:

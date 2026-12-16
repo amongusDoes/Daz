@@ -491,6 +491,14 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         eph = executor._extract_ephemeral_seconds(decision)
         if eph:
             out["ephemeral_seconds"] = eph
+        eph_uid = decision.get("ephemeral_user_id") or decision.get("receiver_user_id") or (
+            (decision.get("ephemeral_message_parameters") or {}).get("receiver_user_id")
+            if isinstance(decision.get("ephemeral_message_parameters"), dict) else None
+        )
+        if not eph_uid and decision.get("ephemeral") is True:
+            eph_uid = "SENDER"
+        if eph_uid:
+            out["ephemeral_user_id"] = eph_uid
         return out
 
     exec_res = executor.execute(decision, ctx_snapshot)
@@ -593,7 +601,36 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     reply = result.get("reply", "")
     eph_sec = result.get("ephemeral_seconds")
+    eph_uid = result.get("ephemeral_user_id")
     first_sent = None
+    if eph_uid:
+        for i in range(0, len(reply), TELEGRAM_MAX_LEN):
+            chunk = reply[i : i + TELEGRAM_MAX_LEN]
+            ep_res = await asyncio.to_thread(
+                executor.execute,
+                {
+                    "action": "tg_api",
+                    "method": "sendMessage",
+                    "params": {
+                        "text": markdown_to_telegram_html(chunk),
+                        "parse_mode": "HTML",
+                        "reply_parameters": {"message_id": msg.message_id},
+                        "ephemeral_message_parameters": {"receiver_user_id": eph_uid},
+                        **({"ephemeral_seconds": int(eph_sec)} if eph_sec else {}),
+                    },
+                },
+                ctx_snapshot,
+            )
+            if not ep_res.get("ok"):
+                logger.warning("Ephemeral reply failed (%s), falling back to normal reply", ep_res.get("error"))
+                try:
+                    sent = await msg.reply_text(markdown_to_telegram_html(chunk), parse_mode=ParseMode.HTML)
+                except Exception:
+                    sent = await msg.reply_text(chunk)
+                if first_sent is None:
+                    first_sent = sent
+        if first_sent is None:
+            return
     for i in range(0, len(reply), TELEGRAM_MAX_LEN):
         chunk = reply[i : i + TELEGRAM_MAX_LEN]
         try:
