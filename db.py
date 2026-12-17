@@ -259,6 +259,17 @@ class Database:
                 );
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS custom_emojis (
+                    id BIGSERIAL PRIMARY KEY,
+                    pack_name TEXT NOT NULL,
+                    custom_emoji_id TEXT NOT NULL UNIQUE,
+                    fallback_emoji TEXT NOT NULL DEFAULT '',
+                    tag TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS chat_archive (
                     id BIGSERIAL PRIMARY KEY,
                     chat_id BIGINT NOT NULL,
@@ -424,6 +435,17 @@ class Database:
                     emojis_json TEXT NOT NULL DEFAULT '[]',
                     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (chat_id, message_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS custom_emojis (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pack_name TEXT NOT NULL,
+                    custom_emoji_id TEXT NOT NULL UNIQUE,
+                    fallback_emoji TEXT NOT NULL DEFAULT '',
+                    tag TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 """,
                 """
@@ -1659,3 +1681,156 @@ class Database:
             fetch="one",
         )
         return int(row["cnt"]) if row else 0
+
+
+    # --- Custom Emoji Packs & One-Word Tags ---
+    def upsert_custom_emoji(
+        self,
+        pack_name: str,
+        custom_emoji_id: str,
+        fallback_emoji: str = "",
+        tag: str = "",
+        description: str = "",
+    ) -> int:
+        import re as _re
+        ph = self._ph()
+        ceid = str(custom_emoji_id).strip()
+        pname = str(pack_name).strip()
+        clean_tag = _re.sub(r"[^a-z0-9_-]", "", (tag or "").strip().lower())
+        existing = self._execute(
+            f"SELECT id, tag, description FROM custom_emojis WHERE custom_emoji_id = {ph}",
+            (ceid,),
+            fetch="one",
+        )
+        if existing:
+            new_tag = clean_tag if clean_tag else (existing.get("tag") or "")
+            new_desc = (description or "").strip() or (existing.get("description") or "")
+            self._execute(
+                f"UPDATE custom_emojis SET pack_name = {ph}, fallback_emoji = {ph}, tag = {ph}, description = {ph} WHERE id = {ph}",
+                (pname, (fallback_emoji or "").strip(), new_tag, new_desc[:300], existing["id"]),
+            )
+            return int(existing["id"])
+        self._execute(
+            f"INSERT INTO custom_emojis (pack_name, custom_emoji_id, fallback_emoji, tag, description) VALUES ({ph}, {ph}, {ph}, {ph}, {ph})",
+            (pname, ceid, (fallback_emoji or "").strip(), clean_tag, (description or "").strip()[:300]),
+        )
+        row = self._execute(
+            f"SELECT id FROM custom_emojis WHERE custom_emoji_id = {ph}",
+            (ceid,),
+            fetch="one",
+        )
+        return int(row["id"]) if row else 0
+
+    def list_custom_emojis(
+        self,
+        pack_name: str = "",
+        only_tagged: bool = False,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        ph = self._ph()
+        lim = max(1, min(int(limit or 200), 300))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if (pack_name or "").strip():
+            clauses.append(f"LOWER(pack_name) = LOWER({ph})")
+            params.append(pack_name.strip())
+        if only_tagged:
+            clauses.append("tag <> ''")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(lim)
+        rows = self._execute(
+            f"SELECT id, pack_name, custom_emoji_id, fallback_emoji, tag, description FROM custom_emojis {where} ORDER BY id ASC LIMIT {ph}",
+            tuple(params),
+            fetch="all",
+        )
+        return [
+            {
+                "id": int(r["id"]),
+                "pack_name": r.get("pack_name") or "",
+                "custom_emoji_id": str(r.get("custom_emoji_id") or ""),
+                "fallback_emoji": r.get("fallback_emoji") or "",
+                "tag": r.get("tag") or "",
+                "description": r.get("description") or "",
+            }
+            for r in rows
+        ]
+
+    def tag_custom_emoji(self, ref: str | int, tag: str, description: str = "") -> dict[str, Any] | None:
+        import re as _re
+        ph = self._ph()
+        raw_ref = str(ref).strip().lstrip("#")
+        clean_tag = _re.sub(r"[^a-z0-9_-]", "", (tag or "").strip().lower().split()[0] if (tag or "").strip() else "")
+        if not raw_ref or not clean_tag:
+            return None
+        row = None
+        if raw_ref.isdigit():
+            row = self._execute(
+                f"SELECT id, pack_name, custom_emoji_id, fallback_emoji FROM custom_emojis WHERE id = {ph} OR custom_emoji_id = {ph} LIMIT 1",
+                (int(raw_ref), raw_ref),
+                fetch="one",
+            )
+        else:
+            row = self._execute(
+                f"SELECT id, pack_name, custom_emoji_id, fallback_emoji FROM custom_emojis WHERE custom_emoji_id = {ph} OR fallback_emoji = {ph} LIMIT 1",
+                (raw_ref, raw_ref),
+                fetch="one",
+            )
+        if not row:
+            return None
+        self._execute(
+            f"UPDATE custom_emojis SET tag = {ph}, description = {ph} WHERE id = {ph}",
+            (clean_tag, (description or "").strip()[:300], row["id"]),
+        )
+        return {
+            "id": int(row["id"]),
+            "pack_name": row.get("pack_name") or "",
+            "custom_emoji_id": str(row.get("custom_emoji_id") or ""),
+            "fallback_emoji": row.get("fallback_emoji") or "",
+            "tag": clean_tag,
+            "description": (description or "").strip()[:300],
+        }
+
+    def delete_custom_emoji(self, ref: str | int) -> bool:
+        ph = self._ph()
+        raw_ref = str(ref).strip().lstrip("#")
+        if not raw_ref:
+            return False
+        if raw_ref.isdigit():
+            row = self._execute(
+                f"SELECT id FROM custom_emojis WHERE id = {ph} OR custom_emoji_id = {ph} LIMIT 1",
+                (int(raw_ref), raw_ref),
+                fetch="one",
+            )
+        else:
+            row = self._execute(
+                f"SELECT id FROM custom_emojis WHERE custom_emoji_id = {ph} LIMIT 1",
+                (raw_ref,),
+                fetch="one",
+            )
+        if not row:
+            return False
+        self._execute(f"DELETE FROM custom_emojis WHERE id = {ph}", (row["id"],))
+        return True
+
+    def resolve_custom_emojis_in_text(self, text: str) -> str:
+        import re as _re
+        s = text or ""
+        if "{{emoji:" not in s:
+            return s
+        tagged = self.list_custom_emojis(only_tagged=True, limit=300)
+        by_tag: dict[str, dict[str, Any]] = {}
+        for item in tagged:
+            t = (item.get("tag") or "").lower()
+            if t and t not in by_tag:
+                by_tag[t] = item
+
+        def _repl(m: _re.Match[str]) -> str:
+            t = m.group(1).strip().lower()
+            item = by_tag.get(t)
+            if not item:
+                return ""
+            fb = item.get("fallback_emoji") or "✨"
+            ceid = item["custom_emoji_id"]
+            return f'<tg-emoji emoji-id="{ceid}">{fb}</tg-emoji>'
+
+        return _re.sub(r"\{\{emoji:([a-zA-Z0-9_-]+)\}\}", _repl, s)
