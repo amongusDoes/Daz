@@ -958,9 +958,10 @@ class Layer2Executor:
 
         if action == "analyze_image":
             from layer1 import analyze_image_with_vision
+            raw_params = decision.get("params") if isinstance(decision.get("params"), dict) else {}
             file_id = str(
                 decision.get("file_id")
-                or params.get("file_id")
+                or raw_params.get("file_id")
                 or (context_snapshot or {}).get("photo_file_id")
                 or ""
             ).strip()
@@ -973,7 +974,7 @@ class Layer2Executor:
                 }
             prompt = str(
                 decision.get("prompt")
-                or params.get("prompt")
+                or raw_params.get("prompt")
                 or decision.get("question")
                 or "Describe this image clearly and concisely."
             ).strip()
