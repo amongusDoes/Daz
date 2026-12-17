@@ -25,7 +25,6 @@ from docs_lookup import build_methods_export_text
 from layer1 import build_layer1_prompt, call_llm, format_execution_reply, markdown_to_telegram_html, parse_json_decision
 from layer2 import Layer2Executor
 from learning import apply_draft_to_memories, distill_conversation_to_draft, format_draft_for_review
-from public_chat_reader import extract_tme_s_urls, fetch_public_telegram_preview
 from retrieval import filter_dynamic_items, score_text, select_relevant_memories, select_relevant_messages
 
 load_dotenv()
@@ -190,6 +189,7 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
         "reply_message_id": reply_msg.message_id if reply_msg else None,
         "reply_text": reply_text,
         "reply_is_self": bool(reply_msg and reply_msg.from_user and bot_id and reply_msg.from_user.id == bot_id),
+        "reply_is_other_user": bool(reply_msg and reply_msg.from_user and bot_id and reply_msg.from_user.id != bot_id),
         "reply_user_id": reply_msg.from_user.id if reply_msg and reply_msg.from_user else None,
         "reply_sender_name": reply_msg.from_user.full_name if reply_msg and reply_msg.from_user else "",
         "reply_username": f"@{reply_msg.from_user.username}" if reply_msg and reply_msg.from_user and reply_msg.from_user.username else "",
@@ -561,35 +561,6 @@ async def cmd_learn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text(text)
         return
 
-    if sub in {"url", "train", "read"} and len(args) >= 2:
-        target = args[1]
-        await update.message.reply_text(f"Reading public preview `{target}` without joining...", parse_mode="Markdown")
-        preview = await asyncio.to_thread(fetch_public_telegram_preview, target)
-        if not preview.get("ok"):
-            await update.message.reply_text(preview.get("error", "Could not read that public chat."))
-            return
-        draft_data = await asyncio.to_thread(
-            distill_conversation_to_draft,
-            AI_BASE_URL,
-            preview["messages"],
-            f"{preview.get('title', '')} ({preview.get('url', '')})",
-            AI_API_KEY,
-            AI_MODEL,
-        )
-        draft = db.create_learning_draft(
-            chat_id,
-            source_label=preview.get("url", target),
-            summary=draft_data.get("summary", ""),
-            draft_data=draft_data,
-            created_by=update.effective_user.id if update.effective_user else None,
-        )
-        text = format_draft_for_review(draft)[:TELEGRAM_MAX_LEN]
-        try:
-            await update.message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
-        except Exception:
-            await update.message.reply_text(text)
-        return
-
     if sub == "drafts":
         drafts = db.list_learning_drafts(chat_id, status="pending", limit=10)
         if not drafts:
@@ -628,7 +599,6 @@ async def cmd_learn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Commands:\n"
         "• `/learn on` / `/learn off`\n"
         "• `/learn review` — organize observed chat into a draft\n"
-        "• `/learn url https://t.me/s/<username>` — train from a public chat without joining\n"
         "• `/learn drafts` | `/learn approve <id>` | `/learn reject <id>`",
         parse_mode="Markdown",
     )
@@ -723,30 +693,6 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             created_by=ctx_snapshot.get("sender_id"),
         )
         db.set_chat_settings(chat_id, last_learned_msg_id=msgs[-1]["message_id"])
-        return {"reply": format_draft_for_review(draft)}
-
-    if decision.get("action") == "train_public_chat":
-        url = str(decision.get("url") or "").strip()
-        if not url:
-            urls = extract_tme_s_urls(user_text)
-            url = urls[0] if urls else ""
-        preview = fetch_public_telegram_preview(url)
-        if not preview.get("ok"):
-            return {"reply": preview.get("error", "Could not read that public chat.")}
-        draft_data = distill_conversation_to_draft(
-            AI_BASE_URL,
-            preview["messages"],
-            f"{preview.get('title', '')} ({preview.get('url', '')})",
-            AI_API_KEY,
-            AI_MODEL,
-        )
-        draft = db.create_learning_draft(
-            chat_id,
-            source_label=preview.get("url", url),
-            summary=draft_data.get("summary", ""),
-            draft_data=draft_data,
-            created_by=ctx_snapshot.get("sender_id"),
-        )
         return {"reply": format_draft_for_review(draft)}
 
     exec_res = executor.execute(decision, ctx_snapshot)
