@@ -23,7 +23,7 @@ from telegram.ext import (
 
 from db import Database
 from docs_lookup import build_methods_export_text
-from layer1 import build_layer1_prompt, call_llm, format_execution_reply, markdown_to_telegram_html, parse_json_decision
+from layer1 import build_layer1_prompt, call_llm, format_chat_reply, format_execution_reply, markdown_to_telegram_html, parse_json_decision
 from layer2 import Layer2Executor
 from learning import apply_draft_to_memories, distill_conversation_to_draft, format_draft_for_review
 from retrieval import filter_dynamic_items, score_text, select_relevant_memories, select_relevant_messages
@@ -41,6 +41,9 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 AI_BASE_URL = os.getenv("AI_BASE_URL", "").strip()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini").strip()
+ROUTER_AI_BASE_URL = os.getenv("ROUTER_AI_BASE_URL", "").strip() or AI_BASE_URL
+ROUTER_AI_API_KEY = os.getenv("ROUTER_AI_API_KEY", "").strip() or AI_API_KEY
+ROUTER_AI_MODEL = os.getenv("ROUTER_AI_MODEL", "").strip() or AI_MODEL
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 OWNER_IDS = {
     int(x.strip())
@@ -652,9 +655,16 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     user_role = f"User ({sender_label})" if ctx_snapshot.get("chat_type") in ("group", "supergroup") else "User" 
 
     prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories)
-    raw_decision = call_llm(AI_BASE_URL, prompt, api_key=AI_API_KEY, model=AI_MODEL)
+    raw_decision = call_llm(ROUTER_AI_BASE_URL, prompt, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
     decision = parse_json_decision(raw_decision)
-    logger.info("Layer1 decision action=%s method=%s addressed=%s", decision.get("action"), decision.get("method"), ctx_snapshot.get("directly_addressed"))
+    logger.info(
+        "Layer1 decision action=%s method=%s addressed=%s router=%s reason=%s",
+        decision.get("action"),
+        decision.get("method"),
+        ctx_snapshot.get("directly_addressed"),
+        "dedicated" if ROUTER_AI_BASE_URL != AI_BASE_URL else "shared",
+        str(decision.get("reason") or "")[:80],
+    )
 
     # Optional 1-step docs lookup if Layer 1 needs a method spec
     if decision.get("action") == "lookup_method":
@@ -662,7 +672,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         docs = lookup_res.get("docs") or []
         if docs:
             prompt2 = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories, extra_docs=docs)
-            raw2 = call_llm(AI_BASE_URL, prompt2, api_key=AI_API_KEY, model=AI_MODEL)
+            raw2 = call_llm(ROUTER_AI_BASE_URL, prompt2, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
             decision = parse_json_decision(raw2)
         else:
             return {"reply": f"I couldn't find a Bot API method matching '{decision.get('query', '')}'."}
@@ -681,8 +691,20 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 },
                 ctx_snapshot,
             )
-        reply = str(decision.get("reply") or "").strip()
+        if ROUTER_AI_BASE_URL != AI_BASE_URL or (not str(decision.get("reply") or "").strip() and decision.get("intent")):
+            reply = format_chat_reply(
+                AI_BASE_URL,
+                user_text,
+                decision,
+                history=history,
+                memories=memories,
+                api_key=AI_API_KEY,
+                model=AI_MODEL,
+            )
+        else:
+            reply = str(decision.get("reply") or "").strip()
         if not reply:
+            logger.warning("Layer1 chat decision yielded empty reply (raw_len=%d)", len(raw_decision))
             return {"ignore": True}
         db.append_chat_history(chat_id, user_role, user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
@@ -721,6 +743,15 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
         return {
             "reply": "Here is the list of all available and saved methods.",
+            "file_content": exec_res["file_content"],
+            "filename": exec_res["filename"],
+        }
+    if exec_res.get("method") == "send_file" and exec_res.get("ok"):
+        caption = exec_res.get("caption") or f"Here's {exec_res['filename']}."
+        db.append_chat_history(chat_id, user_role, user_text)
+        db.append_chat_history(chat_id, "Assistant", caption)
+        return {
+            "reply": caption,
             "file_content": exec_res["file_content"],
             "filename": exec_res["filename"],
         }
