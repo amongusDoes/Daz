@@ -16,7 +16,6 @@ _HTTP.mount("https://", HTTPAdapter(pool_connections=10, pool_maxsize=20))
 from db import Database
 from docs_lookup import build_methods_export_text, search_bot_api_docs
 from learning import apply_draft_to_memories
-from public_chat_reader import fetch_public_telegram_preview
 from layer1 import markdown_to_telegram_html
 
 logger = logging.getLogger("Daz.Layer2")
@@ -866,13 +865,6 @@ class Layer2Executor:
             enabled = bool(decision.get("enabled", True))
             updated = self.db.set_chat_settings(ctx["chat_id"], learning_mode=enabled)
             return {"ok": True, "action": action, "method": "set_learning_mode", "result": updated}
-
-        if action == "read_public_chat":
-            url = str(decision.get("url") or "").strip()
-            res = fetch_public_telegram_preview(url)
-            if not res.get("ok"):
-                return {"ok": False, "action": action, "method": "read_public_chat", "error": res.get("error", "Could not read public chat.")}
-            return {"ok": True, "action": action, "method": "read_public_chat", "result": res}
 
         if action == "approve_learning_draft":
             raw_id = decision.get("draft_id")
