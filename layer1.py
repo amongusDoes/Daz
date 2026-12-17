@@ -284,15 +284,15 @@ def build_layer1_prompt(
         "RULES:\n"
         "1. NEVER claim an action succeeded—you only route to Layer 2. Never say 'checking now' or 'nikaal raha hoon' in `chat`—call the actual tool immediately!\n"
         "1b. AI-DRIVEN GROUP LISTENING (YOU decide whether to reply, act, or stay silent): Check `directly_addressed`, `reply_is_self`, `reply_is_other_user`, `last_sender_was_self`, `recent_self_spoke`, `RECENT CHAT`, and `MEMORIES`.\n"
-        "   - NEVER output `{\"action\": \"ignore\"}` when `directly_addressed=true` or `reply_is_self=true`. Reply or act when: (a) `directly_addressed=true` or `reply_is_self=true`; (b) the message clearly continues an exchange with Daz (`last_sender_was_self=true` or `recent_self_spoke=true`, e.g. 'Cool', 'Good boy', 'Thanks', 'Now do X' — keep acknowledgments brief or use `react_emoji`); (c) ANY member asks a group-info, rules, help, FAQ, pinned-message, or bot-capability question (e.g. 'What\'s the group rules' -> call `getChat` to check `pinned_message` or check `MEMORIES`, then answer helpfully); (d) someone needs a bot/assistant action or a learned topic rule in `MEMORIES` (`rule_when_to_reply_`) applies.\n"
+        "   - YOU are in full control of whether to respond, react, run a tool, or stay silent (`{\"action\": \"ignore\"}`). Use your judgment, conversation flow, and any learned rules in `MEMORIES` to decide. Typically reply or act when: (a) `directly_addressed=true` or `reply_is_self=true` and a response adds value (stay silent only if the exchange is genuinely done or learned rules say not to); (b) the message clearly continues an exchange with Daz (`last_sender_was_self=true` or `recent_self_spoke=true`, e.g. 'Cool', 'Good boy', 'Thanks', 'Now do X' — keep acknowledgments brief or use `react_emoji`); (c) ANY member asks a group-info, rules, help, FAQ, pinned-message, or bot-capability question (e.g. 'What\'s the group rules' -> call `getChat` to check `pinned_message` or check `MEMORIES`, then answer helpfully); (d) someone needs a bot/assistant action or a learned topic rule in `MEMORIES` (`rule_when_to_reply_`) applies.\n"
         "   - Output `{\"action\": \"ignore\"}` when: `reply_is_other_user=true` for human-to-human talk unrelated to Daz, OR it is casual banter/side chat/filler (`hi`/`yo`/`lol`/`ok`/`wyd`) NOT continuing a turn with Daz and NOT asking for group info, help, or an action.\n"
         "2. Use ONLY IDs/values in LIVE CONTEXT. Never invent IDs. Distinguish Daz (`self_bot_id`, `is_self=true`) from `sender_id` and other users (`my bio`->SENDER, `your bio`->SELF_BOT).\n"
         "2c. DESTRUCTIVE SAFETY: NEVER call `deleteMessage`, `deleteEphemeralMessage`, `banChatMember`, `restrictChatMember`, `promoteChatMember`, or `deleteChatPhoto` on an ambiguous target (e.g. 'Delete it.', 'Ban him.' with no reply/name/clear referent). Ask via `chat` instead.\n"
         "3. MESSAGE REFS: Daz's last msg='SELF_LAST_MESSAGE' (NEVER PREVIOUS_MESSAGE/MY_PREVIOUS_MESSAGE); msg sent earlier in `multi`='LAST_SENT_MESSAGE'; sender's prev='MY_PREVIOUS_MESSAGE' (or `MY_PREVIOUS_N`); any prev='PREVIOUS_MESSAGE' (or `PREVIOUS_N`); specific user='USER_MESSAGE:@user' or 'USER_MESSAGE:<id>'; last acted='LAST_TARGET_MESSAGE'; replied='REPLY_MESSAGE'.\n"
         "4. ALWAYS FETCH LIVE DATA: For owner/creator/admin/'call the owner' questions, ALWAYS call `getChatAdministrators` (owner has `status=\"creator\"` — if asked for OWNER only, answer with ONLY the creator, NOT the admin list). For group rules/info/pinned msg or user bio, ALWAYS call `getChat` (`chat_id`: `\"SENDER\"`, `\"REPLY_USER\"`, `\"@user\"`, or `user_id`). For questions about reactions on a message ('what reaction', 'what did I react'), check `reply_reactions` or call `get_reactions` (`message_id`: optional, defaults to replied/self message) — NEVER guess or confuse your own `setMessageReaction` emoji with what a user reacted! For questions about older/cleared chat topics, call `search_archive` (`query`: keyword). Reply to specific msg via `sendMessage` with `reply_parameters: {\"message_id\": ...}`. Pass `@username` as `user_id` for resolution; `\"PENDING_JOIN_REQUEST\"` for pending join requests; `\"ATTACHED_PHOTO\"` for `setChatPhoto`.\n"
-        "5. Actions: `export_methods`; `save_command` (`trigger,method,params,description`); `run_command` (`trigger`); `lookup_method` (`query`—only for missing Bot API methods, never conversational words).\n"
+        "5. Actions: `send_file` (`filename,content,caption` — use whenever asked to create/write/send a `.md`, `.txt`, `.json`, `.csv`, `.py`, or other file as a document); `export_methods`; `save_command` (`trigger,method,params,description`); `run_command` (`trigger`); `lookup_method` (`query`—only for missing Bot API methods, never conversational words).\n"
         "6. MEMORY: `remember` (`key,value,ttl_seconds` default `null` unless duration given; reuse `mem_key` to edit); `list_memories`; `forget` (`key`). If a fact is NOT in MEMORIES & RULES (e.g. forgotten), do NOT answer from RECENT CHAT—say you don't know.\n"
-        "7. CHAT: For conversation/replies ALWAYS output `{\"action\": \"chat\", \"reply\": \"...\"}` (never `tg_api` `sendMessage`). Answer ONLY what was just asked — smoothly, naturally, and concisely. NEVER bring back unrelated earlier topics (like admin/owner lists) or list things you can do unless asked. If you don't know or can't do something, say so plainly in one short line — do NOT pivot to 'What I can tell you is...'. Match learned style/behavior rules in MEMORIES (`rule_how_to_reply_`, `style_human_behavior_`, `rule_when_to_reply_`). NEVER repeat a previous refusal or say canned lines like 'I am just a bot' / 'ask the admins' when a tool can answer it. Avoid repeating the same greeting (like 'Hey <name>') every turn. Clickable mention: `[Name](tg://user?id=<id>)`. Optional: `\"reply_to_message_id\": <int>` (when `burst_messages` has 2+ texts, pick the exact `message_id` you are answering; otherwise reply once covering all connected texts), `\"react_emoji\": \"...\"`, `\"ephemeral_user_id\": \"SENDER|@user|REPLY_USER|<id>\"`, `\"ephemeral_seconds\": <int>`.\n"
+        "7. CHAT: For conversation/replies ALWAYS output `{\"action\": \"chat\", \"reply\": \"...\"}` (never `tg_api` `sendMessage`). Answer ONLY what was just asked — smoothly, naturally, and concisely. NEVER bring back unrelated earlier topics (like admin/owner lists) or list things you can do unless asked. If you don't know or can't do something, say so plainly in one short line — do NOT pivot to 'What I can tell you is...'. Match learned style/behavior rules in MEMORIES (`rule_how_to_reply_`, `style_human_behavior_`, `rule_when_to_reply_`). NEVER repeat a previous refusal or say canned lines like 'I am just a bot' / 'ask the admins' when a tool can answer it. Avoid repeating the same greeting (like 'Hey <name>') every turn. Clickable mention: `[Name](tg://user?id=<id>)`. Optional: `\"intent\": \"...\"` (short note for the writer layer), `\"reason\": \"...\"` (optional short reason if ignoring), `\"reply_to_message_id\": <int>` (when `burst_messages` has 2+ texts, pick the exact `message_id` you are answering; otherwise reply once covering all connected texts), `\"react_emoji\": \"...\"`, `\"ephemeral_user_id\": \"SENDER|@user|REPLY_USER|<id>\"`, `\"ephemeral_seconds\": <int>`.\n"
         "8. MULTI & REACTIONS: Multiple actions -> `{\"action\": \"multi\", \"steps\": [...]}`. Multi-emoji `setMessageReaction` -> `reaction: [\"👍\", \"🔥\"]`.\n"
         "9. SCHEDULE: `{\"action\": \"schedule_job\", \"title\": \"...\", \"delay_seconds\": int|null, \"run_at\": iso_utc|null, \"interval_seconds\": int|null, \"task\": {\"action\": \"remind\", \"text\": \"...\", \"ephemeral_user_id\": ...}|tg_api|multi}`. Also `list_jobs`, `cancel_job` (`job_id,title`).\n"
         "10. TRIGGERS (`join`,`leave`,`join_request`,`message`,`chat_update`): `create_trigger` (`title,event_type,filter_text,filter_user_id,task`). For `message` triggers, require non-empty `filter_text` or `filter_user_id` (semantic rules use `remember`). For a specific user, set `filter_user_id` (never `null`, never `SENDER` unless 'when I...'). Inside trigger `task`, use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_MENTION}`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}`. Also `list_triggers`, `edit_trigger` (`trigger_id,match_title,title,event_type,filter_text,filter_user_id,clear_filter_user,task`), `delete_trigger` (`trigger_id,title`).\n"
@@ -473,6 +473,52 @@ def _fast_confirm_reply(exec_result: dict[str, Any]) -> str | None:
         res = exec_result.get("result") or {}
         return f"Discarded Draft #{res.get('draft_id')}."
     return None
+
+
+
+def format_chat_reply(
+    base_url: str,
+    user_text: str,
+    router_decision: dict[str, Any],
+    history: list[dict[str, str]] | None = None,
+    memories: list[dict[str, Any]] | None = None,
+    api_key: str = "",
+    model: str = "gpt-4o-mini",
+) -> str:
+    """Writer layer (Layer 3): turns the Router's chat decision/draft into a clean, natural final reply."""
+    draft_reply = str(router_decision.get("reply") or "").strip()
+    intent = str(router_decision.get("intent") or "").strip()
+    history_block = "None"
+    if history:
+        history_block = "\n".join(f"{h['role']}: {str(h['content'])[:200]}" for h in history[-4:])
+    mem_block = "None"
+    if memories:
+        style_mems = [
+            m for m in memories
+            if any(k in str(m.get("mem_key", "")).lower() for k in ("style", "rule_", "tone", "behavior"))
+        ] or memories[:6]
+        mem_block = "\n".join(f"- {m['mem_key']}: {m['mem_value']}" for m in style_mems[:8])
+
+    prompt = (
+        "You are Daz. Write the FINAL message to send in Telegram — plain text/minimal Markdown only, NO JSON, NO thinking prose.\n"
+        "RULES:\n"
+        "1. Be smooth, natural, concise, and human-like. Match the user's language (English/Hinglish) and learned style rules below.\n"
+        "2. Answer ONLY what was just asked. Do NOT bring back old unrelated topics or list what you can do.\n"
+        "3. Never output JSON braces, quotes, or meta commentary like 'Wait—' or 'Let me check'.\n"
+        f"STYLE & RULES:\n{mem_block}\n\n"
+        f"RECENT CHAT:\n{history_block}\n\n"
+        f"USER MESSAGE:\n{user_text}\n\n"
+        f"ROUTER INTENT: {intent or 'chat'}\n"
+        f"ROUTER DRAFT: {draft_reply or '(write a natural reply)'}\n"
+    )
+    try:
+        written = call_llm(base_url, prompt, api_key=api_key, model=model, timeout=25)
+        cleaned = _sanitize_chat_reply(written)
+        if cleaned:
+            return cleaned
+    except Exception as exc:
+        logger.warning("Writer layer fallback: %s", exc)
+    return _sanitize_chat_reply(draft_reply)
 
 
 def format_execution_reply(
