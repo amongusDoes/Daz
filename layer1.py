@@ -248,6 +248,59 @@ def parse_json_decision(raw_text: str) -> dict[str, Any]:
     return {"action": "chat", "reply": _sanitize_chat_reply(text)}
 
 
+
+
+def _format_custom_emojis_block(custom_emojis: list[dict[str, Any]] | None) -> str:
+    if not custom_emojis:
+        return ""
+    items = [
+        f"{{{{emoji:{e['tag']}}}}} ({e.get('fallback_emoji') or ''})"
+        for e in custom_emojis[:30]
+        if e.get("tag")
+    ]
+    if not items:
+        return ""
+    return (
+        "AVAILABLE CUSTOM EMOJIS (use `{{emoji:tag}}` naturally where suited, don't force them): "
+        + ", ".join(items)
+        + "\n"
+    )
+
+
+def distill_emoji_tag(
+    base_url: str,
+    meaning: str,
+    fallback_emoji: str = "",
+    api_key: str = "",
+    model: str = "gpt-4o-mini",
+) -> str:
+    """Turn a user-provided custom emoji description into a clean single lowercase tag word."""
+    cleaned = re.sub(r"[^a-zA-Z0-9_\s-]", "", (meaning or "").strip().lower())
+    words = [w for w in cleaned.split() if w]
+    if not words:
+        return "custom"
+    if len(words) == 1:
+        return re.sub(r"[^a-z0-9_-]", "", words[0])[:24] or "custom"
+    if base_url:
+        prompt = (
+            "Convert this custom emoji meaning into ONE short lowercase English word (letters only, no spaces, no punctuation).\n"
+            f"Base emoji: {fallback_emoji or 'unknown'}\n"
+            f"Meaning: {meaning}\n"
+            "One word:"
+        )
+        try:
+            raw = call_llm(base_url, prompt, api_key=api_key, model=model, timeout=15)
+            tok = re.sub(r"[^a-z0-9_-]", "", (raw or "").strip().lower().split()[0])
+            if tok:
+                return tok[:24]
+        except Exception:
+            pass
+    # Local fallback: pick the longest meaningful word
+    stop = {"a", "an", "the", "is", "it", "for", "when", "with", "that", "this", "to", "of", "in", "on", "something"}
+    cand = [w for w in words if w not in stop] or words
+    return re.sub(r"[^a-z0-9_-]", "", cand[0])[:24] or "custom"
+
+
 def build_layer1_prompt(
     user_text: str,
     context_snapshot: dict[str, Any],
@@ -255,6 +308,7 @@ def build_layer1_prompt(
     history: list[dict[str, str]],
     memories: list[dict[str, Any]] | None = None,
     extra_docs: list[dict[str, Any]] | None = None,
+    custom_emojis: list[dict[str, Any]] | None = None,
 ) -> str:
     saved_block = "None"
     if saved_commands:
@@ -284,13 +338,13 @@ def build_layer1_prompt(
         "RULES:\n"
         "1. NEVER claim an action succeeded—you only route to Layer 2. Never say 'checking now' or 'nikaal raha hoon' in `chat`—call the actual tool immediately!\n"
         "1b. AI-DRIVEN GROUP LISTENING (YOU decide whether to reply, act, or stay silent): Check `directly_addressed`, `reply_is_self`, `reply_is_other_user`, `last_sender_was_self`, `recent_self_spoke`, `RECENT CHAT`, and `MEMORIES`.\n"
-        "   - YOU are in full control of whether to respond, react, run a tool, or stay silent (`{\"action\": \"ignore\"}`). Use your judgment, conversation flow, and any learned rules in `MEMORIES` to decide. Typically reply or act when: (a) `directly_addressed=true` or `reply_is_self=true` and a response adds value (stay silent only if the exchange is genuinely done or learned rules say not to); (b) the message clearly continues an exchange with Daz (`last_sender_was_self=true` or `recent_self_spoke=true`, e.g. 'Cool', 'Good boy', 'Thanks', 'Now do X' — keep acknowledgments brief or use `react_emoji`); (c) ANY member asks a group-info, rules, help, FAQ, pinned-message, or bot-capability question (e.g. 'What\'s the group rules' -> call `getChat` to check `pinned_message` or check `MEMORIES`, then answer helpfully); (d) someone needs a bot/assistant action or a learned topic rule in `MEMORIES` (`rule_when_to_reply_`) applies.\n"
+        "   - YOU are in full control of whether to respond, react, run a tool, or stay silent (`{\"action\": \"ignore\"}`). Use your judgment, conversation flow, and any learned rules in `MEMORIES` to decide. Typically reply or act when: (a) `directly_addressed=true` or `reply_is_self=true` and a response adds value (stay silent only if the exchange is genuinely done or learned rules say not to); (b) the message clearly continues an exchange with Daz (`last_sender_was_self=true` or `recent_self_spoke=true`, e.g. 'Cool', 'Good boy', 'Thanks', 'Now do X' — keep acknowledgments brief or use `react_emoji`); (c) ANY member asks a group-info, rules, help, FAQ, pinned-message, or bot-capability question (e.g. 'What's the group rules' -> call `getChat` to check `pinned_message` or check `MEMORIES`, then answer helpfully); (d) someone needs a bot/assistant action or a learned topic rule in `MEMORIES` (`rule_when_to_reply_`) applies.\n"
         "   - Output `{\"action\": \"ignore\"}` when: `reply_is_other_user=true` for human-to-human talk unrelated to Daz, OR it is casual banter/side chat/filler (`hi`/`yo`/`lol`/`ok`/`wyd`) NOT continuing a turn with Daz and NOT asking for group info, help, or an action.\n"
         "2. Use ONLY IDs/values in LIVE CONTEXT. Never invent IDs. Distinguish Daz (`self_bot_id`, `is_self=true`) from `sender_id` and other users (`my bio`->SENDER, `your bio`->SELF_BOT).\n"
         "2c. DESTRUCTIVE SAFETY: NEVER call `deleteMessage`, `deleteEphemeralMessage`, `banChatMember`, `restrictChatMember`, `promoteChatMember`, or `deleteChatPhoto` on an ambiguous target (e.g. 'Delete it.', 'Ban him.' with no reply/name/clear referent). Ask via `chat` instead.\n"
         "3. MESSAGE REFS: Daz's last msg='SELF_LAST_MESSAGE' (NEVER PREVIOUS_MESSAGE/MY_PREVIOUS_MESSAGE); msg sent earlier in `multi`='LAST_SENT_MESSAGE'; sender's prev='MY_PREVIOUS_MESSAGE' (or `MY_PREVIOUS_N`); any prev='PREVIOUS_MESSAGE' (or `PREVIOUS_N`); specific user='USER_MESSAGE:@user' or 'USER_MESSAGE:<id>'; last acted='LAST_TARGET_MESSAGE'; replied='REPLY_MESSAGE'.\n"
         "4. ALWAYS FETCH LIVE DATA: For owner/creator/admin/'call the owner' questions, ALWAYS call `getChatAdministrators` (owner has `status=\"creator\"` — if asked for OWNER only, answer with ONLY the creator, NOT the admin list). For group rules/info/pinned msg or user bio, ALWAYS call `getChat` (`chat_id`: `\"SENDER\"`, `\"REPLY_USER\"`, `\"@user\"`, or `user_id`). For questions about reactions on a message ('what reaction', 'what did I react'), check `reply_reactions` or call `get_reactions` (`message_id`: optional, defaults to replied/self message) — NEVER guess or confuse your own `setMessageReaction` emoji with what a user reacted! For questions about older/cleared chat topics, call `search_archive` (`query`: keyword). Reply to specific msg via `sendMessage` with `reply_parameters: {\"message_id\": ...}`. Pass `@username` as `user_id` for resolution; `\"PENDING_JOIN_REQUEST\"` for pending join requests; `\"ATTACHED_PHOTO\"` for `setChatPhoto`.\n"
-        "5. Actions: `send_file` (`filename,content,caption` — use whenever asked to create/write/send a `.md`, `.txt`, `.json`, `.csv`, `.py`, or other file as a document); `export_methods`; `save_command` (`trigger,method,params,description`); `run_command` (`trigger`); `lookup_method` (`query`—only for missing Bot API methods, never conversational words).\n"
+        "5. Actions: `add_emoji_pack` (`pack`: Telegram emoji pack link or short name — imports its custom emojis); `tag_emoji` (`ref`: row `#id` or `custom_emoji_id`, `meaning`: user description to save as one-word tag); `list_emojis` (`pack`: optional); `send_file` (`filename,content,caption` — use whenever asked to create/write/send a `.md`, `.txt`, `.json`, `.csv`, `.py`, or other file as a document); `export_methods`; `save_command` (`trigger,method,params,description`); `run_command` (`trigger`); `lookup_method` (`query`—only for missing Bot API methods, never conversational words).\n"
         "6. MEMORY: `remember` (`key,value,ttl_seconds` default `null` unless duration given; reuse `mem_key` to edit); `list_memories`; `forget` (`key`). If a fact is NOT in MEMORIES & RULES (e.g. forgotten), do NOT answer from RECENT CHAT—say you don't know.\n"
         "7. CHAT: For conversation/replies ALWAYS output `{\"action\": \"chat\", \"reply\": \"...\"}` (never `tg_api` `sendMessage`). Answer ONLY what was just asked — smoothly, naturally, and concisely. NEVER bring back unrelated earlier topics (like admin/owner lists) or list things you can do unless asked. If you don't know or can't do something, say so plainly in one short line — do NOT pivot to 'What I can tell you is...'. Match learned style/behavior rules in MEMORIES (`rule_how_to_reply_`, `style_human_behavior_`, `rule_when_to_reply_`). NEVER repeat a previous refusal or say canned lines like 'I am just a bot' / 'ask the admins' when a tool can answer it. Avoid repeating the same greeting (like 'Hey <name>') every turn. Clickable mention: `[Name](tg://user?id=<id>)`. Optional: `\"intent\": \"...\"` (short note for the writer layer), `\"reason\": \"...\"` (optional short reason if ignoring), `\"reply_to_message_id\": <int>` (when `burst_messages` has 2+ texts, pick the exact `message_id` you are answering; otherwise reply once covering all connected texts), `\"react_emoji\": \"...\"`, `\"ephemeral_user_id\": \"SENDER|@user|REPLY_USER|<id>\"`, `\"ephemeral_seconds\": <int>`.\n"
         "8. MULTI & REACTIONS: Multiple actions -> `{\"action\": \"multi\", \"steps\": [...]}`. Multi-emoji `setMessageReaction` -> `reaction: [\"👍\", \"🔥\"]`.\n"
@@ -303,6 +357,7 @@ def build_layer1_prompt(
         "15. LEARNING & RECALL: `set_learning_mode` (`enabled: bool`); `review_learning` (organize observed chat into reviewable draft covering when to stay silent, tone, human conversation style, and knowledgebase items); `approve_learning_draft` (`draft_id`); `reject_learning_draft` (`draft_id`); `get_reactions` (`message_id`: optional int or `REPLY_MESSAGE`/`SELF_LAST_MESSAGE`); `search_archive` (`query`: optional keyword, `limit`: optional int).\n\n"
         f"CORE METHODS:\n{format_core_methods_for_prompt()}\n"
         f"{extra_block}"
+        f"{_format_custom_emojis_block(custom_emojis)}"
         f"SAVED COMMANDS:\n{saved_block}\n\n"
         f"MEMORIES & RULES:\n{mem_block}\n\n"
         f"UTC: {datetime.now(timezone.utc).isoformat()}\n"
@@ -484,6 +539,7 @@ def format_chat_reply(
     memories: list[dict[str, Any]] | None = None,
     api_key: str = "",
     model: str = "gpt-4o-mini",
+    custom_emojis: list[dict[str, Any]] | None = None,
 ) -> str:
     """Writer layer (Layer 3): turns the Router's chat decision/draft into a clean, natural final reply."""
     draft_reply = str(router_decision.get("reply") or "").strip()
@@ -505,6 +561,8 @@ def format_chat_reply(
         "1. Be smooth, natural, concise, and human-like. Match the user's language (English/Hinglish) and learned style rules below.\n"
         "2. Answer ONLY what was just asked. Do NOT bring back old unrelated topics or list what you can do.\n"
         "3. Never output JSON braces, quotes, or meta commentary like 'Wait—' or 'Let me check'.\n"
+        "4. Use Telegram rich formatting cleanly WHEN it helps readability (`**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, `> quote`, `` `code` ``, ```code blocks```) — keep plain casual 1-liners simple.\n"
+        f"{_format_custom_emojis_block(custom_emojis)}"
         f"STYLE & RULES:\n{mem_block}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_text}\n\n"
@@ -527,6 +585,7 @@ def format_execution_reply(
     exec_result: dict[str, Any],
     api_key: str = "",
     model: str = "gpt-4o-mini",
+    custom_emojis: list[dict[str, Any]] | None = None,
 ) -> str:
     """Turn Layer 2's ground-truth result into a concise, accurate user reply without hallucinating."""
     ok = bool(exec_result.get("ok"))
@@ -545,8 +604,8 @@ def format_execution_reply(
     prompt = (
         "You are Daz. Layer 2 just executed an action and returned this ground-truth JSON result.\n"
         "RULES:\n"
-        "1. Write cleanly and naturally like a real human — NO robotic intros like 'Here are the admins for this chat:', NO stiff labels like '- Owner/Creator:' or '- Administrator:', and NO cheesy lines like '— that\'s me! 🤖'. "
-        "If the user asked ONLY who the owner/creator is, show ONLY the single `status=\'creator\'` user with one `👑` (no duplicate crown, no full admin list). For full admin lists, show actual names/@usernames cleanly. "
+        "1. Write cleanly and naturally like a real human — NO robotic intros like 'Here are the admins for this chat:', NO stiff labels like '- Owner/Creator:' or '- Administrator:', and NO cheesy lines like '— that's me! 🤖'. "
+        "If the user asked ONLY who the owner/creator is, show ONLY the single `status='creator'` user with one `👑` (no duplicate crown, no full admin list). For full admin lists, show actual names/@usernames cleanly. "
         "For `get_reactions`, report ONLY the exact emojis and user names from `result` (or say no reaction is recorded yet — never guess). "
         "For `search_archive`, answer concisely from the matching archived entries only. "
         "NEVER bring back unrelated earlier topics or advertise extra capabilities. "
@@ -555,7 +614,8 @@ def format_execution_reply(
         "2. NEVER mention raw `message_id` numbers (e.g. 'message 1601') in your reply.\n"
         "3. If `method` was `setMessageReaction`, respond naturally to the conversation or give a brief, warm acknowledgement without announcing 'Set reaction on message <id>'.\n"
         "4. If the action was `create_trigger`, `edit_trigger`, `schedule_job`, `cancel_job`, `delete_trigger`, `remember`, `forget`, `set_chat_mode`, or another setup/action with no list to display (pin, delete, ban, save), write ONE short, casual, natural sentence confirming it (e.g. \"Got it, I'll auto-approve @user's join requests.\"). NEVER include raw `trigger_id`, `job_id`, `user_id`, `event_type`, or internal `title` strings unless the user asked for IDs or ran `list_jobs`/`list_triggers`.\n"
-        "5. Do NOT invent any details, usernames, or IDs not present in the JSON result.\n\n"
+        "5. Do NOT invent any details, usernames, or IDs not present in the JSON result. Use rich Telegram formatting (`**bold**`, `> quote`, `` `code` ``, `||spoiler||`) only when it makes lists/results cleaner.\n"
+        f"{_format_custom_emojis_block(custom_emojis)}\n"
         f"User request: {user_text}\n"
         f"Layer 2 result: {json.dumps(compact_res, ensure_ascii=False)[:3500]}\n"
     )
@@ -570,12 +630,58 @@ def format_execution_reply(
 
 
 def markdown_to_telegram_html(text: str) -> str:
-    escaped = html.escape(text or "", quote=False)
-    escaped = re.sub(r"```(?:\w+)?\n?(.*?)```", r"<pre>\1</pre>", escaped, flags=re.DOTALL)
+    raw = text or ""
+    # Preserve valid <tg-emoji emoji-id="...">fallback</tg-emoji> tags across html.escape
+    tg_emoji_tokens: dict[str, str] = {}
+    def _stash_emoji(m: re.Match[str]) -> str:
+        tok = f"\x00TGEMOJI{len(tg_emoji_tokens)}\x00"
+        tg_emoji_tokens[tok] = m.group(0)
+        return tok
+    raw = re.sub(r'<tg-emoji\s+emoji-id="\d+">.*?</tg-emoji>', _stash_emoji, raw)
+
+    # Convert leading quote / expandable quote lines before escaping
+    lines = raw.splitlines()
+    out_lines: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith(">> "):
+            block = []
+            while i < len(lines) and lines[i].startswith(">> "):
+                block.append(html.escape(lines[i][3:], quote=False))
+                i += 1
+            out_lines.append("<blockquote expandable>" + "\n".join(block) + "</blockquote>")
+            continue
+        if line.startswith("> "):
+            block = []
+            while i < len(lines) and lines[i].startswith("> "):
+                block.append(html.escape(lines[i][2:], quote=False))
+                i += 1
+            out_lines.append("<blockquote>" + "\n".join(block) + "</blockquote>")
+            continue
+        out_lines.append(html.escape(line, quote=False))
+        i += 1
+    escaped = "\n".join(out_lines)
+
+    def _code_block(m: re.Match[str]) -> str:
+        lang = (m.group(1) or "").strip()
+        body = m.group(2)
+        if lang:
+            return f'<pre><code class="language-{lang}">{body}</code></pre>'
+        return f"<pre>{body}</pre>"
+
+    escaped = re.sub(r"```(\w+)?\n?(.*?)```", _code_block, escaped, flags=re.DOTALL)
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped, flags=re.DOTALL)
     escaped = re.sub(r"__(.+?)__", r"<b>\1</b>", escaped, flags=re.DOTALL)
-    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    escaped = re.sub(r"~~(.+?)~~", r"<s>\1</s>", escaped, flags=re.DOTALL)
+    escaped = re.sub(r"\|\|(.+?)\|\|", r"<tg-spoiler>\1</tg-spoiler>", escaped, flags=re.DOTALL)
+    # Single-asterisk italic without matching list bullets
+    escaped = re.sub(r"(?<!\w)\*([^\s*][^*\n]*?[^\s*]|[^\s*])\*(?!\w)", r"<i>\1</i>", escaped)
     # Fix occasional LLM punctuation typo like tg,// or https,//
     escaped = re.sub(r"\b(tg|https?),//", r"\1://", escaped)
     escaped = re.sub(r"\[([^\]]+)\]\(((?:https?|tg)://[^)\s]+)\)", r'<a href="\2">\1</a>', escaped)
+
+    for tok, tag in tg_emoji_tokens.items():
+        escaped = escaped.replace(tok, tag)
     return escaped
