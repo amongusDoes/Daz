@@ -79,5 +79,11 @@ class TestLearningAndAntiMeddling(unittest.TestCase):
         self.assertEqual(rows[-1]["message_id"], 95)
 
 
+    def test_markdown_fixes_tg_comma_typo(self) -> None:
+        from layer1 import markdown_to_telegram_html
+        html_out = markdown_to_telegram_html("[Amo](tg,//user?id=6879860873)")
+        self.assertEqual(html_out, '<a href="tg://user?id=6879860873">Amo</a>')
+
+
 if __name__ == "__main__":
     unittest.main()
