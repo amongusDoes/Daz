@@ -955,6 +955,56 @@ class Layer2Executor:
                 },
             }
 
+        if action == "add_emoji_pack":
+            raw_pack = str(decision.get("pack") or decision.get("name") or decision.get("url") or "").strip()
+            m_pack = re.search(r"t\.me/(?:addemoji|addstickers)/([A-Za-z0-9_]+)", raw_pack, flags=re.IGNORECASE)
+            pack_name = m_pack.group(1) if m_pack else re.sub(r"[^A-Za-z0-9_]", "", raw_pack)
+            if not pack_name:
+                return {"ok": False, "action": action, "method": "add_emoji_pack", "error": "Provide a Telegram emoji pack link or name."}
+            res = self._call_telegram_api("getStickerSet", {"name": pack_name})
+            if not res.get("ok"):
+                return {"ok": False, "action": action, "method": "add_emoji_pack", "error": res.get("error") or "Could not fetch emoji pack."}
+            stickers = (res.get("result") or {}).get("stickers") or []
+            saved: list[dict[str, Any]] = []
+            for st in stickers:
+                ceid = st.get("custom_emoji_id")
+                if not ceid:
+                    continue
+                fb = str(st.get("emoji") or "")
+                row_id = self.db.upsert_custom_emoji(pack_name, str(ceid), fallback_emoji=fb)
+                saved.append({"id": row_id, "fallback_emoji": fb, "custom_emoji_id": str(ceid)})
+            if not saved:
+                return {"ok": False, "action": action, "method": "add_emoji_pack", "error": f"No custom emojis found in pack '{pack_name}'."}
+            return {
+                "ok": True,
+                "action": action,
+                "method": "add_emoji_pack",
+                "result": {
+                    "pack_name": pack_name,
+                    "saved_count": len(saved),
+                    "emojis": saved[:30],
+                },
+            }
+
+        if action == "list_emojis":
+            pack_filter = str(decision.get("pack") or "").strip()
+            items = self.db.list_custom_emojis(pack_name=pack_filter, limit=100)
+            return {"ok": True, "action": action, "method": "list_emojis", "result": {"count": len(items), "emojis": items}}
+
+        if action == "tag_emoji":
+            ref = decision.get("ref") or decision.get("id") or decision.get("custom_emoji_id") or ""
+            tag = str(decision.get("tag") or decision.get("meaning") or "").strip()
+            desc = str(decision.get("description") or decision.get("meaning") or "").strip()
+            updated = self.db.tag_custom_emoji(ref, tag, description=desc)
+            if not updated:
+                return {"ok": False, "action": action, "method": "tag_emoji", "error": f"Could not find custom emoji '{ref}' or invalid tag."}
+            return {"ok": True, "action": action, "method": "tag_emoji", "result": updated}
+
+        if action == "delete_emoji":
+            ref = decision.get("ref") or decision.get("id") or decision.get("custom_emoji_id") or ""
+            ok = self.db.delete_custom_emoji(ref)
+            return {"ok": ok, "action": action, "method": "delete_emoji", "error": "" if ok else f"Custom emoji '{ref}' not found."}
+
         if action == "ignore":
             return {"ok": True, "action": "ignore"}
 
