@@ -90,6 +90,24 @@ def _is_authorized(update: Update) -> bool:
     return bool(user and user.id in OWNER_IDS)
 
 
+def _extract_image_file_id(m: Any) -> str:
+    if not m:
+        return ""
+    if getattr(m, "photo", None):
+        return m.photo[-1].file_id
+    doc = getattr(m, "document", None)
+    if doc and str(getattr(doc, "mime_type", "")).startswith("image/"):
+        return doc.file_id
+    sticker = getattr(m, "sticker", None)
+    if sticker:
+        if not getattr(sticker, "is_animated", False) and not getattr(sticker, "is_video", False):
+            return sticker.file_id
+        thumb = getattr(sticker, "thumbnail", None) or getattr(sticker, "thumb", None)
+        if thumb and getattr(thumb, "file_id", None):
+            return thumb.file_id
+    return ""
+
+
 def _build_context_snapshot(update: Update, db: Database, bot: Any = None, directly_addressed: bool = True, chat_settings: dict[str, Any] | None = None) -> dict:
     msg = update.effective_message
     chat = update.effective_chat
@@ -101,19 +119,6 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
     prev_msg_id = prev_msgs[-1]["message_id"] if prev_msgs else None
     user_prev_msgs = [m for m in prev_msgs if user and m.get("user_id") == user.id]
     prev_user_msg_id = user_prev_msgs[-1]["message_id"] if user_prev_msgs else None
-
-    def _extract_image_file_id(m: Any) -> str:
-        if not m:
-            return ""
-        if getattr(m, "photo", None):
-            return m.photo[-1].file_id
-        doc = getattr(m, "document", None)
-        if doc and str(getattr(doc, "mime_type", "")).startswith("image/"):
-            return doc.file_id
-        sticker = getattr(m, "sticker", None)
-        if sticker and not getattr(sticker, "is_animated", False) and not getattr(sticker, "is_video", False):
-            return sticker.file_id
-        return ""
 
     reply_msg = msg.reply_to_message if msg else None
     photo_file_id = _extract_image_file_id(msg) or _extract_image_file_id(reply_msg)
