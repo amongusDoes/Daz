@@ -962,7 +962,7 @@ class Layer2Executor:
             file_id = str(
                 decision.get("file_id")
                 or raw_params.get("file_id")
-                or (context_snapshot or {}).get("photo_file_id")
+                or (context or {}).get("photo_file_id")
                 or ""
             ).strip()
             if not file_id:
