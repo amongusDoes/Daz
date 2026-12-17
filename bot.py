@@ -190,6 +190,8 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
         "reply_text": reply_text,
         "reply_is_self": bool(reply_msg and reply_msg.from_user and bot_id and reply_msg.from_user.id == bot_id),
         "reply_is_other_user": bool(reply_msg and reply_msg.from_user and bot_id and reply_msg.from_user.id != bot_id),
+        "last_sender_was_self": bool(prev_msgs and bot_id and prev_msgs[-1].get("user_id") == bot_id),
+        "recent_self_spoke": bool(any(bot_id and m.get("user_id") == bot_id for m in prev_msgs[-3:])),
         "reply_user_id": reply_msg.from_user.id if reply_msg and reply_msg.from_user else None,
         "reply_sender_name": reply_msg.from_user.full_name if reply_msg and reply_msg.from_user else "",
         "reply_username": f"@{reply_msg.from_user.username}" if reply_msg and reply_msg.from_user and reply_msg.from_user.username else "",
