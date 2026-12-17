@@ -46,6 +46,9 @@ OWNER_IDS = {
     if x.strip().lstrip("-").isdigit()
 }
 TELEGRAM_MAX_LEN = 4000
+BURST_DEBOUNCE_SECONDS = 1.8
+_PENDING_BURSTS: dict[tuple[int, int], list[dict[str, Any]]] = {}
+_BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
@@ -671,6 +674,8 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         db.append_chat_history(chat_id, user_role, user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
         out: dict[str, Any] = {"reply": reply}
+        if isinstance(decision.get("reply_to_message_id"), int):
+            out["reply_to_message_id"] = decision["reply_to_message_id"]
         eph = executor._extract_ephemeral_seconds(decision)
         if eph:
             out["ephemeral_seconds"] = eph
@@ -776,85 +781,154 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if not settings.get("watch_all_messages", True) or settings.get("response_mode") == "mention_only":
             return
 
-    ctx_snapshot = _build_context_snapshot(
-        update, db, bot=context.bot, directly_addressed=directly_addressed, chat_settings=settings
+    burst_key = (chat.id, user.id)
+    _PENDING_BURSTS.setdefault(burst_key, []).append(
+        {
+            "update": update,
+            "msg": msg,
+            "text": text,
+            "directly_addressed": directly_addressed,
+            "settings": settings,
+        }
     )
+    existing_task = _BURST_TASKS.get(burst_key)
+    if existing_task and not existing_task.done():
+        existing_task.cancel()
 
-    if directly_addressed:
-        async def _send_typing() -> None:
-            try:
-                await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
-            except Exception:
-                pass
-        asyncio.create_task(_send_typing())
-    try:
-        result = await asyncio.to_thread(_run_two_layer_turn, text, ctx_snapshot, db, executor)
-    except Exception as exc:
-        logger.exception("Turn failed")
-        result = {"reply": f"Error: {exc}"} if directly_addressed else {"ignore": True}
+    async def _flush_burst() -> None:
+        try:
+            await asyncio.sleep(BURST_DEBOUNCE_SECONDS)
+        except asyncio.CancelledError:
+            return
+        items = _PENDING_BURSTS.pop(burst_key, [])
+        _BURST_TASKS.pop(burst_key, None)
+        if not items:
+            return
 
-    if result.get("ignore"):
-        return
+        last_item = items[-1]
+        last_update = last_item["update"]
+        last_msg = last_item["msg"]
+        any_addressed = any(it["directly_addressed"] for it in items)
+        combined_text = "\n".join(it["text"] for it in items)
+        ctx_snapshot = _build_context_snapshot(
+            last_update,
+            db,
+            bot=context.bot,
+            directly_addressed=any_addressed,
+            chat_settings=last_item["settings"],
+        )
+        valid_reply_ids = {it["msg"].message_id for it in items}
+        if len(items) > 1:
+            ctx_snapshot["burst_messages"] = [
+                {"message_id": it["msg"].message_id, "text": it["text"][:300]} for it in items
+            ]
 
-    if result.get("file_content"):
-        bio = io.BytesIO(result["file_content"].encode("utf-8"))
-        bio.name = result.get("filename", "daz_methods.txt")
-        await msg.reply_document(document=bio, caption=result.get("reply", ""))
-        return
+        if any_addressed:
+            async def _send_typing() -> None:
+                try:
+                    await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+                except Exception:
+                    pass
+            asyncio.create_task(_send_typing())
+        try:
+            result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor)
+        except Exception as exc:
+            logger.exception("Turn failed")
+            result = {"reply": f"Error: {exc}"} if any_addressed else {"ignore": True}
 
-    reply = result.get("reply", "")
-    eph_sec = result.get("ephemeral_seconds")
-    eph_uid = result.get("ephemeral_user_id")
-    first_sent = None
-    if eph_uid:
+        if result.get("ignore"):
+            return
+
+        target_reply_id = result.get("reply_to_message_id")
+        if target_reply_id not in valid_reply_ids:
+            target_reply_id = last_msg.message_id
+
+        if result.get("file_content"):
+            bio = io.BytesIO(result["file_content"].encode("utf-8"))
+            bio.name = result.get("filename", "daz_methods.txt")
+            await context.bot.send_document(
+                chat_id=chat.id,
+                document=bio,
+                caption=result.get("reply", ""),
+                reply_to_message_id=target_reply_id,
+            )
+            return
+
+        reply = result.get("reply", "")
+        if not reply:
+            return
+        eph_sec = result.get("ephemeral_seconds")
+        eph_uid = result.get("ephemeral_user_id")
+        first_sent = None
+        if eph_uid:
+            for i in range(0, len(reply), TELEGRAM_MAX_LEN):
+                chunk = reply[i : i + TELEGRAM_MAX_LEN]
+                ep_res = await asyncio.to_thread(
+                    executor.execute,
+                    {
+                        "action": "tg_api",
+                        "method": "sendMessage",
+                        "params": {
+                            "text": markdown_to_telegram_html(chunk),
+                            "parse_mode": "HTML",
+                            "reply_parameters": {"message_id": target_reply_id},
+                            "ephemeral_message_parameters": {"receiver_user_id": eph_uid},
+                            **({"ephemeral_seconds": int(eph_sec)} if eph_sec else {}),
+                        },
+                    },
+                    ctx_snapshot,
+                )
+                if not ep_res.get("ok"):
+                    logger.warning("Ephemeral reply failed (%s), falling back to normal reply", ep_res.get("error"))
+                    try:
+                        sent = await context.bot.send_message(
+                            chat_id=chat.id,
+                            text=markdown_to_telegram_html(chunk),
+                            parse_mode=ParseMode.HTML,
+                            reply_to_message_id=target_reply_id,
+                        )
+                    except Exception:
+                        sent = await context.bot.send_message(
+                            chat_id=chat.id,
+                            text=chunk,
+                            reply_to_message_id=target_reply_id,
+                        )
+                    if first_sent is None:
+                        first_sent = sent
+            if first_sent is None:
+                return
         for i in range(0, len(reply), TELEGRAM_MAX_LEN):
             chunk = reply[i : i + TELEGRAM_MAX_LEN]
-            ep_res = await asyncio.to_thread(
-                executor.execute,
-                {
-                    "action": "tg_api",
-                    "method": "sendMessage",
-                    "params": {
-                        "text": markdown_to_telegram_html(chunk),
-                        "parse_mode": "HTML",
-                        "reply_parameters": {"message_id": msg.message_id},
-                        "ephemeral_message_parameters": {"receiver_user_id": eph_uid},
-                        **({"ephemeral_seconds": int(eph_sec)} if eph_sec else {}),
-                    },
-                },
-                ctx_snapshot,
+            try:
+                sent = await context.bot.send_message(
+                    chat_id=chat.id,
+                    text=markdown_to_telegram_html(chunk),
+                    parse_mode=ParseMode.HTML,
+                    reply_to_message_id=target_reply_id,
+                )
+            except Exception:
+                sent = await context.bot.send_message(
+                    chat_id=chat.id,
+                    text=chunk,
+                    reply_to_message_id=target_reply_id,
+                )
+            if eph_sec and sent is not None:
+                executor.schedule_ephemeral_delete(chat.id, sent.message_id, int(eph_sec))
+            if first_sent is None:
+                first_sent = sent
+        if first_sent is not None:
+            db.link_bot_reply(chat.id, target_reply_id, first_sent.message_id)
+            db.upsert_user(chat.id, context.bot.id, context.bot.username or "", context.bot.first_name or "Daz")
+            db.record_message(
+                chat_id=chat.id,
+                message_id=first_sent.message_id,
+                user_id=context.bot.id,
+                username=context.bot.username or "Daz",
+                text=reply[:TELEGRAM_MAX_LEN],
+                is_bot=True,
             )
-            if not ep_res.get("ok"):
-                logger.warning("Ephemeral reply failed (%s), falling back to normal reply", ep_res.get("error"))
-                try:
-                    sent = await msg.reply_text(markdown_to_telegram_html(chunk), parse_mode=ParseMode.HTML)
-                except Exception:
-                    sent = await msg.reply_text(chunk)
-                if first_sent is None:
-                    first_sent = sent
-        if first_sent is None:
-            return
-    for i in range(0, len(reply), TELEGRAM_MAX_LEN):
-        chunk = reply[i : i + TELEGRAM_MAX_LEN]
-        try:
-            sent = await msg.reply_text(markdown_to_telegram_html(chunk), parse_mode=ParseMode.HTML)
-        except Exception:
-            sent = await msg.reply_text(chunk)
-        if eph_sec and sent is not None:
-            executor.schedule_ephemeral_delete(chat.id, sent.message_id, int(eph_sec))
-        if first_sent is None:
-            first_sent = sent
-    if first_sent is not None:
-        db.link_bot_reply(chat.id, msg.message_id, first_sent.message_id)
-        db.upsert_user(chat.id, context.bot.id, context.bot.username or "", context.bot.first_name or "Daz")
-        db.record_message(
-            chat_id=chat.id,
-            message_id=first_sent.message_id,
-            user_id=context.bot.id,
-            username=context.bot.username or "Daz",
-            text=reply[:TELEGRAM_MAX_LEN],
-            is_bot=True,
-        )
+
+    _BURST_TASKS[burst_key] = asyncio.create_task(_flush_burst())
 
 
 async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
