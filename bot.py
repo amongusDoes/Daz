@@ -33,6 +33,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     level=logging.INFO,
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("Daz")
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -46,7 +47,7 @@ OWNER_IDS = {
     if x.strip().lstrip("-").isdigit()
 }
 TELEGRAM_MAX_LEN = 4000
-BURST_DEBOUNCE_SECONDS = 1.8
+BURST_DEBOUNCE_SECONDS = 0.8
 _PENDING_BURSTS: dict[tuple[int, int], list[dict[str, Any]]] = {}
 _BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 
@@ -642,6 +643,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories)
     raw_decision = call_llm(AI_BASE_URL, prompt, api_key=AI_API_KEY, model=AI_MODEL)
     decision = parse_json_decision(raw_decision)
+    logger.info("Layer1 decision action=%s method=%s addressed=%s", decision.get("action"), decision.get("method"), ctx_snapshot.get("directly_addressed"))
 
     # Optional 1-step docs lookup if Layer 1 needs a method spec
     if decision.get("action") == "lookup_method":
