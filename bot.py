@@ -48,7 +48,7 @@ OWNER_IDS = {
     if x.strip().lstrip("-").isdigit()
 }
 TELEGRAM_MAX_LEN = 4000
-BURST_DEBOUNCE_SECONDS = 0.8
+BURST_DEBOUNCE_SECONDS = 1.6
 _PENDING_BURSTS: dict[tuple[int, int], list[dict[str, Any]]] = {}
 _BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 
