@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from db import Database
-from layer1 import build_layer1_prompt, format_execution_reply
+from layer1 import build_layer1_prompt, format_execution_reply, parse_json_decision
 from layer2 import Layer2Executor
 
 
@@ -98,6 +98,30 @@ class TestReactionsAndArchive(unittest.TestCase):
         self.assertIn("OWNER only", prompt)
         self.assertIn("Answer ONLY what was just asked", prompt)
         self.assertIn("reply_reactions", prompt)
+
+
+
+    def test_parse_json_picks_last_object_when_llm_self_corrects(self) -> None:
+        raw = (
+            '{"action": "chat", "reply": "Haan Amo, bolo? 😁"}\n'
+            'Wait—let me check properly. The message is just "Anyone".\n'
+            '{"action": "chat", "reply": "Haan Amo, main yahan hoon 😄 Kya chahiye?"}'
+        )
+        decision = parse_json_decision(raw)
+        self.assertEqual(decision["action"], "chat")
+        self.assertEqual(decision["reply"], "Haan Amo, main yahan hoon 😄 Kya chahiye?")
+        self.assertNotIn("Wait—", decision["reply"])
+        self.assertNotIn('{"action"', decision["reply"])
+
+    def test_parse_json_recovers_truncated_trailing_get_reactions(self) -> None:
+        raw = (
+            '{"action": "chat", "reply": "Haan Amo, sun raha hoon 😊 Bolo"}\n'
+            'Wait—he asked earlier "What did I react to ur message". Let me call get_reactions on my last message.\n'
+            '{"action":"get_reactions","message_id":2310'
+        )
+        decision = parse_json_decision(raw)
+        self.assertEqual(decision["action"], "get_reactions")
+        self.assertEqual(decision["message_id"], 2310)
 
 
 if __name__ == "__main__":
