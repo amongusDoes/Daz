@@ -686,6 +686,30 @@ def _vision_tag_batch(
     return {"tagged": tagged, "remaining": remaining, "pack_name": pack_name}
 
 
+async def cmd_analyze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not _is_authorized(update):
+        return
+    executor: Layer2Executor = context.bot_data["executor"]
+    msg = update.effective_message
+    reply_msg = msg.reply_to_message if msg else None
+    file_id = _extract_image_file_id(msg) or _extract_image_file_id(reply_msg)
+    if not file_id:
+        await msg.reply_text("Reply to a photo (or send one with caption) using `/analyze [question]`.", parse_mode=ParseMode.MARKDOWN)
+        return
+    prompt = " ".join(context.args or []).strip() or "Describe this image clearly and concisely."
+    await msg.reply_text("Analyzing image...")
+    res = await asyncio.to_thread(
+        executor.execute,
+        {"action": "analyze_image", "file_id": file_id, "prompt": prompt},
+        {"chat_id": update.effective_chat.id, "photo_file_id": file_id},
+    )
+    if not res.get("ok"):
+        await msg.reply_text(f"Couldn't analyze image: {res.get('error')}")
+        return
+    analysis = (res.get("result") or {}).get("analysis") or "No analysis returned."
+    await msg.reply_text(markdown_to_telegram_html(analysis[:3900]), parse_mode=ParseMode.HTML)
+
+
 async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not _is_authorized(update):
         return
@@ -1288,7 +1312,7 @@ def main() -> None:
 
     _start_health_server()
     db = Database(database_url=DATABASE_URL)
-    executor = Layer2Executor(TELEGRAM_BOT_TOKEN, db)
+    executor = Layer2Executor(TELEGRAM_BOT_TOKEN, db, trainer_url=DAZ_TRAINER_URL)
 
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).post_init(_post_init).build()
     app.bot_data["db"] = db
@@ -1307,6 +1331,7 @@ def main() -> None:
     app.add_handler(CommandHandler("delete_trigger", cmd_delete_trigger))
     app.add_handler(CommandHandler("learn", cmd_learn))
     app.add_handler(CommandHandler("emoji", cmd_emoji))
+    app.add_handler(CommandHandler("analyze", cmd_analyze))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, handle_message))

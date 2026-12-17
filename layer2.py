@@ -56,9 +56,10 @@ class Layer2Executor:
     3. Return the ground-truth result to Layer 1.
     """
 
-    def __init__(self, bot_token: str, db: Database) -> None:
+    def __init__(self, bot_token: str, db: Database, trainer_url: str = "") -> None:
         self.bot_token = bot_token.strip()
         self.db = db
+        self.trainer_url = (trainer_url or "").strip().rstrip("/")
 
     @staticmethod
     def _extract_ephemeral_seconds(decision: dict[str, Any], params: dict[str, Any] | None = None) -> int | None:
@@ -954,6 +955,59 @@ class Layer2Executor:
                     "entries": entries,
                 },
             }
+
+        if action == "analyze_image":
+            from layer1 import analyze_image_with_vision
+            file_id = str(
+                decision.get("file_id")
+                or params.get("file_id")
+                or (context_snapshot or {}).get("photo_file_id")
+                or ""
+            ).strip()
+            if not file_id:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "method": "analyze_image",
+                    "error": "No photo found. Reply to an image or send one with your question.",
+                }
+            prompt = str(
+                decision.get("prompt")
+                or params.get("prompt")
+                or decision.get("question")
+                or "Describe this image clearly and concisely."
+            ).strip()
+            img_bytes, _fname, dl_err = self._download_telegram_file(file_id)
+            if dl_err or not img_bytes:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "method": "analyze_image",
+                    "error": dl_err or "Could not download image from Telegram.",
+                }
+            try:
+                analysis = analyze_image_with_vision(
+                    img_bytes,
+                    prompt=prompt,
+                    trainer_url=self.trainer_url,
+                )
+                return {
+                    "ok": True,
+                    "action": action,
+                    "method": "analyze_image",
+                    "result": {
+                        "analysis": analysis,
+                        "prompt": prompt,
+                        "file_id": file_id,
+                    },
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "method": "analyze_image",
+                    "error": f"Image analysis failed: {exc}",
+                }
 
         if action == "add_emoji_pack":
             raw_pack = str(decision.get("pack") or decision.get("name") or decision.get("url") or "").strip()

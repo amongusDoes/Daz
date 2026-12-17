@@ -379,6 +379,39 @@ def vision_tag_emoji(
     return "custom", f"emoji: {fallback_emoji}" if fallback_emoji else "custom"
 
 
+def analyze_image_with_vision(
+    image_bytes: bytes,
+    prompt: str = "Describe this image clearly and concisely.",
+    trainer_url: str = "",
+) -> str:
+    """Analyze an image via remote Daz-Trainer SmolVLM-256M (/vision/analyze) or local SmolVLM (no API key)."""
+    if not image_bytes:
+        raise ValueError("Empty image bytes.")
+    clean_trainer = (trainer_url or "").strip().rstrip("/")
+    clean_prompt = (prompt or "Describe this image clearly and concisely.").strip()
+    if clean_trainer:
+        import base64
+        payload = {
+            "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+            "prompt": clean_prompt,
+        }
+        resp = requests.post(
+            f"{clean_trainer}/vision/analyze",
+            json=payload,
+            timeout=90,
+        )
+        resp.raise_for_status()
+        data = resp.json() if resp.text.strip() else {}
+        analysis = str(data.get("analysis") or "").strip()
+        if analysis:
+            return analysis
+        raise RuntimeError(str(data.get("error") or "Empty analysis returned by Daz-Trainer."))
+
+    from vision import analyze_image_with_smolvlm
+    res = analyze_image_with_smolvlm(image_bytes, prompt=clean_prompt)
+    return str(res.get("analysis") or "").strip()
+
+
 def build_layer1_prompt(
     user_text: str,
     context_snapshot: dict[str, Any],
