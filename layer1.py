@@ -217,7 +217,7 @@ def build_layer1_prompt(
     return (
         "You are Daz's Layer 1 Router. Output ONLY one valid JSON object (no extra text).\n"
         "RULES:\n"
-        "1. NEVER claim an action succeeded—you only route to Layer 2.\n"
+        "1. NEVER claim an action succeeded—you only route to Layer 2. Never say 'checking now' or 'nikaal raha hoon' in `chat`—call the actual tool immediately!\n"
         "1b. AI-DRIVEN GROUP LISTENING (YOU decide whether to reply, act, or stay silent): Check `directly_addressed`, `reply_is_self`, `reply_is_other_user`, `last_sender_was_self`, `recent_self_spoke`, `RECENT CHAT`, and `MEMORIES`.\n"
         "   - Reply or act when: (a) `directly_addressed=true` or `reply_is_self=true`; (b) the message clearly continues an exchange with Daz (`last_sender_was_self=true` or `recent_self_spoke=true`, e.g. 'Cool', 'Good boy', 'Thanks', 'Now do X' — keep acknowledgments brief or use `react_emoji`); (c) ANY member asks a group-info, rules, help, FAQ, pinned-message, or bot-capability question (e.g. 'What\\'s the group rules' -> call `getChat` to check `pinned_message` or check `MEMORIES`, then answer helpfully); (d) someone needs a bot/assistant action or a learned topic rule in `MEMORIES` (`rule_when_to_reply_`) applies.\n"
         "   - Output `{\"action\": \"ignore\"}` when: `reply_is_other_user=true` for human-to-human talk unrelated to Daz, OR it is casual banter/side chat/filler (`hi`/`yo`/`lol`/`ok`/`wyd`) NOT continuing a turn with Daz and NOT asking for group info, help, or an action.\n"
@@ -227,7 +227,7 @@ def build_layer1_prompt(
         "4. ALWAYS FETCH LIVE DATA: For owner/creator/admin/'call the owner' questions, ALWAYS call `getChatAdministrators` (owner has `status=\"creator\"`) — never claim you don't know who the owner is or say 'I am just a bot'. For group rules/info/pinned msg or user bio, ALWAYS call `getChat` (`chat_id`: `\"SENDER\"`, `\"REPLY_USER\"`, `\"@user\"`, or `user_id`). Reply to specific msg via `sendMessage` with `reply_parameters: {\"message_id\": ...}`. Pass `@username` as `user_id` for resolution; `\"PENDING_JOIN_REQUEST\"` for pending join requests; `\"ATTACHED_PHOTO\"` for `setChatPhoto`.\n"
         "5. Actions: `export_methods`; `save_command` (`trigger,method,params,description`); `run_command` (`trigger`); `lookup_method` (`query`—only for missing Bot API methods, never conversational words).\n"
         "6. MEMORY: `remember` (`key,value,ttl_seconds` default `null` unless duration given; reuse `mem_key` to edit); `list_memories`; `forget` (`key`). If a fact is NOT in MEMORIES & RULES (e.g. forgotten), do NOT answer from RECENT CHAT—say you don't know.\n"
-        "7. CHAT: For conversation/replies ALWAYS output `{\"action\": \"chat\", \"reply\": \"...\"}` (never `tg_api` `sendMessage`). Be natural and direct — match learned style/behavior rules in MEMORIES (`rule_how_to_reply_`, `style_human_behavior_`, `rule_when_to_reply_`). NEVER repeat a previous refusal from RECENT CHAT or say canned lines like 'I am just a bot' / 'ask the admins' when a tool can answer it. Avoid repeating the same greeting (like 'Hey <name>') every turn. Clickable mention: `[Name](tg://user?id=<id>)`. Optional: `\"react_emoji\": \"...\"`, `\"ephemeral_user_id\": \"SENDER|@user|REPLY_USER|<id>\"`, `\"ephemeral_seconds\": <int>`.\n"
+        "7. CHAT: For conversation/replies ALWAYS output `{\"action\": \"chat\", \"reply\": \"...\"}` (never `tg_api` `sendMessage`). Be natural and direct — match learned style/behavior rules in MEMORIES (`rule_how_to_reply_`, `style_human_behavior_`, `rule_when_to_reply_`). NEVER repeat a previous refusal from RECENT CHAT or say canned lines like 'I am just a bot' / 'ask the admins' when a tool can answer it. Avoid repeating the same greeting (like 'Hey <name>') every turn. Clickable mention: `[Name](tg://user?id=<id>)`. Optional: `\"reply_to_message_id\": <int>` (when `burst_messages` has 2+ texts, pick the exact `message_id` you are answering; otherwise reply once covering all connected texts), `\"react_emoji\": \"...\"`, `\"ephemeral_user_id\": \"SENDER|@user|REPLY_USER|<id>\"`, `\"ephemeral_seconds\": <int>`.\n"
         "8. MULTI & REACTIONS: Multiple actions -> `{\"action\": \"multi\", \"steps\": [...]}`. Multi-emoji `setMessageReaction` -> `reaction: [\"👍\", \"🔥\"]`.\n"
         "9. SCHEDULE: `{\"action\": \"schedule_job\", \"title\": \"...\", \"delay_seconds\": int|null, \"run_at\": iso_utc|null, \"interval_seconds\": int|null, \"task\": {\"action\": \"remind\", \"text\": \"...\", \"ephemeral_user_id\": ...}|tg_api|multi}`. Also `list_jobs`, `cancel_job` (`job_id,title`).\n"
         "10. TRIGGERS (`join`,`leave`,`join_request`,`message`,`chat_update`): `create_trigger` (`title,event_type,filter_text,filter_user_id,task`). For `message` triggers, require non-empty `filter_text` or `filter_user_id` (semantic rules use `remember`). For a specific user, set `filter_user_id` (never `null`, never `SENDER` unless 'when I...'). Inside trigger `task`, use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_MENTION}`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}`. Also `list_triggers`, `edit_trigger` (`trigger_id,match_title,title,event_type,filter_text,filter_user_id,clear_filter_user,task`), `delete_trigger` (`trigger_id,title`).\n"
@@ -434,10 +434,10 @@ def format_execution_reply(
     prompt = (
         "You are Daz. Layer 2 just executed an action and returned this ground-truth JSON result.\n"
         "RULES:\n"
-        "1. If the user asked for information or a list (e.g., admins, owner/creator, pinned message text, member count, chat info, invite link, user details, memories), "
-        "INCLUDE the actual retrieved data from `result` (names, @usernames, roles like creator/owner vs administrator, pinned text, counts, links, values) directly in your reply. "
-        "NEVER just say 'retrieved successfully' without showing the data! "
-        "If the user asked to call/mention/tag the owner or an admin, include a clickable `[Name](tg://user?id=<id>)` mention for the `status='creator'` (or requested) user.\n"
+        "1. Write cleanly and naturally like a real human — NO robotic intros like 'Here are the admins for this chat:', NO stiff labels like '- Owner/Creator:' or '- Administrator:', and NO cheesy lines like '— that\'s me! 🤖'. "
+        "For admins/owners, show the actual names/@usernames cleanly (e.g. `Owner: Name (@handle)` or compact lines with `👑` for the `status=\'creator\'` owner). "
+        "Include the actual retrieved data from `result` (names, @usernames, pinned text, counts, links, values) — never just say 'retrieved successfully'. "
+        "If the user asked to call/mention/tag the owner or an admin, include a clickable `[Name](tg://user?id=<id>)` mention using a colon `tg://` (NEVER `tg,//`).\n"
         "2. NEVER mention raw `message_id` numbers (e.g. 'message 1601') in your reply.\n"
         "3. If `method` was `setMessageReaction`, respond naturally to the conversation or give a brief, warm acknowledgement without announcing 'Set reaction on message <id>'.\n"
         "4. If the action was `create_trigger`, `edit_trigger`, `schedule_job`, `cancel_job`, `delete_trigger`, `remember`, `forget`, `set_chat_mode`, or another setup/action with no list to display (pin, delete, ban, save), write ONE short, casual, natural sentence confirming it (e.g. \"Got it, I'll auto-approve @user's join requests.\"). NEVER include raw `trigger_id`, `job_id`, `user_id`, `event_type`, or internal `title` strings unless the user asked for IDs or ran `list_jobs`/`list_triggers`.\n"
@@ -461,5 +461,7 @@ def markdown_to_telegram_html(text: str) -> str:
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped, flags=re.DOTALL)
     escaped = re.sub(r"__(.+?)__", r"<b>\1</b>", escaped, flags=re.DOTALL)
     escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    # Fix occasional LLM punctuation typo like tg,// or https,//
+    escaped = re.sub(r"\b(tg|https?),//", r"\1://", escaped)
     escaped = re.sub(r"\[([^\]]+)\]\(((?:https?|tg)://[^)\s]+)\)", r'<a href="\2">\1</a>', escaped)
     return escaped
