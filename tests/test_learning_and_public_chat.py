@@ -62,9 +62,12 @@ class TestLearningAndAntiMeddling(unittest.TestCase):
             history=[],
         )
         self.assertIn("reply_is_other_user", prompt)
-        self.assertIn('default to `{"action": "ignore"}`', prompt.lower())
+        self.assertIn("last_sender_was_self", prompt)
+        self.assertIn("group rules", prompt.lower())
+        self.assertIn("`{\"action\": \"ignore\"}`", prompt.lower())
         self.assertNotIn("read_public_chat", prompt)
         self.assertNotIn("train_public_chat", prompt)
+
 
     def test_recent_messages_rolling_buffer_caps_at_80(self) -> None:
         cid = -100777

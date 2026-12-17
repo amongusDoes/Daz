@@ -70,7 +70,7 @@ def distill_conversation_to_draft(
         "You are Daz's Training & Knowledge Organizer.\n"
         "Analyze the conversation transcript below and organize it into a clean, reusable knowledgebase draft.\n"
         "Pay special attention to:\n"
-        "- WHEN to stay silent vs reply (e.g. never meddle when two humans are talking to each other; not every message needs a reply).\n"
+        "- WHEN to stay silent vs reply, including which topics/help questions Daz should jump in on and what action to take (e.g. rules/pinned-msg questions, follow-ups to Daz, vs. never meddling when two humans are just chatting).\n"
         "- HOW humans in this chat naturally talk and behave (language mix like Hinglish/English, slang, pacing, message length, emoji/punctuation style, humor/banter, and social cues).\n"
         "Output ONLY one valid JSON object with these exact keys:\n"
         "{\n"
