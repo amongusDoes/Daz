@@ -246,6 +246,28 @@ class Database:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS message_reactions (
+                    chat_id BIGINT NOT NULL,
+                    message_id BIGINT NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    full_name TEXT NOT NULL DEFAULT '',
+                    emojis_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (chat_id, message_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_archive (
+                    id BIGSERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    message_id BIGINT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
             ]
         else:
             ddl = [
@@ -392,6 +414,28 @@ class Database:
                     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS message_reactions (
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    full_name TEXT NOT NULL DEFAULT '',
+                    emojis_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (chat_id, message_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS chat_archive (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    message_id INTEGER,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
             ]
         for stmt in ddl:
             self._execute(stmt)
@@ -515,10 +559,11 @@ class Database:
                 )
                 inserted = cur.rowcount > 0
                 if inserted:
-                    # Rolling buffer: keep only the latest 80 messages per chat so raw chats aren't saved permanently
+                    # Archive messages evicted beyond the 80-message rolling window so they remain searchable on demand
                     cur.execute(
                         f"""
-                        DELETE FROM recent_messages
+                        SELECT message_id, username, text, is_bot
+                        FROM recent_messages
                         WHERE chat_id = {ph} AND message_id NOT IN (
                             SELECT message_id FROM recent_messages
                             WHERE chat_id = {ph}
@@ -528,6 +573,31 @@ class Database:
                         """,
                         (chat_id, chat_id),
                     )
+                    evicted = cur.fetchall()
+                    for ev in evicted:
+                        ev_mid = ev["message_id"] if isinstance(ev, dict) else ev[0]
+                        ev_uname = (ev["username"] if isinstance(ev, dict) else ev[1]) or ""
+                        ev_text = (ev["text"] if isinstance(ev, dict) else ev[2]) or ""
+                        ev_is_bot = bool(ev["is_bot"] if isinstance(ev, dict) else ev[3])
+                        if ev_text.strip():
+                            ev_role = "Assistant" if ev_is_bot else (f"@{ev_uname}" if ev_uname else "User")
+                            cur.execute(
+                                f"INSERT INTO chat_archive (chat_id, role, content, message_id) VALUES ({ph}, {ph}, {ph}, {ph})",
+                                (chat_id, ev_role, ev_text[:1500], ev_mid),
+                            )
+                    if evicted:
+                        cur.execute(
+                            f"""
+                            DELETE FROM recent_messages
+                            WHERE chat_id = {ph} AND message_id NOT IN (
+                                SELECT message_id FROM recent_messages
+                                WHERE chat_id = {ph}
+                                ORDER BY message_id DESC
+                                LIMIT 80
+                            )
+                            """,
+                            (chat_id, chat_id),
+                        )
                 conn.commit()
                 return inserted
             finally:
@@ -639,19 +709,36 @@ class Database:
             f"INSERT INTO chat_history (chat_id, role, content) VALUES ({ph}, {ph}, {ph})",
             (chat_id, role, content[:1500]),
         )
-        # Keep only the latest 40 history turns per chat
-        self._execute(
+        # Archive turns evicted beyond the 40-turn active history window
+        evicted = self._execute(
             f"""
-            DELETE FROM chat_history
+            SELECT id, role, content FROM chat_history
             WHERE chat_id = {ph} AND id NOT IN (
                 SELECT id FROM chat_history
                 WHERE chat_id = {ph}
                 ORDER BY id DESC
                 LIMIT 40
             )
+            ORDER BY id ASC
             """,
             (chat_id, chat_id),
+            fetch="all",
         )
+        for ev in evicted:
+            self.archive_chat_entry(chat_id, ev["role"], ev["content"])
+        if evicted:
+            self._execute(
+                f"""
+                DELETE FROM chat_history
+                WHERE chat_id = {ph} AND id NOT IN (
+                    SELECT id FROM chat_history
+                    WHERE chat_id = {ph}
+                    ORDER BY id DESC
+                    LIMIT 40
+                )
+                """,
+                (chat_id, chat_id),
+            )
 
     def get_chat_history(self, chat_id: int, limit: int = 8) -> list[dict[str, str]]:
         ph = self._ph()
@@ -664,6 +751,13 @@ class Database:
 
     def clear_chat_history(self, chat_id: int) -> None:
         ph = self._ph()
+        old_rows = self._execute(
+            f"SELECT role, content FROM chat_history WHERE chat_id = {ph} ORDER BY id ASC",
+            (chat_id,),
+            fetch="all",
+        )
+        for r in old_rows:
+            self.archive_chat_entry(chat_id, r["role"], r["content"])
         self._execute(f"DELETE FROM chat_history WHERE chat_id = {ph}", (chat_id,))
 
     # --- Persistent & Temporary (TTL) Memories ---
@@ -1392,3 +1486,176 @@ class Database:
             (status, chat_id, draft_id),
         )
         return True
+
+    # --- Message Reactions (Live Telegram Reaction Tracking) ---
+    def record_message_reaction(
+        self,
+        chat_id: int,
+        message_id: int,
+        user_id: int,
+        username: str = "",
+        full_name: str = "",
+        emojis: list[str] | None = None,
+    ) -> None:
+        ph = self._ph()
+        clean_emojis = [str(e).strip() for e in (emojis or []) if str(e).strip()]
+        if not clean_emojis:
+            self._execute(
+                f"DELETE FROM message_reactions WHERE chat_id = {ph} AND message_id = {ph} AND user_id = {ph}",
+                (chat_id, message_id, user_id),
+            )
+            return
+        self._execute(
+            f"""
+            INSERT INTO message_reactions (chat_id, message_id, user_id, username, full_name, emojis_json)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
+                username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE message_reactions.username END,
+                full_name = CASE WHEN EXCLUDED.full_name <> '' THEN EXCLUDED.full_name ELSE message_reactions.full_name END,
+                emojis_json = EXCLUDED.emojis_json,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                chat_id,
+                message_id,
+                user_id,
+                (username or "").lstrip("@").lower().strip(),
+                (full_name or "").strip(),
+                json.dumps(clean_emojis, ensure_ascii=False),
+            ),
+        )
+
+    def get_message_reactions(self, chat_id: int, message_id: int) -> list[dict[str, Any]]:
+        ph = self._ph()
+        rows = self._execute(
+            f"""
+            SELECT message_id, user_id, username, full_name, emojis_json, updated_at
+            FROM message_reactions
+            WHERE chat_id = {ph} AND message_id = {ph}
+            ORDER BY updated_at DESC
+            """,
+            (chat_id, message_id),
+            fetch="all",
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                emojis = json.loads(r.get("emojis_json") or "[]")
+            except ValueError:
+                emojis = []
+            out.append({
+                "message_id": r["message_id"],
+                "user_id": r["user_id"],
+                "username": f"@{r['username']}" if r.get("username") else "",
+                "full_name": r.get("full_name") or "",
+                "emojis": emojis,
+                "updated_at": str(r.get("updated_at") or ""),
+            })
+        return out
+
+    def get_recent_reactions(self, chat_id: int, limit: int = 12) -> list[dict[str, Any]]:
+        ph = self._ph()
+        rows = self._execute(
+            f"""
+            SELECT message_id, user_id, username, full_name, emojis_json, updated_at
+            FROM message_reactions
+            WHERE chat_id = {ph}
+            ORDER BY updated_at DESC
+            LIMIT {ph}
+            """,
+            (chat_id, limit),
+            fetch="all",
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                emojis = json.loads(r.get("emojis_json") or "[]")
+            except ValueError:
+                emojis = []
+            out.append({
+                "message_id": r["message_id"],
+                "user_id": r["user_id"],
+                "username": f"@{r['username']}" if r.get("username") else "",
+                "full_name": r.get("full_name") or "",
+                "emojis": emojis,
+                "updated_at": str(r.get("updated_at") or ""),
+            })
+        return out
+
+    # --- Chat Archive (On-demand recall, never auto-fed into every prompt) ---
+    def archive_chat_entry(
+        self,
+        chat_id: int,
+        role: str,
+        content: str,
+        message_id: int | None = None,
+    ) -> None:
+        text = (content or "").strip()
+        if not text:
+            return
+        ph = self._ph()
+        self._execute(
+            f"INSERT INTO chat_archive (chat_id, role, content, message_id) VALUES ({ph}, {ph}, {ph}, {ph})",
+            (chat_id, (role or "User")[:100], text[:1500], message_id),
+        )
+
+    def search_chat_archive(self, chat_id: int, query: str = "", limit: int = 12) -> list[dict[str, Any]]:
+        ph = self._ph()
+        lim = max(1, min(int(limit or 12), 25))
+        q = (query or "").strip()
+        if q:
+            pattern = f"%{q}%"
+            if self._use_pg:
+                rows = self._execute(
+                    f"""
+                    SELECT role, content, message_id, created_at
+                    FROM chat_archive
+                    WHERE chat_id = {ph} AND (content ILIKE {ph} OR role ILIKE {ph})
+                    ORDER BY id DESC
+                    LIMIT {ph}
+                    """,
+                    (chat_id, pattern, pattern, lim),
+                    fetch="all",
+                )
+            else:
+                rows = self._execute(
+                    f"""
+                    SELECT role, content, message_id, created_at
+                    FROM chat_archive
+                    WHERE chat_id = {ph} AND (LOWER(content) LIKE LOWER({ph}) OR LOWER(role) LIKE LOWER({ph}))
+                    ORDER BY id DESC
+                    LIMIT {ph}
+                    """,
+                    (chat_id, pattern, pattern, lim),
+                    fetch="all",
+                )
+        else:
+            rows = self._execute(
+                f"""
+                SELECT role, content, message_id, created_at
+                FROM chat_archive
+                WHERE chat_id = {ph}
+                ORDER BY id DESC
+                LIMIT {ph}
+                """,
+                (chat_id, lim),
+                fetch="all",
+            )
+        return [
+            {
+                "role": r.get("role") or "",
+                "content": r.get("content") or "",
+                "message_id": r.get("message_id"),
+                "created_at": str(r.get("created_at") or ""),
+            }
+            for r in reversed(rows)
+        ]
+
+    def count_chat_archive(self, chat_id: int) -> int:
+        ph = self._ph()
+        row = self._execute(
+            f"SELECT COUNT(*) AS cnt FROM chat_archive WHERE chat_id = {ph}",
+            (chat_id,),
+            fetch="one",
+        )
+        return int(row["cnt"]) if row else 0
