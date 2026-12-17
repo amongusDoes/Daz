@@ -665,7 +665,9 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 },
                 ctx_snapshot,
             )
-        reply = str(decision.get("reply") or "").strip() or "I'm not sure how to respond to that."
+        reply = str(decision.get("reply") or "").strip()
+        if not reply:
+            return {"ignore": True}
         db.append_chat_history(chat_id, user_role, user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
         out: dict[str, Any] = {"reply": reply}
