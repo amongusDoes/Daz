@@ -388,7 +388,7 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
+    if not update.message or not _is_authorized(update):
         return
     await update.message.reply_text(
         "Hey! I'm Daz (2-Layer v2). Talk to me naturally to chat or run Telegram actions, "
@@ -397,7 +397,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_chat:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
         return
     db: Database = context.bot_data["db"]
     db.clear_chat_history(update.effective_chat.id)
@@ -405,13 +405,13 @@ async def cmd_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_user:
+    if not update.message or not update.effective_user or not _is_authorized(update):
         return
     await update.message.reply_text(f"Your Telegram user ID is `{update.effective_user.id}`.", parse_mode="Markdown")
 
 
 async def cmd_methods(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
+    if not update.message or not _is_authorized(update):
         return
     db: Database = context.bot_data["db"]
     content = build_methods_export_text(db.list_saved_commands(), db.list_cached_methods())
@@ -726,6 +726,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     chat = update.effective_chat
     user = update.effective_user
     if not msg or not chat:
+        return
+    if chat.type == ChatType.PRIVATE and not _is_authorized(update):
         return
 
     db: Database = context.bot_data["db"]
