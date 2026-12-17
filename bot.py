@@ -17,6 +17,7 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    MessageReactionHandler,
     filters,
 )
 
@@ -235,6 +236,16 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
         "recent_messages": recent_summary,
         "pending_join_requests": pending_joins[:5],
     }
+    if reply_msg and chat:
+        reply_reacts = db.get_message_reactions(chat.id, reply_msg.message_id)
+        if reply_reacts:
+            snap["reply_reactions"] = [
+                {
+                    "user": r.get("full_name") or r.get("username") or str(r.get("user_id")),
+                    "emojis": r.get("emojis", []),
+                }
+                for r in reply_reacts[:10]
+            ]
     if recalled_summary:
         snap["recalled_messages"] = recalled_summary
     return snap
@@ -634,7 +645,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         max_when_relevant=15,
         max_when_idle=3,
     )
-    history = db.get_chat_history(chat_id, limit=8)
+    history = db.get_chat_history(chat_id, limit=6)
     all_memories = db.list_memories(chat_id)
     memories = select_relevant_memories(query_with_reply, all_memories, max_items=12)
     sender_label = ctx_snapshot.get("sender_name") or ctx_snapshot.get("sender_username") or "User"
@@ -1057,6 +1068,41 @@ async def handle_status_update(update: Update, context: ContextTypes.DEFAULT_TYP
         await asyncio.to_thread(_run_matching_triggers, chat.id, "chat_update", ev_ctx, db, executor)
 
 
+async def handle_message_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    mr = getattr(update, "message_reaction", None)
+    if not mr or not mr.chat or mr.message_id is None:
+        return
+    db: Database = context.bot_data["db"]
+    user = getattr(mr, "user", None)
+    actor_chat = getattr(mr, "actor_chat", None)
+    if user:
+        user_id = int(user.id)
+        username = user.username or ""
+        full_name = user.full_name or ""
+        db.upsert_user(mr.chat.id, user_id, username, full_name)
+    elif actor_chat:
+        user_id = int(actor_chat.id)
+        username = actor_chat.username or ""
+        full_name = actor_chat.title or ""
+    else:
+        return
+    emojis: list[str] = []
+    for r in getattr(mr, "new_reaction", None) or ():
+        em = getattr(r, "emoji", None)
+        if em:
+            emojis.append(str(em))
+        elif getattr(r, "custom_emoji_id", None):
+            emojis.append(f"custom:{r.custom_emoji_id}")
+    db.record_message_reaction(
+        chat_id=mr.chat.id,
+        message_id=mr.message_id,
+        user_id=user_id,
+        username=username,
+        full_name=full_name,
+        emojis=emojis,
+    )
+
+
 def main() -> None:
     if not TELEGRAM_BOT_TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
@@ -1086,9 +1132,10 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, handle_message))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.StatusUpdate.ALL, handle_status_update))
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND, handle_edited_message))
+    app.add_handler(MessageReactionHandler(handle_message_reaction))
 
     logger.info("Starting Daz 2-Layer v2...")
-    app.run_polling(drop_pending_updates=True, allowed_updates=["message", "edited_message", "chat_member", "chat_join_request"])
+    app.run_polling(drop_pending_updates=True, allowed_updates=["message", "edited_message", "chat_member", "chat_join_request", "message_reaction"])
 
 
 if __name__ == "__main__":
