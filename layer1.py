@@ -152,35 +152,100 @@ def _ensure_complete_reply(text: str) -> str:
     return s
 
 
+def _sanitize_chat_reply(reply: str) -> str:
+    """Strip any leaked JSON fragments or chain-of-thought markers from a chat reply."""
+    s = (reply or "").strip()
+    if not s:
+        return s
+    # Cut off if a second JSON decision or self-correction prose leaked into the reply string
+    cut_match = re.search(r'("\s*\}\s*(?:Wait\b|Let me\b|\n)|\{\s*"action"\s*:)', s, flags=re.IGNORECASE)
+    if cut_match:
+        s = s[: cut_match.start()].rstrip('"`} \n\t')
+    return _ensure_complete_reply(s)
+
+
 def parse_json_decision(raw_text: str) -> dict[str, Any]:
-    """Extract a strict JSON object from LLM output, falling back to chat if not JSON."""
+    """Extract the FINAL valid JSON action object from LLM output, never leaking raw JSON or CoT prose."""
     text = (raw_text or "").strip()
-    # Strip markdown code fences if present
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
-    if fence:
-        text = fence.group(1).strip()
-    else:
-        brace = re.search(r"(\{.*\})", text, flags=re.DOTALL)
-        if brace:
-            text = brace.group(1).strip()
+    if not text:
+        return {"action": "ignore"}
 
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict) and obj.get("action"):
-            if obj.get("action") == "chat" and isinstance(obj.get("reply"), str):
-                obj["reply"] = _ensure_complete_reply(obj["reply"])
-            return obj
-    except ValueError:
-        pass
+    # 1. Scan all valid JSON objects via raw_decode and pick the LAST one with an "action" key.
+    #    Handles LLM self-corrections that emit two JSON objects with prose in between.
+    decoder = json.JSONDecoder()
+    valid_decisions: list[dict[str, Any]] = []
+    idx = 0
+    while idx < len(text):
+        brace_pos = text.find("{", idx)
+        if brace_pos == -1:
+            break
+        try:
+            obj, end_idx = decoder.raw_decode(text, brace_pos)
+            if isinstance(obj, dict) and obj.get("action"):
+                valid_decisions.append(obj)
+                idx = end_idx
+                continue
+        except ValueError:
+            pass
+        idx = brace_pos + 1
 
-    # Recover partial reply if JSON was truncated mid-stream
-    m_partial = re.search(r'"action"\s*:\s*"chat".*?"reply"\s*:\s*"(.+)', text, flags=re.DOTALL)
-    if m_partial:
-        partial_reply = m_partial.group(1).rstrip('"`} \n\t')
-        partial_reply = partial_reply.replace('\\n', '\n').replace('\\"', '"')
-        return {"action": "chat", "reply": _ensure_complete_reply(partial_reply)}
+    # Prefer the last non-chat action if the model self-corrected into a tool call at the end,
+    # otherwise take the very last valid decision.
+    if valid_decisions:
+        # Check if there is a truncated trailing decision AFTER the last complete object
+        last_action_matches = list(re.finditer(r'\{\s*"action"\s*:\s*"([a-z_]+)"', text))
+        chosen = valid_decisions[-1]
+        if last_action_matches:
+            tail_start = last_action_matches[-1].start()
+            tail = text[tail_start:]
+            # Only recover truncated tail if it does NOT appear to already be parsed inside valid_decisions[-1]
+            tail_action = last_action_matches[-1].group(1)
+            if not tail.rstrip().endswith("}") and tail_action in {"get_reactions", "search_archive", "ignore"}:
+                if tail_action == "get_reactions":
+                    m_mid = re.search(r'"message_id"\s*:\s*(\d+|"[^"]+")', tail)
+                    mid_val: Any = None
+                    if m_mid:
+                        raw_m = m_mid.group(1).strip('"')
+                        mid_val = int(raw_m) if raw_m.isdigit() else raw_m
+                    return {"action": "get_reactions", **({"message_id": mid_val} if mid_val is not None else {})}
+                if tail_action == "search_archive":
+                    m_q = re.search(r'"query"\s*:\s*"([^"]*)', tail)
+                    return {"action": "search_archive", "query": m_q.group(1) if m_q else ""}
+                return {"action": "ignore"}
+            if not tail.rstrip().endswith("}") and tail_action == "chat":
+                m_rep = re.search(r'"reply"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)', tail)
+                if m_rep:
+                    rep = m_rep.group(1).replace("\\n", "\n").replace('\\"', '"')
+                    return {"action": "chat", "reply": _sanitize_chat_reply(rep)}
+        if chosen.get("action") == "chat" and isinstance(chosen.get("reply"), str):
+            chosen["reply"] = _sanitize_chat_reply(chosen["reply"])
+        return chosen
 
-    return {"action": "chat", "reply": _ensure_complete_reply(raw_text.strip())}
+    # 2. No complete JSON object found: recover from the LAST `"action":` occurrence safely.
+    last_matches = list(re.finditer(r'\{\s*"action"\s*:\s*"([a-z_]+)"', text))
+    if last_matches:
+        last_m = last_matches[-1]
+        tail = text[last_m.start():]
+        act = last_m.group(1)
+        if act == "get_reactions":
+            m_mid = re.search(r'"message_id"\s*:\s*(\d+|"[^"]+")', tail)
+            mid_val = None
+            if m_mid:
+                raw_m = m_mid.group(1).strip('"')
+                mid_val = int(raw_m) if raw_m.isdigit() else raw_m
+            return {"action": "get_reactions", **({"message_id": mid_val} if mid_val is not None else {})}
+        if act == "search_archive":
+            m_q = re.search(r'"query"\s*:\s*"([^"]*)', tail)
+            return {"action": "search_archive", "query": m_q.group(1) if m_q else ""}
+        if act == "ignore":
+            return {"action": "ignore"}
+        if act == "chat":
+            m_rep = re.search(r'"reply"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)', tail)
+            if m_rep:
+                rep = m_rep.group(1).replace("\\n", "\n").replace('\\"', '"')
+                return {"action": "chat", "reply": _sanitize_chat_reply(rep)}
+
+    return {"action": "chat", "reply": _sanitize_chat_reply(text)}
 
 
 def build_layer1_prompt(
@@ -215,7 +280,7 @@ def build_layer1_prompt(
         extra_block = "\nDISCOVERED DOCS:\n" + "\n".join(lines) + "\n"
 
     return (
-        "You are Daz's Layer 1 Router. Output ONLY one valid JSON object (no extra text).\n"
+        "You are Daz's Layer 1 Router. Output ONLY ONE final valid JSON object — NO thinking out loud, NO 'Wait—', NO extra text, and NEVER two JSON objects.\n"
         "RULES:\n"
         "1. NEVER claim an action succeeded—you only route to Layer 2. Never say 'checking now' or 'nikaal raha hoon' in `chat`—call the actual tool immediately!\n"
         "1b. AI-DRIVEN GROUP LISTENING (YOU decide whether to reply, act, or stay silent): Check `directly_addressed`, `reply_is_self`, `reply_is_other_user`, `last_sender_was_self`, `recent_self_spoke`, `RECENT CHAT`, and `MEMORIES`.\n"
