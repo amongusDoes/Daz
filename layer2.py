@@ -737,6 +737,22 @@ class Layer2Executor:
             content = build_methods_export_text(saved, cached)
             return {"ok": True, "action": action, "method": "export_methods", "file_content": content, "filename": "daz_methods.txt"}
 
+        if action == "send_file":
+            raw_name = str(decision.get("filename") or "file.txt").strip()
+            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name).strip("._") or "file.txt"
+            content = str(decision.get("content") or "")
+            caption = str(decision.get("caption") or "").strip()
+            if not content:
+                return {"ok": False, "action": action, "method": "send_file", "error": "Missing file `content`."}
+            return {
+                "ok": True,
+                "action": action,
+                "method": "send_file",
+                "file_content": content,
+                "filename": safe_name,
+                "caption": caption,
+            }
+
         if action == "lookup_method":
             query = str(decision.get("query") or "").strip()
             docs = search_bot_api_docs(query)
