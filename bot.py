@@ -23,7 +23,7 @@ from telegram.ext import (
 
 from db import Database
 from docs_lookup import build_methods_export_text
-from layer1 import build_layer1_prompt, call_llm, format_chat_reply, format_execution_reply, markdown_to_telegram_html, parse_json_decision
+from layer1 import build_layer1_prompt, call_llm, distill_emoji_tag, format_chat_reply, format_execution_reply, markdown_to_telegram_html, parse_json_decision
 from layer2 import Layer2Executor
 from learning import apply_draft_to_memories, distill_conversation_to_draft, format_draft_for_review
 from retrieval import filter_dynamic_items, score_text, select_relevant_memories, select_relevant_messages
@@ -51,7 +51,7 @@ OWNER_IDS = {
     if x.strip().lstrip("-").isdigit()
 }
 TELEGRAM_MAX_LEN = 4000
-BURST_DEBOUNCE_SECONDS = 1.6
+BURST_DEBOUNCE_SECONDS = 2.4
 _PENDING_BURSTS: dict[tuple[int, int], list[dict[str, Any]]] = {}
 _BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 
@@ -636,6 +636,70 @@ async def cmd_delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await update.message.reply_text("Deleted trigger." if ok else "No matching trigger found.")
 
 
+
+
+async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not _is_authorized(update):
+        return
+    db: Database = context.bot_data["db"]
+    executor: Layer2Executor = context.bot_data["executor"]
+    args = context.args or []
+    sub = args[0].lower() if args else "list"
+
+    if sub in {"addpack", "add", "pack"} and len(args) >= 2:
+        pack_arg = args[1].strip()
+        res = await asyncio.to_thread(executor.execute, {"action": "add_emoji_pack", "pack": pack_arg}, {"chat_id": update.effective_chat.id})
+        if not res.get("ok"):
+            await update.message.reply_text(f"Couldn't add pack: {res.get('error')}")
+            return
+        r = res["result"]
+        preview = " ".join(f"`#{e['id']}`{e['fallback_emoji']}" for e in r["emojis"][:20])
+        text = (
+            f"Saved **{r['saved_count']}** custom emoji(s) from `{r['pack_name']}`.\n"
+            f"{preview}\n\n"
+            "Tag any emoji with `/emoji tag <id> <meaning>` — I'll turn it into a one-word meaning."
+        )
+        await update.message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
+        return
+
+    if sub == "tag" and len(args) >= 3:
+        ref = args[1].strip().lstrip("#")
+        meaning = " ".join(args[2:]).strip()
+        items = db.list_custom_emojis(limit=300)
+        matched = next((e for e in items if str(e["id"]) == ref or e["custom_emoji_id"] == ref), None)
+        fb = matched["fallback_emoji"] if matched else ""
+        one_word = await asyncio.to_thread(distill_emoji_tag, AI_BASE_URL, meaning, fb, AI_API_KEY, AI_MODEL)
+        updated = db.tag_custom_emoji(ref, one_word, description=meaning)
+        if not updated:
+            await update.message.reply_text(f"Couldn't find custom emoji `#{ref}`.", parse_mode="Markdown")
+            return
+        await update.message.reply_text(
+            f"Tagged `#{updated['id']}` {updated['fallback_emoji']} as **`{updated['tag']}`**.",
+            parse_mode="Markdown",
+        )
+        return
+
+    if sub in {"remove", "delete", "rm"} and len(args) >= 2:
+        ok = db.delete_custom_emoji(args[1])
+        await update.message.reply_text("Removed custom emoji." if ok else "Custom emoji not found.")
+        return
+
+    pack_filter = args[1].strip() if sub == "list" and len(args) >= 2 else ""
+    items = db.list_custom_emojis(pack_name=pack_filter, limit=60)
+    if not items:
+        await update.message.reply_text(
+            "No custom emojis saved yet.\n"
+            "Use `/emoji addpack <link>` to import a pack, then `/emoji tag <id> <meaning>`.",
+            parse_mode="Markdown",
+        )
+        return
+    lines = [f"**Saved Custom Emojis ({len(items)})**"]
+    for e in items[:40]:
+        tag_lbl = f"`{e['tag']}`" if e.get("tag") else "_untagged_"
+        lines.append(f"• `#{e['id']}` {e['fallback_emoji']} — {tag_lbl} (`{e['pack_name']}`)")
+    await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)[:TELEGRAM_MAX_LEN]), parse_mode=ParseMode.HTML)
+
+
 def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor) -> dict:
     chat_id = ctx_snapshot["chat_id"]
     query_with_reply = f"{user_text} {ctx_snapshot.get('reply_text', '')}".strip()
@@ -651,10 +715,11 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     history = db.get_chat_history(chat_id, limit=6)
     all_memories = db.list_memories(chat_id)
     memories = select_relevant_memories(query_with_reply, all_memories, max_items=12)
+    custom_emojis = db.list_custom_emojis(only_tagged=True, limit=30)
     sender_label = ctx_snapshot.get("sender_name") or ctx_snapshot.get("sender_username") or "User"
     user_role = f"User ({sender_label})" if ctx_snapshot.get("chat_type") in ("group", "supergroup") else "User" 
 
-    prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories)
+    prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories, custom_emojis=custom_emojis)
     raw_decision = call_llm(ROUTER_AI_BASE_URL, prompt, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
     decision = parse_json_decision(raw_decision)
     logger.info(
@@ -671,7 +736,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         lookup_res = executor.execute(decision, ctx_snapshot)
         docs = lookup_res.get("docs") or []
         if docs:
-            prompt2 = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories, extra_docs=docs)
+            prompt2 = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories, extra_docs=docs, custom_emojis=custom_emojis)
             raw2 = call_llm(ROUTER_AI_BASE_URL, prompt2, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
             decision = parse_json_decision(raw2)
         else:
@@ -700,6 +765,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 memories=memories,
                 api_key=AI_API_KEY,
                 model=AI_MODEL,
+                custom_emojis=custom_emojis,
             )
         else:
             reply = str(decision.get("reply") or "").strip()
@@ -739,6 +805,8 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         db.set_chat_settings(chat_id, last_learned_msg_id=msgs[-1]["message_id"])
         return {"reply": format_draft_for_review(draft)}
 
+    if decision.get('action') == 'tag_emoji' and decision.get('meaning') and not decision.get('tag'):
+        decision['tag'] = distill_emoji_tag(AI_BASE_URL, str(decision.get('meaning')), '', AI_API_KEY, AI_MODEL)
     exec_res = executor.execute(decision, ctx_snapshot)
     if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
         return {
@@ -759,7 +827,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     if not ctx_snapshot.get("directly_addressed", True) and exec_res.get("ok"):
         return {"ignore": True}
 
-    reply = format_execution_reply(AI_BASE_URL, user_text, exec_res, api_key=AI_API_KEY, model=AI_MODEL)
+    reply = format_execution_reply(AI_BASE_URL, user_text, exec_res, api_key=AI_API_KEY, model=AI_MODEL, custom_emojis=custom_emojis)
     db.append_chat_history(chat_id, user_role, user_text)
     db.append_chat_history(chat_id, "Assistant", reply)
     return {"reply": reply}
@@ -915,7 +983,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                         "action": "tg_api",
                         "method": "sendMessage",
                         "params": {
-                            "text": markdown_to_telegram_html(chunk),
+                            "text": markdown_to_telegram_html(db.resolve_custom_emojis_in_text(chunk)),
                             "parse_mode": "HTML",
                             "reply_parameters": {"message_id": target_reply_id},
                             "ephemeral_message_parameters": {"receiver_user_id": eph_uid},
@@ -929,7 +997,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     try:
                         sent = await context.bot.send_message(
                             chat_id=chat.id,
-                            text=markdown_to_telegram_html(chunk),
+                            text=markdown_to_telegram_html(db.resolve_custom_emojis_in_text(chunk)),
                             parse_mode=ParseMode.HTML,
                             reply_to_message_id=target_reply_id,
                         )
@@ -948,7 +1016,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             try:
                 sent = await context.bot.send_message(
                     chat_id=chat.id,
-                    text=markdown_to_telegram_html(chunk),
+                    text=markdown_to_telegram_html(db.resolve_custom_emojis_in_text(chunk)),
                     parse_mode=ParseMode.HTML,
                     reply_to_message_id=target_reply_id,
                 )
@@ -1158,6 +1226,7 @@ def main() -> None:
     app.add_handler(CommandHandler("triggers", cmd_triggers))
     app.add_handler(CommandHandler("delete_trigger", cmd_delete_trigger))
     app.add_handler(CommandHandler("learn", cmd_learn))
+    app.add_handler(CommandHandler("emoji", cmd_emoji))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, handle_message))
