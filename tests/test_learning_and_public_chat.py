@@ -1,39 +1,13 @@
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 from db import Database
+from layer1 import build_layer1_prompt
 from layer2 import Layer2Executor
 from learning import apply_draft_to_memories, format_draft_for_review
-from public_chat_reader import extract_tme_s_urls, fetch_public_telegram_preview, normalize_tme_s_url
 
 
-SAMPLE_TME_HTML = """
-<html><body>
-  <div class="tgme_channel_info_header_title">TeleBotHost (TBH) chat</div>
-  <div class="tgme_widget_message_wrap">
-    <div class="tgme_widget_message" data-post="update_chat/101">
-      <div class="tgme_widget_message_from_author">Pov : : Dev</div>
-      <div class="tgme_widget_message_reply">
-        <div class="tgme_widget_message_author">KX4 UNCLE</div>
-        <div class="tgme_widget_message_text">Nhi hoga to apse contect kr lunga</div>
-      </div>
-      <div class="tgme_widget_message_text">all time</div>
-      <time datetime="2026-12-16T18:11:00+00:00"></time>
-    </div>
-  </div>
-  <div class="tgme_widget_message_wrap">
-    <div class="tgme_widget_message" data-post="update_chat/102">
-      <div class="tgme_widget_message_from_author">Kurkure !</div>
-      <div class="tgme_widget_message_text">Msg kro</div>
-      <time datetime="2026-12-16T18:32:00+00:00"></time>
-    </div>
-  </div>
-</body></html>
-"""
-
-
-class TestLearningAndPublicChat(unittest.TestCase):
+class TestLearningAndAntiMeddling(unittest.TestCase):
     def setUp(self) -> None:
         self.db_file = Path("/tmp/test_daz_learning.db")
         if self.db_file.exists():
@@ -45,27 +19,7 @@ class TestLearningAndPublicChat(unittest.TestCase):
         if self.db_file.exists():
             self.db_file.unlink()
 
-    def test_extract_and_parse_public_tme_s_preview(self) -> None:
-        urls = extract_tme_s_urls("check http://t.me/s/update_chat please")
-        self.assertEqual(urls, ["https://t.me/s/update_chat"])
-        norm, uname = normalize_tme_s_url("http://t.me/s/update_chat/55")
-        self.assertEqual(norm, "https://t.me/s/update_chat")
-        self.assertEqual(uname, "update_chat")
-
-        mock_resp = MagicMock()
-        mock_resp.text = SAMPLE_TME_HTML
-        mock_resp.raise_for_status.return_value = None
-        with patch("public_chat_reader._HTTP.get", return_value=mock_resp):
-            res = fetch_public_telegram_preview("http://t.me/s/update_chat")
-
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["title"], "TeleBotHost (TBH) chat")
-        self.assertEqual(res["message_count"], 2)
-        self.assertEqual(res["messages"][0]["author"], "Pov : : Dev")
-        self.assertIn("KX4 UNCLE", res["messages"][0]["reply_to"])
-        self.assertEqual(res["messages"][1]["text"], "Msg kro")
-
-    def test_learning_mode_and_draft_review_before_saving(self) -> None:
+    def test_learning_mode_saves_style_and_rules_after_approval(self) -> None:
         cid = -100999
         res_on = self.executor.execute({"action": "set_learning_mode", "enabled": True}, {"chat_id": cid})
         self.assertTrue(res_on["ok"])
@@ -78,22 +32,48 @@ class TestLearningAndPublicChat(unittest.TestCase):
             draft_data={
                 "summary": "Group talks casually in Hinglish.",
                 "when_to_reply": ["Stay quiet during 1-on-1 banter unless Daz is mentioned"],
-                "how_to_reply": ["Keep replies short and casual"],
-                "knowledge_items": [{"key": "tbh_help", "value": "Users ask Pov Dev for bot hosting help"}],
+                "how_to_reply": ["Keep replies short and skip repetitive greetings"],
+                "conversation_style": ["Members use short Hinglish replies with light emojis"],
+                "knowledge_items": [{"key": "avoid_meddling", "value": "Don't interrupt Amo and Kuromi"}],
             },
         )
+        # Must NOT auto-save to memories before approval
         self.assertEqual(self.db.list_memories(cid), [])
         review_text = format_draft_for_review(draft)
+        self.assertIn("Conversation style & human behavior", review_text)
         self.assertIn(f"/learn approve {draft['id']}", review_text)
 
+        # Approve via Layer 2
         app_res = self.executor.execute({"action": "approve_learning_draft", "draft_id": draft["id"]}, {"chat_id": cid})
         self.assertTrue(app_res["ok"])
-        self.assertEqual(app_res["result"]["saved_items"], 3)
+        self.assertEqual(app_res["result"]["saved_items"], 4)
 
         mems = {m["mem_key"]: m["mem_value"] for m in self.db.list_memories(cid)}
         self.assertIn(f"rule_when_to_reply_{draft['id']}", mems)
         self.assertIn(f"rule_how_to_reply_{draft['id']}", mems)
-        self.assertEqual(mems["kb_tbh_help"], "Users ask Pov Dev for bot hosting help")
+        self.assertIn(f"style_human_behavior_{draft['id']}", mems)
+        self.assertEqual(mems["kb_avoid_meddling"], "Don't interrupt Amo and Kuromi")
+
+    def test_prompt_has_anti_meddling_and_no_public_chat_reader(self) -> None:
+        prompt = build_layer1_prompt(
+            user_text="wyd",
+            context_snapshot={"directly_addressed": False, "reply_is_self": False, "reply_is_other_user": True},
+            saved_commands=[],
+            history=[],
+        )
+        self.assertIn("reply_is_other_user", prompt)
+        self.assertIn('default to `{"action": "ignore"}`', prompt.lower())
+        self.assertNotIn("read_public_chat", prompt)
+        self.assertNotIn("train_public_chat", prompt)
+
+    def test_recent_messages_rolling_buffer_caps_at_80(self) -> None:
+        cid = -100777
+        for i in range(1, 96):
+            self.db.record_message(cid, i, 1, "amo", f"msg {i}")
+        rows = self.db.get_recent_messages(cid, limit=120)
+        self.assertEqual(len(rows), 80)
+        self.assertEqual(rows[0]["message_id"], 16)
+        self.assertEqual(rows[-1]["message_id"], 95)
 
 
 if __name__ == "__main__":

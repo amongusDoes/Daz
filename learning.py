@@ -62,20 +62,25 @@ def distill_conversation_to_draft(
             "summary": "No readable text messages to learn from.",
             "when_to_reply": [],
             "how_to_reply": [],
+            "conversation_style": [],
             "knowledge_items": [],
         }
 
     prompt = (
         "You are Daz's Training & Knowledge Organizer.\n"
         "Analyze the conversation transcript below and organize it into a clean, reusable knowledgebase draft.\n"
+        "Pay special attention to:\n"
+        "- WHEN to stay silent vs reply (e.g. never meddle when two humans are talking to each other; not every message needs a reply).\n"
+        "- HOW humans in this chat naturally talk and behave (language mix like Hinglish/English, slang, pacing, message length, emoji/punctuation style, humor/banter, and social cues).\n"
         "Output ONLY one valid JSON object with these exact keys:\n"
         "{\n"
         '  "summary": "1-2 sentence overview of what this chat/conversation is about",\n'
         '  "when_to_reply": ["concise rule on when Daz should reply vs stay silent in this chat"],\n'
-        '  "how_to_reply": ["concise rule on tone, language (e.g. Hinglish/casual), length, or phrasing"],\n'
+        '  "how_to_reply": ["concise rule on tone, length, or phrasing for Daz"],\n'
+        '  "conversation_style": ["observation about how humans here talk, react, banter, and behave naturally"],\n'
         '  "knowledge_items": [{"key": "short_snake_case_key", "value": "concise fact, Q&A pattern, or group norm"}]\n'
         "}\n"
-        "Keep at most 3 items in `when_to_reply`, 3 in `how_to_reply`, and 6 in `knowledge_items`. "
+        "Keep at most 4 items in `when_to_reply`, 3 in `how_to_reply`, 4 in `conversation_style`, and 6 in `knowledge_items`. "
         "Only include genuinely useful patterns/facts—skip filler.\n\n"
         f"SOURCE: {source_label}\n"
         f"TRANSCRIPT:\n{transcript}\n"
@@ -87,6 +92,7 @@ def distill_conversation_to_draft(
             "summary": raw.strip()[:600],
             "when_to_reply": [],
             "how_to_reply": [],
+            "conversation_style": [],
             "knowledge_items": [],
         }
 
@@ -94,6 +100,7 @@ def distill_conversation_to_draft(
         "summary": str(parsed.get("summary") or "").strip()[:800],
         "when_to_reply": [str(x).strip() for x in (parsed.get("when_to_reply") or []) if str(x).strip()][:5],
         "how_to_reply": [str(x).strip() for x in (parsed.get("how_to_reply") or []) if str(x).strip()][:5],
+        "conversation_style": [str(x).strip() for x in (parsed.get("conversation_style") or []) if str(x).strip()][:5],
         "knowledge_items": [
             {
                 "key": str(it.get("key") or "").strip().lower().replace(" ", "_")[:48],
@@ -131,6 +138,12 @@ def format_draft_for_review(draft: dict[str, Any]) -> str:
         for r in how_rules:
             lines.append(f"• {r}")
 
+    style_notes = items.get("conversation_style") or []
+    if style_notes:
+        lines.append("\n**Conversation style & human behavior:**")
+        for r in style_notes:
+            lines.append(f"• {r}")
+
     kb = items.get("knowledge_items") or []
     if kb:
         lines.append("\n**Knowledgebase items:**")
@@ -143,7 +156,7 @@ def format_draft_for_review(draft: dict[str, Any]) -> str:
 
 
 def apply_draft_to_memories(db: Any, chat_id: int, draft: dict[str, Any]) -> int:
-    """Save an approved learning draft's rules and knowledge items into Daz's memories."""
+    """Save an approved learning draft's rules, style, and knowledge items into Daz's memories."""
     items = draft.get("items") or {}
     saved_count = 0
     did = draft.get("id", 0)
@@ -156,6 +169,11 @@ def apply_draft_to_memories(db: Any, chat_id: int, draft: dict[str, Any]) -> int
     how_rules = items.get("how_to_reply") or []
     if how_rules:
         db.save_memory(chat_id, f"rule_how_to_reply_{did}", " | ".join(how_rules), ttl_seconds=None)
+        saved_count += 1
+
+    style_notes = items.get("conversation_style") or []
+    if style_notes:
+        db.save_memory(chat_id, f"style_human_behavior_{did}", " | ".join(style_notes), ttl_seconds=None)
         saved_count += 1
 
     for it in items.get("knowledge_items") or []:
