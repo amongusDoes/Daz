@@ -889,6 +889,56 @@ class Layer2Executor:
                 return {"ok": False, "action": action, "method": "reject_learning_draft", "error": f"Draft #{raw_id} not found."}
             return {"ok": True, "action": action, "method": "reject_learning_draft", "result": {"draft_id": int(raw_id)}}
 
+        if action == "get_reactions":
+            raw_mid = decision.get("message_id")
+            target_mid: int | None = None
+            if raw_mid is not None and str(raw_mid).strip():
+                resolved_p, _ = self._resolve_params("get_reactions", {"message_id": raw_mid}, ctx)
+                rm = resolved_p.get("message_id")
+                if isinstance(rm, int) or (isinstance(rm, str) and rm.isdigit()):
+                    target_mid = int(rm)
+            elif ctx.get("reply_message_id"):
+                target_mid = int(ctx["reply_message_id"])
+            elif ctx.get("chat_id"):
+                resolved_p, _ = self._resolve_params("get_reactions", {"message_id": "SELF_LAST_MESSAGE"}, ctx)
+                rm = resolved_p.get("message_id")
+                if isinstance(rm, int) or (isinstance(rm, str) and rm.isdigit()):
+                    target_mid = int(rm)
+            msg_reactions = (
+                self.db.get_message_reactions(ctx["chat_id"], target_mid)
+                if target_mid is not None
+                else []
+            )
+            recent_reactions = self.db.get_recent_reactions(ctx["chat_id"], limit=10)
+            return {
+                "ok": True,
+                "action": action,
+                "method": "get_reactions",
+                "result": {
+                    "target_message_id": target_mid,
+                    "reactions_on_message": msg_reactions,
+                    "recent_reactions": recent_reactions,
+                },
+            }
+
+        if action == "search_archive":
+            query = str(decision.get("query") or "").strip()
+            raw_lim = decision.get("limit")
+            lim = int(raw_lim) if isinstance(raw_lim, int) or (isinstance(raw_lim, str) and raw_lim.isdigit()) else 12
+            entries = self.db.search_chat_archive(ctx["chat_id"], query=query, limit=lim)
+            total = self.db.count_chat_archive(ctx["chat_id"])
+            return {
+                "ok": True,
+                "action": action,
+                "method": "search_archive",
+                "result": {
+                    "query": query,
+                    "total_archived": total,
+                    "matches": len(entries),
+                    "entries": entries,
+                },
+            }
+
         if action == "ignore":
             return {"ok": True, "action": "ignore"}
 
