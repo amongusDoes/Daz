@@ -60,6 +60,7 @@ class Layer2Executor:
         self.bot_token = bot_token.strip()
         self.db = db
         self.trainer_url = (trainer_url or "").strip().rstrip("/")
+        self._last_photo_by_chat: dict[int, str] = {}
 
     @staticmethod
     def _extract_ephemeral_seconds(decision: dict[str, Any], params: dict[str, Any] | None = None) -> int | None:
@@ -959,12 +960,16 @@ class Layer2Executor:
         if action == "analyze_image":
             from layer1 import analyze_image_with_vision
             raw_params = decision.get("params") if isinstance(decision.get("params"), dict) else {}
+            chat_id_key = int((ctx or {}).get("chat_id") or 0)
             file_id = str(
                 decision.get("file_id")
                 or raw_params.get("file_id")
                 or (ctx or {}).get("photo_file_id")
+                or (self._last_photo_by_chat.get(chat_id_key) if chat_id_key else "")
                 or ""
             ).strip()
+            if file_id and chat_id_key:
+                self._last_photo_by_chat[chat_id_key] = file_id
             if not file_id:
                 return {
                     "ok": False,

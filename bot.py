@@ -697,7 +697,11 @@ async def cmd_analyze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     executor: Layer2Executor = context.bot_data["executor"]
     msg = update.effective_message
     reply_msg = msg.reply_to_message if msg else None
-    file_id = _extract_image_file_id(msg) or _extract_image_file_id(reply_msg)
+    file_id = (
+        _extract_image_file_id(msg)
+        or _extract_image_file_id(reply_msg)
+        or executor._last_photo_by_chat.get(update.effective_chat.id, "")
+    )
     if not file_id:
         await msg.reply_text("Reply to a photo (or send one with caption) using `/analyze [question]`.", parse_mode=ParseMode.MARKDOWN)
         return
