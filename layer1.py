@@ -301,6 +301,84 @@ def distill_emoji_tag(
     return re.sub(r"[^a-z0-9_-]", "", cand[0])[:24] or "custom"
 
 
+def vision_tag_emoji(
+    image_bytes: bytes | None,
+    fallback_emoji: str = "",
+    pack_name: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    model: str = "gpt-4o-mini",
+    trainer_url: str = "",
+) -> tuple[str, str]:
+    """Inspect a custom emoji image via remote Daz-Trainer SmolVLM-256M endpoint or local SmolVLM (no vision API key needed)."""
+    clean_trainer = (trainer_url or "").strip().rstrip("/")
+    if image_bytes and clean_trainer:
+        try:
+            import base64
+            payload = {
+                "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+                "fallback_emoji": fallback_emoji or "",
+                "pack_name": pack_name or "",
+            }
+            resp = requests.post(
+                f"{clean_trainer}/vision/tag-emoji",
+                json=payload,
+                timeout=60,
+            )
+            resp.raise_for_status()
+            data = resp.json() if resp.text.strip() else {}
+            raw_tag = str(data.get("tag") or "")
+            raw_meaning = str(data.get("meaning") or "").strip()
+            tok = re.sub(r"[^a-z0-9_-]", "", raw_tag.strip().lower().split()[0]) if raw_tag.strip() else ""
+            if tok:
+                return tok[:24], (raw_meaning or f"smolvlm: {tok}")[:200]
+        except Exception as exc:
+            logger.warning("Remote Daz-Trainer SmolVLM tagging failed (pack=%s fb=%s): %s", pack_name, fallback_emoji, exc)
+
+    if image_bytes:
+        try:
+            from vision import describe_emoji_with_smolvlm
+            raw = describe_emoji_with_smolvlm(
+                image_bytes,
+                fallback_emoji=fallback_emoji,
+                pack_name=pack_name,
+            )
+            cleaned_raw = (raw or "").strip()
+            m_obj = re.search(r"\{.*?\}", cleaned_raw, flags=re.DOTALL)
+            if m_obj:
+                try:
+                    data = json.loads(m_obj.group(0))
+                    raw_tag = str(data.get("tag") or "")
+                    raw_meaning = str(data.get("meaning") or "").strip()
+                    tok = re.sub(r"[^a-z0-9_-]", "", raw_tag.strip().lower().split()[0]) if raw_tag.strip() else ""
+                    if tok:
+                        return tok[:24], (raw_meaning or f"smolvlm: {tok}")[:200]
+                except ValueError:
+                    pass
+            first_word = cleaned_raw.strip().lower().split()[0] if cleaned_raw.strip() else ""
+            tok = re.sub(r"[^a-z0-9_-]", "", first_word)
+            if tok:
+                return tok[:24], f"smolvlm: {cleaned_raw[:120]}"
+        except Exception as exc:
+            logger.warning("Local SmolVLM tagging failed (pack=%s fb=%s): %s", pack_name, fallback_emoji, exc)
+
+    if fallback_emoji and base_url:
+        try:
+            fb_prompt = (
+                "Give ONE short lowercase English word (letters only, no spaces) for the vibe of this emoji.\n"
+                f"Emoji: {fallback_emoji}\n"
+                f"Pack: {pack_name or 'unknown'}\n"
+                "One word:"
+            )
+            raw_fb = call_llm(base_url, fb_prompt, api_key=api_key, model=model, timeout=15)
+            tok = re.sub(r"[^a-z0-9_-]", "", (raw_fb or "").strip().lower().split()[0])
+            if tok:
+                return tok[:24], f"emoji: {fallback_emoji}"
+        except Exception:
+            pass
+    return "custom", f"emoji: {fallback_emoji}" if fallback_emoji else "custom"
+
+
 def build_layer1_prompt(
     user_text: str,
     context_snapshot: dict[str, Any],

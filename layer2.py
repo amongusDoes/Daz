@@ -971,7 +971,16 @@ class Layer2Executor:
                 if not ceid:
                     continue
                 fb = str(st.get("emoji") or "")
-                row_id = self.db.upsert_custom_emoji(pack_name, str(ceid), fallback_emoji=fb)
+                thumb_obj = st.get("thumbnail") or st.get("thumb") or {}
+                thumb_fid = str(thumb_obj.get("file_id") or "")
+                if not thumb_fid and not st.get("is_animated") and not st.get("is_video"):
+                    thumb_fid = str(st.get("file_id") or "")
+                row_id = self.db.upsert_custom_emoji(
+                    pack_name,
+                    str(ceid),
+                    fallback_emoji=fb,
+                    thumb_file_id=thumb_fid,
+                )
                 saved.append({"id": row_id, "fallback_emoji": fb, "custom_emoji_id": str(ceid)})
             if not saved:
                 return {"ok": False, "action": action, "method": "add_emoji_pack", "error": f"No custom emojis found in pack '{pack_name}'."}

@@ -23,7 +23,7 @@ from telegram.ext import (
 
 from db import Database
 from docs_lookup import build_methods_export_text
-from layer1 import build_layer1_prompt, call_llm, distill_emoji_tag, format_chat_reply, format_execution_reply, markdown_to_telegram_html, parse_json_decision
+from layer1 import build_layer1_prompt, call_llm, distill_emoji_tag, format_chat_reply, format_execution_reply, markdown_to_telegram_html, parse_json_decision, vision_tag_emoji
 from layer2 import Layer2Executor
 from learning import apply_draft_to_memories, distill_conversation_to_draft, format_draft_for_review
 from retrieval import filter_dynamic_items, score_text, select_relevant_memories, select_relevant_messages
@@ -44,6 +44,7 @@ AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini").strip()
 ROUTER_AI_BASE_URL = os.getenv("ROUTER_AI_BASE_URL", "").strip() or AI_BASE_URL
 ROUTER_AI_API_KEY = os.getenv("ROUTER_AI_API_KEY", "").strip() or AI_API_KEY
 ROUTER_AI_MODEL = os.getenv("ROUTER_AI_MODEL", "").strip() or AI_MODEL
+DAZ_TRAINER_URL = os.getenv("DAZ_TRAINER_URL", "").strip().rstrip("/")
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 OWNER_IDS = {
     int(x.strip())
@@ -638,6 +639,53 @@ async def cmd_delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 
+def _vision_tag_batch(
+    db: Database,
+    executor: Layer2Executor,
+    pack_name: str = "",
+    limit: int = 15,
+) -> dict[str, Any]:
+    """Download thumbnails for untagged custom emojis and tag them via remote Daz-Trainer SmolVLM or local SmolVLM."""
+    lim = max(1, min(int(limit or 15), 40))
+    untagged = db.list_custom_emojis(pack_name=pack_name, only_untagged=True, limit=lim)
+    if not untagged:
+        return {"tagged": [], "remaining": 0, "pack_name": pack_name}
+
+    packs_to_sync = {e["pack_name"] for e in untagged if not e.get("thumb_file_id") and e.get("pack_name")}
+    for pname in packs_to_sync:
+        try:
+            executor.execute({"action": "add_emoji_pack", "pack": pname}, {"chat_id": 0})
+        except Exception:
+            logger.warning("Could not refresh pack thumbnails for %s", pname)
+    if packs_to_sync:
+        untagged = db.list_custom_emojis(pack_name=pack_name, only_untagged=True, limit=lim)
+
+    tagged: list[dict[str, Any]] = []
+    for e in untagged:
+        img_bytes = None
+        thumb_fid = e.get("thumb_file_id") or ""
+        if thumb_fid:
+            img_bytes, _fname, dl_err = executor._download_telegram_file(thumb_fid)
+            if dl_err:
+                logger.warning("Thumb download failed for emoji #%s: %s", e["id"], dl_err)
+                img_bytes = None
+        tag, desc = vision_tag_emoji(
+            img_bytes,
+            fallback_emoji=e.get("fallback_emoji") or "",
+            pack_name=e.get("pack_name") or "",
+            base_url=AI_BASE_URL,
+            api_key=AI_API_KEY,
+            model=AI_MODEL,
+            trainer_url=DAZ_TRAINER_URL,
+        )
+        updated = db.tag_custom_emoji(e["id"], tag, description=desc)
+        if updated:
+            tagged.append(updated)
+
+    remaining = len(db.list_custom_emojis(pack_name=pack_name, only_untagged=True, limit=300))
+    return {"tagged": tagged, "remaining": remaining, "pack_name": pack_name}
+
+
 async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not _is_authorized(update):
         return
@@ -660,6 +708,38 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "Tag any emoji with `/emoji tag <id> <meaning>` — I'll turn it into a one-word meaning."
         )
         await update.message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
+        if len(args) >= 3 and args[2].lower() in {"autotag", "vision", "auto"}:
+            vt = await asyncio.to_thread(_vision_tag_batch, db, executor, r["pack_name"], 15)
+            tagged = vt.get("tagged") or []
+            if tagged:
+                vlines = [f"Auto-tagged **{len(tagged)}** emoji(s):"] + [
+                    f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**" for item in tagged[:20]
+                ]
+                if vt.get("remaining", 0) > 0:
+                    vlines.append(f"\n{vt['remaining']} left. Run `/emoji autotag {r['pack_name']}` for more.")
+                await update.message.reply_text(markdown_to_telegram_html("\n".join(vlines)), parse_mode=ParseMode.HTML)
+        return
+
+    if sub in {"autotag", "vision", "visiontag"}:
+        pack_filter = ""
+        limit = 15
+        for tok in args[1:]:
+            if tok.isdigit():
+                limit = int(tok)
+            elif not pack_filter:
+                pack_filter = tok.strip()
+        await update.message.reply_text("Running SmolVLM auto-tagging on untagged emojis...")
+        res = await asyncio.to_thread(_vision_tag_batch, db, executor, pack_filter, limit)
+        tagged = res.get("tagged") or []
+        if not tagged:
+            await update.message.reply_text("No untagged emojis left to tag.")
+            return
+        lines = [f"Auto-tagged **{len(tagged)}** custom emoji(s):"]
+        for item in tagged[:25]:
+            lines.append(f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**")
+        if res.get("remaining", 0) > 0:
+            lines.append(f"\n{res['remaining']} untagged left. Run `/emoji autotag {pack_filter}` again for the next batch.")
+        await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)), parse_mode=ParseMode.HTML)
         return
 
     if sub == "tag" and len(args) >= 3:
