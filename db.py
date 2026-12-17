@@ -514,6 +514,20 @@ class Database:
                     (chat_id, message_id, user_id, (username or "").lstrip("@").lower(), text[:1000], bool(is_bot) if self._use_pg else int(bool(is_bot)), file_id),
                 )
                 inserted = cur.rowcount > 0
+                if inserted:
+                    # Rolling buffer: keep only the latest 80 messages per chat so raw chats aren't saved permanently
+                    cur.execute(
+                        f"""
+                        DELETE FROM recent_messages
+                        WHERE chat_id = {ph} AND message_id NOT IN (
+                            SELECT message_id FROM recent_messages
+                            WHERE chat_id = {ph}
+                            ORDER BY message_id DESC
+                            LIMIT 80
+                        )
+                        """,
+                        (chat_id, chat_id),
+                    )
                 conn.commit()
                 return inserted
             finally:
@@ -624,6 +638,19 @@ class Database:
         self._execute(
             f"INSERT INTO chat_history (chat_id, role, content) VALUES ({ph}, {ph}, {ph})",
             (chat_id, role, content[:1500]),
+        )
+        # Keep only the latest 40 history turns per chat
+        self._execute(
+            f"""
+            DELETE FROM chat_history
+            WHERE chat_id = {ph} AND id NOT IN (
+                SELECT id FROM chat_history
+                WHERE chat_id = {ph}
+                ORDER BY id DESC
+                LIMIT 40
+            )
+            """,
+            (chat_id, chat_id),
         )
 
     def get_chat_history(self, chat_id: int, limit: int = 8) -> list[dict[str, str]]:
