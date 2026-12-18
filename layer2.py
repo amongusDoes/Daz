@@ -1015,6 +1015,64 @@ class Layer2Executor:
                     "error": f"Image analysis failed: {exc}",
                 }
 
+        if action == "analyze_profile_photo":
+            from layer1 import analyze_image_with_vision
+            raw_params = decision.get("params") if isinstance(decision.get("params"), dict) else {}
+            target = str(
+                decision.get("target")
+                or decision.get("user_id")
+                or raw_params.get("target")
+                or raw_params.get("user_id")
+                or "SENDER"
+            ).strip()
+            prompt = str(
+                decision.get("prompt")
+                or raw_params.get("prompt")
+                or "Describe this profile picture in 1 short, direct sentence."
+            ).strip()
+            chat_id_key = int((ctx or {}).get("chat_id") or 0)
+            file_id = ""
+            if target.upper() in {"GROUP", "CHAT", "CURRENT_CHAT", "GROUP_PFP"}:
+                gres = self._call_telegram_api("getChat", {"chat_id": chat_id_key})
+                if not gres.get("ok"):
+                    return {"ok": False, "action": action, "method": "analyze_profile_photo", "error": f"Could not fetch group photo: {gres.get('description') or 'unknown error'}"}
+                cphoto = (gres.get("result") or {}).get("photo") or {}
+                file_id = str(cphoto.get("big_file_id") or cphoto.get("small_file_id") or "")
+                if not file_id:
+                    return {"ok": False, "action": action, "method": "analyze_profile_photo", "error": "This group has no profile picture set."}
+            else:
+                rparams, rerr = self._resolve_params("getUserProfilePhotos", {"user_id": target, "limit": 1}, ctx or {})
+                if rerr:
+                    return {"ok": False, "action": action, "method": "analyze_profile_photo", "error": rerr}
+                pres = self._call_telegram_api("getUserProfilePhotos", rparams)
+                if not pres.get("ok"):
+                    return {"ok": False, "action": action, "method": "analyze_profile_photo", "error": f"Could not fetch profile photos: {pres.get('description') or 'unknown error'}"}
+                photos = ((pres.get("result") or {}).get("photos")) or []
+                if not photos or not photos[0]:
+                    return {"ok": False, "action": action, "method": "analyze_profile_photo", "error": "No visible profile picture found (not set or hidden by privacy settings)."}
+                file_id = str(photos[0][-1].get("file_id") or "")
+            img_bytes, _fname, dl_err = self._download_telegram_file(file_id)
+            if not img_bytes:
+                return {"ok": False, "action": action, "method": "analyze_profile_photo", "error": dl_err or "Could not download profile picture."}
+            try:
+                analysis = analyze_image_with_vision(
+                    img_bytes,
+                    prompt=prompt,
+                    trainer_url=self.trainer_url,
+                )
+                return {
+                    "ok": True,
+                    "action": action,
+                    "method": "analyze_profile_photo",
+                    "result": {
+                        "analysis": analysis,
+                        "target": target,
+                        "file_id": file_id,
+                    },
+                }
+            except Exception as exc:
+                return {"ok": False, "action": action, "method": "analyze_profile_photo", "error": f"Profile photo analysis failed: {exc}"}
+
         if action == "add_emoji_pack":
             raw_pack = str(decision.get("pack") or decision.get("name") or decision.get("url") or "").strip()
             m_pack = re.search(r"t\.me/(?:addemoji|addstickers)/([A-Za-z0-9_]+)", raw_pack, flags=re.IGNORECASE)
