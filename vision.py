@@ -118,22 +118,33 @@ def _call_openai_vision(
     if k:
         headers["Authorization"] = f"Bearer {k}"
 
+    base_messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        }
+    ]
     payload: dict[str, Any] = {
         "model": m,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": data_url}},
-                ],
-            }
-        ],
+        "messages": base_messages,
         "max_tokens": max(16, min(int(max_tokens or 200), 1024)),
         "temperature": 0.2,
     }
     resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
-    resp.raise_for_status()
+    if resp.status_code in {400, 422}:
+        # Fallback to minimal OpenAI-compatible payload for strict wrappers
+        minimal_payload: dict[str, Any] = {
+            "model": m,
+            "messages": base_messages,
+            "stream": False,
+        }
+        resp = requests.post(endpoint, headers=headers, json=minimal_payload, timeout=timeout)
+    if not resp.ok:
+        detail = (resp.text or "").strip()[:300]
+        raise RuntimeError(f"Vision API HTTP {resp.status_code} (model={m}): {detail or resp.reason}")
     body = resp.json() if resp.text.strip() else {}
     choices = body.get("choices") or []
     if not choices:
