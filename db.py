@@ -1824,6 +1824,28 @@ class Database:
         self._execute(f"DELETE FROM custom_emojis WHERE id = {ph}", (row["id"],))
         return True
 
+    def reset_custom_emoji_tags(self, pack_name: str = "") -> int:
+        ph = self._ph()
+        pname = (pack_name or "").strip()
+        if pname:
+            rows = self._execute(
+                f"SELECT COUNT(*) AS cnt FROM custom_emojis WHERE LOWER(pack_name) = LOWER({ph}) AND (tag <> '' OR description <> '')",
+                (pname,),
+                fetch="one",
+            )
+            self._execute(
+                f"UPDATE custom_emojis SET tag = '', description = '' WHERE LOWER(pack_name) = LOWER({ph})",
+                (pname,),
+            )
+        else:
+            rows = self._execute(
+                "SELECT COUNT(*) AS cnt FROM custom_emojis WHERE tag <> '' OR description <> ''",
+                (),
+                fetch="one",
+            )
+            self._execute("UPDATE custom_emojis SET tag = '', description = ''", ())
+        return int((rows or {}).get("cnt") or 0)
+
     def resolve_custom_emojis_in_text(self, text: str) -> str:
         import re as _re
         s = text or ""

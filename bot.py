@@ -649,10 +649,17 @@ def _vision_tag_batch(
     executor: Layer2Executor,
     pack_name: str = "",
     limit: int = 15,
+    force_retag: bool = False,
+    offset: int = 0,
 ) -> dict[str, Any]:
-    """Download thumbnails for untagged custom emojis and tag them via remote Daz-Trainer SmolVLM or local SmolVLM."""
+    """Download thumbnails for custom emojis and tag/retag them via remote Daz-Trainer SmolVLM or local SmolVLM."""
     lim = max(1, min(int(limit or 15), 40))
-    untagged = db.list_custom_emojis(pack_name=pack_name, only_untagged=True, limit=lim)
+    off = max(0, int(offset or 0))
+    if force_retag:
+        pool = db.list_custom_emojis(pack_name=pack_name, limit=300)
+        untagged = pool[off : off + lim]
+    else:
+        untagged = db.list_custom_emojis(pack_name=pack_name, only_untagged=True, limit=lim)
     if not untagged:
         return {"tagged": [], "remaining": 0, "pack_name": pack_name}
 
@@ -663,7 +670,11 @@ def _vision_tag_batch(
         except Exception:
             logger.warning("Could not refresh pack thumbnails for %s", pname)
     if packs_to_sync:
-        untagged = db.list_custom_emojis(pack_name=pack_name, only_untagged=True, limit=lim)
+        if force_retag:
+            pool = db.list_custom_emojis(pack_name=pack_name, limit=300)
+            untagged = pool[off : off + lim]
+        else:
+            untagged = db.list_custom_emojis(pack_name=pack_name, only_untagged=True, limit=lim)
 
     tagged: list[dict[str, Any]] = []
     for e in untagged:
@@ -751,6 +762,38 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 if vt.get("remaining", 0) > 0:
                     vlines.append(f"\n{vt['remaining']} left. Run `/emoji autotag {r['pack_name']}` for more.")
                 await update.message.reply_text(markdown_to_telegram_html("\n".join(vlines)), parse_mode=ParseMode.HTML)
+        return
+
+    if sub == "reset":
+        pack_filter = args[1].strip() if len(args) >= 2 else ""
+        cleared = db.reset_custom_emoji_tags(pack_filter)
+        target_label = f"`{pack_filter}`" if pack_filter else "all packs"
+        await update.message.reply_text(
+            markdown_to_telegram_html(
+                f"Reset **{cleared}** tag(s) in {target_label}. Run `/emoji autotag {pack_filter}` to start fresh from the first emoji."
+            ),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if sub in {"retag", "override"}:
+        pack_filter = ""
+        limit = 15
+        for tok in args[1:]:
+            if tok.isdigit():
+                limit = int(tok)
+            elif not pack_filter:
+                pack_filter = tok.strip()
+        await update.message.reply_text(f"Re-tagging first {limit} emoji(s) from the start (overriding existing tags)...")
+        res = await asyncio.to_thread(_vision_tag_batch, db, executor, pack_filter, limit, True, 0)
+        tagged = res.get("tagged") or []
+        if not tagged:
+            await update.message.reply_text("No emojis found to re-tag.")
+            return
+        lines = [f"Re-tagged **{len(tagged)}** custom emoji(s):"]
+        for item in tagged[:25]:
+            lines.append(f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**")
+        await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)), parse_mode=ParseMode.HTML)
         return
 
     if sub in {"autotag", "vision", "visiontag"}:
