@@ -309,8 +309,33 @@ def vision_tag_emoji(
     api_key: str = "",
     model: str = "gpt-4o-mini",
     trainer_url: str = "",
+    vision_base_url: str = "",
+    vision_api_key: str = "",
+    vision_model: str = "",
 ) -> tuple[str, str]:
-    """Inspect a custom emoji image via remote Daz-Trainer SmolVLM-256M endpoint or local SmolVLM (no vision API key needed)."""
+    """Tag a custom emoji using any OpenAI-compatible vision endpoint (or trainer_url / Unicode fallback)."""
+    eff_base = (vision_base_url or os.getenv("VISION_BASE_URL") or base_url or os.getenv("AI_BASE_URL") or "").strip().rstrip("/")
+    eff_key = (vision_api_key or os.getenv("VISION_API_KEY") or api_key or os.getenv("AI_API_KEY") or "").strip()
+    eff_model = (vision_model or os.getenv("VISION_MODEL") or model or os.getenv("AI_MODEL") or "gpt-4o-mini").strip()
+
+    if image_bytes and eff_base:
+        try:
+            from vision import tag_emoji_with_vision
+            res = tag_emoji_with_vision(
+                image_bytes,
+                fallback_emoji=fallback_emoji,
+                pack_name=pack_name,
+                base_url=eff_base,
+                api_key=eff_key,
+                model=eff_model,
+            )
+            tok = str(res.get("tag") or "").strip().lower()
+            meaning = str(res.get("meaning") or "").strip()
+            if tok and tok != "custom":
+                return tok[:24], (meaning or tok)[:200]
+        except Exception as exc:
+            logger.warning("OpenAI-compatible vision tagging failed (pack=%s fb=%s): %s", pack_name, fallback_emoji, exc)
+
     clean_trainer = (trainer_url or "").strip().rstrip("/")
     if image_bytes and clean_trainer:
         try:
@@ -331,36 +356,9 @@ def vision_tag_emoji(
             raw_meaning = str(data.get("meaning") or "").strip()
             tok = re.sub(r"[^a-z0-9_-]", "", raw_tag.strip().lower().split()[0]) if raw_tag.strip() else ""
             if tok:
-                return tok[:24], (raw_meaning or f"smolvlm: {tok}")[:200]
+                return tok[:24], (raw_meaning or tok)[:200]
         except Exception as exc:
-            logger.warning("Remote Daz-Trainer SmolVLM tagging failed (pack=%s fb=%s): %s", pack_name, fallback_emoji, exc)
-
-    if image_bytes:
-        try:
-            from vision import describe_emoji_with_smolvlm
-            raw = describe_emoji_with_smolvlm(
-                image_bytes,
-                fallback_emoji=fallback_emoji,
-                pack_name=pack_name,
-            )
-            cleaned_raw = (raw or "").strip()
-            m_obj = re.search(r"\{.*?\}", cleaned_raw, flags=re.DOTALL)
-            if m_obj:
-                try:
-                    data = json.loads(m_obj.group(0))
-                    raw_tag = str(data.get("tag") or "")
-                    raw_meaning = str(data.get("meaning") or "").strip()
-                    tok = re.sub(r"[^a-z0-9_-]", "", raw_tag.strip().lower().split()[0]) if raw_tag.strip() else ""
-                    if tok:
-                        return tok[:24], (raw_meaning or f"smolvlm: {tok}")[:200]
-                except ValueError:
-                    pass
-            first_word = cleaned_raw.strip().lower().split()[0] if cleaned_raw.strip() else ""
-            tok = re.sub(r"[^a-z0-9_-]", "", first_word)
-            if tok:
-                return tok[:24], f"smolvlm: {cleaned_raw[:120]}"
-        except Exception as exc:
-            logger.warning("Local SmolVLM tagging failed (pack=%s fb=%s): %s", pack_name, fallback_emoji, exc)
+            logger.warning("Remote Daz-Trainer vision tagging failed (pack=%s fb=%s): %s", pack_name, fallback_emoji, exc)
 
     if fallback_emoji and base_url:
         try:
@@ -383,12 +381,30 @@ def analyze_image_with_vision(
     image_bytes: bytes,
     prompt: str = "Describe this image clearly and concisely.",
     trainer_url: str = "",
+    vision_base_url: str = "",
+    vision_api_key: str = "",
+    vision_model: str = "",
 ) -> str:
-    """Analyze an image via remote Daz-Trainer SmolVLM-256M (/vision/analyze) or local SmolVLM (no API key)."""
+    """Analyze an image via any OpenAI-compatible vision endpoint (falling back to trainer_url if set)."""
     if not image_bytes:
         raise ValueError("Empty image bytes.")
-    clean_trainer = (trainer_url or "").strip().rstrip("/")
     clean_prompt = (prompt or "Describe this image clearly and concisely.").strip()
+    eff_base = (vision_base_url or os.getenv("VISION_BASE_URL") or os.getenv("AI_BASE_URL") or "").strip().rstrip("/")
+    eff_key = (vision_api_key or os.getenv("VISION_API_KEY") or os.getenv("AI_API_KEY") or "").strip()
+    eff_model = (vision_model or os.getenv("VISION_MODEL") or os.getenv("AI_MODEL") or "gpt-4o-mini").strip()
+
+    if eff_base:
+        from vision import analyze_image_with_vision as _oa_analyze
+        res = _oa_analyze(
+            image_bytes,
+            prompt=clean_prompt,
+            base_url=eff_base,
+            api_key=eff_key,
+            model=eff_model,
+        )
+        return str(res.get("analysis") or "").strip()
+
+    clean_trainer = (trainer_url or "").strip().rstrip("/")
     if clean_trainer:
         import base64
         payload = {
@@ -407,10 +423,7 @@ def analyze_image_with_vision(
             return analysis
         raise RuntimeError(str(data.get("error") or "Empty analysis returned by Daz-Trainer."))
 
-    from vision import analyze_image_with_smolvlm
-    res = analyze_image_with_smolvlm(image_bytes, prompt=clean_prompt)
-    return str(res.get("analysis") or "").strip()
-
+    raise RuntimeError("No OpenAI-compatible vision endpoint configured. Set VISION_BASE_URL, VISION_API_KEY, and VISION_MODEL.")
 
 def build_layer1_prompt(
     user_text: str,

@@ -45,6 +45,9 @@ ROUTER_AI_BASE_URL = os.getenv("ROUTER_AI_BASE_URL", "").strip() or AI_BASE_URL
 ROUTER_AI_API_KEY = os.getenv("ROUTER_AI_API_KEY", "").strip() or AI_API_KEY
 ROUTER_AI_MODEL = os.getenv("ROUTER_AI_MODEL", "").strip() or AI_MODEL
 DAZ_TRAINER_URL = os.getenv("DAZ_TRAINER_URL", "").strip().rstrip("/")
+VISION_BASE_URL = os.getenv("VISION_BASE_URL", "").strip().rstrip("/") or AI_BASE_URL
+VISION_API_KEY = os.getenv("VISION_API_KEY", "").strip() or AI_API_KEY
+VISION_MODEL = os.getenv("VISION_MODEL", "").strip() or AI_MODEL
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 OWNER_IDS = {
     int(x.strip())
@@ -657,9 +660,9 @@ def _vision_tag_batch(
     limit: int = 15,
     force_retag: bool = False,
     offset: int = 0,
-    use_smolvlm: bool = False,
+    use_vision: bool = True,
 ) -> dict[str, Any]:
-    """Download thumbnails for custom emojis and tag/retag them via remote Daz-Trainer SmolVLM or local SmolVLM."""
+    """Download thumbnails for custom emojis and tag/retag them via any OpenAI-compatible vision endpoint."""
     lim = max(1, min(int(limit or 15), 40))
     off = max(0, int(offset or 0))
     if force_retag:
@@ -686,7 +689,7 @@ def _vision_tag_batch(
     tagged: list[dict[str, Any]] = []
     for e in untagged:
         img_bytes = None
-        if use_smolvlm:
+        if use_vision:
             thumb_fid = e.get("thumb_file_id") or ""
             if thumb_fid:
                 img_bytes, _fname, dl_err = executor._download_telegram_file(thumb_fid)
@@ -694,13 +697,16 @@ def _vision_tag_batch(
                     logger.warning("Thumb download failed for emoji #%s: %s", e["id"], dl_err)
                     img_bytes = None
         tag, desc = vision_tag_emoji(
-            img_bytes if use_smolvlm else None,
+            img_bytes if use_vision else None,
             fallback_emoji=e.get("fallback_emoji") or "",
             pack_name=e.get("pack_name") or "",
             base_url=AI_BASE_URL,
             api_key=AI_API_KEY,
             model=AI_MODEL,
-            trainer_url=DAZ_TRAINER_URL if use_smolvlm else "",
+            trainer_url=DAZ_TRAINER_URL if use_vision else "",
+            vision_base_url=VISION_BASE_URL if use_vision else "",
+            vision_api_key=VISION_API_KEY if use_vision else "",
+            vision_model=VISION_MODEL if use_vision else "",
         )
         updated = db.tag_custom_emoji(e["id"], tag, description=desc)
         if updated:
@@ -790,12 +796,12 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         for tok in args[1:]:
             if tok.isdigit():
                 limit = int(tok)
-            elif tok.lower() in {"vision", "smolvlm"}:
+            elif tok.lower() in {"vision", "text", "unicode"}:
                 continue
             elif not pack_filter:
                 pack_filter = tok.strip()
-        await update.message.reply_text(f"Re-tagging first {limit} emoji(s) from the start (overriding existing tags)...")
-        use_vis = any(t.lower() in {"vision", "smolvlm"} for t in args[1:])
+        use_vis = not any(t.lower() in {"text", "unicode"} for t in args[1:])
+        await update.message.reply_text(f"Re-tagging first {limit} emoji(s) with {'vision' if use_vis else 'Unicode text'} (overriding existing tags)...")
         res = await asyncio.to_thread(_vision_tag_batch, db, executor, pack_filter, limit, True, 0, use_vis)
         tagged = res.get("tagged") or []
         if not tagged:
@@ -814,12 +820,12 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         for tok in args[1:]:
             if tok.isdigit():
                 limit = int(tok)
-            elif tok.lower() in {"vision", "smolvlm"}:
+            elif tok.lower() in {"vision", "text", "unicode"}:
                 continue
             elif not pack_filter:
                 pack_filter = tok.strip()
-        await update.message.reply_text("Running SmolVLM auto-tagging on untagged emojis...")
-        use_vis = any(t.lower() in {"vision", "smolvlm"} for t in args[1:])
+        use_vis = not any(t.lower() in {"text", "unicode"} for t in args[1:])
+        await update.message.reply_text(f"Running {'vision' if use_vis else 'Unicode text'} auto-tagging on untagged emojis...")
         res = await asyncio.to_thread(_vision_tag_batch, db, executor, pack_filter, limit, False, 0, use_vis)
         tagged = res.get("tagged") or []
         if not tagged:
