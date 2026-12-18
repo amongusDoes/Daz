@@ -1127,6 +1127,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             chat_settings=last_item["settings"],
         )
         valid_reply_ids = {it["msg"].message_id for it in items}
+        for it in items:
+            rm = getattr(it["msg"], "reply_to_message", None)
+            if rm and getattr(rm, "message_id", None):
+                valid_reply_ids.add(rm.message_id)
+        for _rm in (ctx_snapshot.get("recent_messages") or []):
+            _mid = _rm.get("message_id")
+            if isinstance(_mid, int):
+                valid_reply_ids.add(_mid)
+        if isinstance((ctx_snapshot.get("reply_to_message") or {}).get("message_id"), int):
+            valid_reply_ids.add(ctx_snapshot["reply_to_message"]["message_id"])
         if len(items) > 1:
             ctx_snapshot["burst_messages"] = [
                 {"message_id": it["msg"].message_id, "text": it["text"][:300]} for it in items
