@@ -105,6 +105,12 @@ def _extract_image_file_id(m: Any) -> str:
         thumb = getattr(sticker, "thumbnail", None) or getattr(sticker, "thumb", None)
         if thumb and getattr(thumb, "file_id", None):
             return thumb.file_id
+    for media_attr in ("animation", "video"):
+        media = getattr(m, media_attr, None)
+        if media:
+            thumb = getattr(media, "thumbnail", None) or getattr(media, "thumb", None)
+            if thumb and getattr(thumb, "file_id", None):
+                return thumb.file_id
     return ""
 
 
@@ -651,6 +657,7 @@ def _vision_tag_batch(
     limit: int = 15,
     force_retag: bool = False,
     offset: int = 0,
+    use_smolvlm: bool = False,
 ) -> dict[str, Any]:
     """Download thumbnails for custom emojis and tag/retag them via remote Daz-Trainer SmolVLM or local SmolVLM."""
     lim = max(1, min(int(limit or 15), 40))
@@ -679,20 +686,21 @@ def _vision_tag_batch(
     tagged: list[dict[str, Any]] = []
     for e in untagged:
         img_bytes = None
-        thumb_fid = e.get("thumb_file_id") or ""
-        if thumb_fid:
-            img_bytes, _fname, dl_err = executor._download_telegram_file(thumb_fid)
-            if dl_err:
-                logger.warning("Thumb download failed for emoji #%s: %s", e["id"], dl_err)
-                img_bytes = None
+        if use_smolvlm:
+            thumb_fid = e.get("thumb_file_id") or ""
+            if thumb_fid:
+                img_bytes, _fname, dl_err = executor._download_telegram_file(thumb_fid)
+                if dl_err:
+                    logger.warning("Thumb download failed for emoji #%s: %s", e["id"], dl_err)
+                    img_bytes = None
         tag, desc = vision_tag_emoji(
-            img_bytes,
+            img_bytes if use_smolvlm else None,
             fallback_emoji=e.get("fallback_emoji") or "",
             pack_name=e.get("pack_name") or "",
             base_url=AI_BASE_URL,
             api_key=AI_API_KEY,
             model=AI_MODEL,
-            trainer_url=DAZ_TRAINER_URL,
+            trainer_url=DAZ_TRAINER_URL if use_smolvlm else "",
         )
         updated = db.tag_custom_emoji(e["id"], tag, description=desc)
         if updated:
@@ -782,10 +790,13 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         for tok in args[1:]:
             if tok.isdigit():
                 limit = int(tok)
+            elif tok.lower() in {"vision", "smolvlm"}:
+                continue
             elif not pack_filter:
                 pack_filter = tok.strip()
         await update.message.reply_text(f"Re-tagging first {limit} emoji(s) from the start (overriding existing tags)...")
-        res = await asyncio.to_thread(_vision_tag_batch, db, executor, pack_filter, limit, True, 0)
+        use_vis = any(t.lower() in {"vision", "smolvlm"} for t in args[1:])
+        res = await asyncio.to_thread(_vision_tag_batch, db, executor, pack_filter, limit, True, 0, use_vis)
         tagged = res.get("tagged") or []
         if not tagged:
             await update.message.reply_text("No emojis found to re-tag.")
@@ -803,10 +814,13 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         for tok in args[1:]:
             if tok.isdigit():
                 limit = int(tok)
+            elif tok.lower() in {"vision", "smolvlm"}:
+                continue
             elif not pack_filter:
                 pack_filter = tok.strip()
         await update.message.reply_text("Running SmolVLM auto-tagging on untagged emojis...")
-        res = await asyncio.to_thread(_vision_tag_batch, db, executor, pack_filter, limit)
+        use_vis = any(t.lower() in {"vision", "smolvlm"} for t in args[1:])
+        res = await asyncio.to_thread(_vision_tag_batch, db, executor, pack_filter, limit, False, 0, use_vis)
         tagged = res.get("tagged") or []
         if not tagged:
             await update.message.reply_text("No untagged emojis left to tag.")
