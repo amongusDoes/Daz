@@ -792,7 +792,8 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         lines = [f"Re-tagged **{len(tagged)}** custom emoji(s):"]
         for item in tagged[:25]:
-            lines.append(f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**")
+            desc_preview = (item.get("description") or "").replace("`", "").strip()[:60]
+            lines.append(f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**" + (f" _({desc_preview})_" if desc_preview else ""))
         await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)), parse_mode=ParseMode.HTML)
         return
 
@@ -812,7 +813,8 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         lines = [f"Auto-tagged **{len(tagged)}** custom emoji(s):"]
         for item in tagged[:25]:
-            lines.append(f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**")
+            desc_preview = (item.get("description") or "").replace("`", "").strip()[:60]
+            lines.append(f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**" + (f" _({desc_preview})_" if desc_preview else ""))
         if res.get("remaining", 0) > 0:
             lines.append(f"\n{res['remaining']} untagged left. Run `/emoji autotag {pack_filter}` again for the next batch.")
         await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)), parse_mode=ParseMode.HTML)
