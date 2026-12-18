@@ -733,6 +733,24 @@ def _vision_tag_batch(
     return {"tagged": tagged, "remaining": remaining, "pack_name": pack_name}
 
 
+async def cmd_public(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
+        return
+    db: Database = context.bot_data["db"]
+    arg = " ".join(context.args or []).strip().lower()
+    chat_id = update.effective_chat.id
+    if arg in {"on", "all", "everyone", "open", "true", "1", "yes"}:
+        db.set_chat_settings(chat_id, allowed_user_id=-1)
+        await update.message.reply_text("Public mode ON: everyone in this group can talk to Daz now (when addressed).")
+    elif arg in {"off", "owner", "private", "false", "0", "no"}:
+        db.set_chat_settings(chat_id, clear_allowed_user=True)
+        await update.message.reply_text("Public mode OFF: back to owner-only mode in this group.")
+    else:
+        cur = db.get_chat_settings(chat_id, is_private=(update.effective_chat.type == ChatType.PRIVATE))
+        state = "ON (everyone)" if cur.get("allowed_user_id") == -1 else "OFF (owner-only)"
+        await update.message.reply_text(f"Public mode is currently {state}. Use /public on or /public off.")
+
+
 async def cmd_analyze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not _is_authorized(update):
         return
@@ -1060,9 +1078,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not text:
         return
 
-    if not _is_authorized(update):
-        return
-
+    is_owner = _is_authorized(update)
     is_private = chat.type == ChatType.PRIVATE
     replied_to_me = bool(
         msg.reply_to_message
@@ -1075,16 +1091,35 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     settings = db.get_chat_settings(chat.id, is_private=is_private)
     directly_addressed = is_private or replied_to_me or mentioned or called_daz
-
     low_text = text.lower()
-    is_mode_control = directly_addressed and any(
+    allowed_uid = settings.get("allowed_user_id")
+    allow_everyone = (not is_private) and (allowed_uid == -1)
+
+    # Owner natural-language quick toggles for public vs owner-only mode
+    if is_owner and not is_private and directly_addressed:
+        if any(p in low_text for p in ("respond to everyone", "reply to everyone", "allow everyone", "allow non owner", "allow non-owner", "non owners too", "non-owners too", "open for everyone", "turn off owner only", "disable owner only")):
+            db.set_chat_settings(chat.id, allowed_user_id=-1)
+            await msg.reply_text("Done — everyone in this group can talk to me now.")
+            return
+        if any(p in low_text for p in ("owner only", "only respond to me", "only reply to me", "enable owner only")):
+            db.set_chat_settings(chat.id, clear_allowed_user=True)
+            await msg.reply_text("Done — back to owner-only mode in this group.")
+            return
+
+    if not is_owner:
+        if not allow_everyone:
+            return
+        # Non-owners can talk naturally when they directly address Daz.
+        if not directly_addressed:
+            return
+
+    is_mode_control = is_owner and directly_addressed and any(
         kw in low_text
         for kw in ("turn on", "turn off", "unmute", "mute", "enable", "disable", "respond", "reply", "replies", "watch", "listen", "messaging", "private", "mode")
     )
     if settings.get("response_mode") == "off" and not is_mode_control:
         return
-    allowed_uid = settings.get("allowed_user_id")
-    if allowed_uid is not None and user.id != int(allowed_uid) and not is_mode_control:
+    if allowed_uid is not None and allowed_uid != -1 and user.id != int(allowed_uid) and not is_mode_control:
         return
     if not directly_addressed:
         if not settings.get("watch_all_messages", True) or settings.get("response_mode") == "mention_only":
@@ -1433,6 +1468,7 @@ def main() -> None:
     app.add_handler(CommandHandler("learn", cmd_learn))
     app.add_handler(CommandHandler("emoji", cmd_emoji))
     app.add_handler(CommandHandler("analyze", cmd_analyze))
+    app.add_handler(CommandHandler("public", cmd_public))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, handle_message))
