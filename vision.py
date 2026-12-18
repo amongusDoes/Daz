@@ -45,11 +45,14 @@ def is_vision_configured(
 
 
 def _prepare_emoji_image_bytes(image_bytes: bytes, target_size: int = 384) -> tuple[bytes, str]:
-    """Composite transparent emoji icons onto a contrasting solid bg, pad, and upscale to PNG."""
+    """Pass animated/video emoji bytes untouched; composite static transparent icons onto solid bg and upscale."""
+    detected = _detect_mime(image_bytes)
+    if detected in {"video/webm", "video/mp4", "image/gif"}:
+        return image_bytes, detected
     try:
         from PIL import Image
     except ImportError:
-        return image_bytes, "image/webp"
+        return image_bytes, detected
 
     with Image.open(io.BytesIO(image_bytes)) as raw_img:
         rgba = raw_img.convert("RGBA")
@@ -91,6 +94,10 @@ def _detect_mime(image_bytes: bytes) -> str:
         return "image/webp"
     if image_bytes[:6] in {b"GIF87a", b"GIF89a"}:
         return "image/gif"
+    if len(image_bytes) >= 12 and image_bytes[4:8] == b"ftyp":
+        return "video/mp4"
+    if image_bytes.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm"
     return "image/png"
 
 

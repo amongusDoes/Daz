@@ -93,24 +93,41 @@ def _is_authorized(update: Update) -> bool:
     return bool(user and user.id in OWNER_IDS)
 
 
+_MAX_VIDEO_VISION_BYTES = 15 * 1024 * 1024
+
+
 def _extract_image_file_id(m: Any) -> str:
     if not m:
         return ""
     if getattr(m, "photo", None):
         return m.photo[-1].file_id
     doc = getattr(m, "document", None)
-    if doc and str(getattr(doc, "mime_type", "")).startswith("image/"):
-        return doc.file_id
+    if doc:
+        dmime = str(getattr(doc, "mime_type", "")).lower()
+        dsize = int(getattr(doc, "file_size", 0) or 0)
+        if dmime.startswith("image/") or (dmime.startswith("video/") and dsize <= _MAX_VIDEO_VISION_BYTES):
+            return doc.file_id
+        if dmime.startswith("video/"):
+            thumb = getattr(doc, "thumbnail", None) or getattr(doc, "thumb", None)
+            if thumb and getattr(thumb, "file_id", None):
+                return thumb.file_id
     sticker = getattr(m, "sticker", None)
     if sticker:
-        if not getattr(sticker, "is_animated", False) and not getattr(sticker, "is_video", False):
-            return sticker.file_id
+        if not getattr(sticker, "is_animated", False):
+            # Static webp OR video webm stickers — pass full file_id if small enough.
+            ssize = int(getattr(sticker, "file_size", 0) or 0)
+            if not getattr(sticker, "is_video", False) or ssize <= _MAX_VIDEO_VISION_BYTES:
+                return sticker.file_id
+        # Lottie (.tgs) animated stickers aren't standard video, so use their raster thumbnail.
         thumb = getattr(sticker, "thumbnail", None) or getattr(sticker, "thumb", None)
         if thumb and getattr(thumb, "file_id", None):
             return thumb.file_id
-    for media_attr in ("animation", "video"):
+    for media_attr in ("animation", "video", "video_note"):
         media = getattr(m, media_attr, None)
         if media:
+            msize = int(getattr(media, "file_size", 0) or 0)
+            if getattr(media, "file_id", None) and msize <= _MAX_VIDEO_VISION_BYTES:
+                return media.file_id
             thumb = getattr(media, "thumbnail", None) or getattr(media, "thumb", None)
             if thumb and getattr(thumb, "file_id", None):
                 return thumb.file_id
