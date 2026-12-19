@@ -1059,6 +1059,32 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             "file_content": exec_res["file_content"],
             "filename": exec_res["filename"],
         }
+    if exec_res.get("action") == "ignore":
+        return {"ignore": True}
+    if exec_res.get("action") == "chat":
+        reply = str(exec_res.get("reply") or "").strip()
+        if not reply:
+            fallback_decision = {
+                **decision,
+                "action": "chat",
+                "intent": decision.get("intent") or user_text,
+            }
+            reply = format_chat_reply(
+                AI_BASE_URL,
+                user_text,
+                fallback_decision,
+                history=history,
+                memories=memories,
+                api_key=AI_API_KEY,
+                model=AI_MODEL,
+                custom_emojis=custom_emojis,
+            )
+        if not reply:
+            logger.warning("Layer2 fallback chat yielded empty reply (original action=%r)", decision.get("action"))
+            return {"ignore": True}
+        db.append_chat_history(chat_id, user_role, user_text)
+        db.append_chat_history(chat_id, "Assistant", reply)
+        return {"reply": reply}
 
     if not ctx_snapshot.get("directly_addressed", True) and exec_res.get("ok"):
         return {"ignore": True}
