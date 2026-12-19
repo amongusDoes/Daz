@@ -48,6 +48,65 @@ REACTION_FALLBACKS: dict[str, str] = {
     "💯": "🔥",
 }
 
+CUSTOM_ACTIONS: dict[str, dict[str, Any]] = {
+    "multi": {"params": ["steps"], "desc": "Execute multiple actions sequentially"},
+    "remind": {"params": ["text", "ephemeral_user_id?"], "desc": "Send a reminder message"},
+    "schedule_job": {"params": ["title", "delay_seconds?", "run_at?", "interval_seconds?", "task"], "desc": "Schedule a one-off or recurring job"},
+    "list_jobs": {"params": [], "desc": "List active scheduled jobs"},
+    "cancel_job": {"params": ["job_id?", "title?"], "desc": "Cancel a scheduled job"},
+    "create_trigger": {"params": ["title", "event_type", "filter_text?", "filter_user_id?", "task"], "desc": "Create an event trigger"},
+    "list_triggers": {"params": [], "desc": "List active event triggers"},
+    "edit_trigger": {"params": ["trigger_id?", "match_title?", "title?", "event_type?", "filter_text?", "filter_user_id?", "task?"], "desc": "Edit an existing event trigger"},
+    "delete_trigger": {"params": ["trigger_id?", "title?"], "desc": "Delete an event trigger"},
+    "remember": {"params": ["key", "value", "ttl_seconds?"], "desc": "Save a memory or rule in Neon"},
+    "list_memories": {"params": [], "desc": "List saved memories and rules"},
+    "forget": {"params": ["key"], "desc": "Delete a saved memory by key"},
+    "run_command": {"params": ["trigger"], "desc": "Execute a saved custom command"},
+    "save_command": {"params": ["trigger", "method", "params?", "description?"], "desc": "Save a reusable custom command"},
+    "export_methods": {"params": [], "desc": "Export all available and saved methods as a file"},
+    "send_file": {"params": ["filename", "content", "caption?"], "desc": "Send a generated text/code/data file as a document"},
+    "set_chat_mode": {"params": ["scope?", "watch_all_messages?", "response_mode?", "allowed_user_id?", "clear_allowed_user?"], "desc": "Update chat listening/public mode"},
+    "set_learning_mode": {"params": ["enabled"], "desc": "Toggle learning observation mode"},
+    "review_learning": {"params": [], "desc": "Organize observed chat into a reviewable learning draft"},
+    "approve_learning_draft": {"params": ["draft_id"], "desc": "Approve a learning draft"},
+    "reject_learning_draft": {"params": ["draft_id"], "desc": "Reject a learning draft"},
+    "get_reactions": {"params": ["message_id?"], "desc": "Read user reactions recorded on a message"},
+    "search_archive": {"params": ["query?", "limit?"], "desc": "Search archived older chat messages"},
+    "analyze_image": {"params": ["prompt"], "desc": "Analyze an attached or replied image, video, GIF, or sticker via vision"},
+    "analyze_profile_photo": {"params": ["target?", "prompt?"], "desc": "Analyze a user's or group's profile photo via vision"},
+    "add_emoji_pack": {"params": ["pack"], "desc": "Import custom emojis from a Telegram emoji pack"},
+    "list_emojis": {"params": ["pack?"], "desc": "List saved custom emojis"},
+    "tag_emoji": {"params": ["ref", "meaning"], "desc": "Tag a saved custom emoji with a meaning"},
+    "delete_emoji": {"params": ["ref"], "desc": "Delete a saved custom emoji"},
+    "chat": {"params": ["reply?", "intent?", "reply_to_message_id?", "react_emoji?"], "desc": "Send a natural or rich formatted reply"},
+    "ignore": {"params": ["reason?"], "desc": "Stay silent when no response is needed"},
+}
+
+
+def build_actions_registry_seed() -> list[dict[str, Any]]:
+    from docs_lookup import CORE_METHODS
+    seed: list[dict[str, Any]] = []
+    for name, info in CORE_METHODS.items():
+        seed.append({
+            "action_name": name,
+            "category": "core_method",
+            "description": info.get("desc", ""),
+            "params": info.get("params", []),
+            "source": "docs_lookup.CORE_METHODS",
+            "enabled": True,
+        })
+    for name, info in CUSTOM_ACTIONS.items():
+        seed.append({
+            "action_name": name,
+            "category": "custom_action",
+            "description": info.get("desc", ""),
+            "params": info.get("params", []),
+            "source": "layer2.CUSTOM_ACTIONS",
+            "enabled": True,
+        })
+    return seed
+
+
 class Layer2Executor:
     """
     Layer 2 (3 Tasks):
@@ -760,13 +819,46 @@ class Layer2Executor:
             docs = search_bot_api_docs(query)
             for d in docs:
                 self.db.cache_method(d["method"], d.get("summary", ""), [], d.get("source_url", ""))
+                self.db.upsert_action(
+                    action_name=d["method"],
+                    category="discovered_method",
+                    description=str(d.get("summary", ""))[:300],
+                    params=[],
+                    source="auto_lookup",
+                    enabled=True,
+                    preserve_enabled=True,
+                )
             return {"ok": bool(docs), "action": action, "query": query, "docs": docs}
+
+        # Allow LLM to output a direct camelCase Bot API method name as `action` (Python resolves & executes it)
+        if action and action not in CUSTOM_ACTIONS and action != "tg_api" and action != "lookup_method" and action[0].islower() and any(c.isupper() for c in action):
+            decision = {"action": "tg_api", "method": action, "params": decision.get("params") if isinstance(decision.get("params"), dict) else {k: v for k, v in decision.items() if k != "action"}}
+            action = "tg_api"
 
         if action == "tg_api":
             method = str(decision.get("method") or "").strip()
             raw_params = dict(decision.get("params")) if isinstance(decision.get("params"), dict) else {}
             if not method:
                 return {"ok": False, "action": action, "error": "Missing Bot API method name."}
+            # Automatic Python-side lookup: save discovered methods to bot_methods_cache + actions_registry before executing
+            from docs_lookup import CORE_METHODS
+            if method not in CORE_METHODS and not self.db.get_action_registry_entry(method):
+                docs = search_bot_api_docs(method)
+                for d in docs:
+                    m_name = str(d.get("method") or "").strip()
+                    if not m_name:
+                        continue
+                    summary = str(d.get("summary") or "")
+                    self.db.cache_method(m_name, summary, [], str(d.get("source_url") or ""))
+                    self.db.upsert_action(
+                        action_name=m_name,
+                        category="discovered_method",
+                        description=summary[:300],
+                        params=[],
+                        source="auto_lookup",
+                        enabled=True,
+                        preserve_enabled=True,
+                    )
             ephemeral_sec = self._extract_ephemeral_seconds(decision, raw_params)
             resolved_params, err = self._resolve_params(method, raw_params, ctx)
             if err:
