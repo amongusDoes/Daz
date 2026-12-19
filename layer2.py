@@ -50,6 +50,7 @@ REACTION_FALLBACKS: dict[str, str] = {
 
 CUSTOM_ACTIONS: dict[str, dict[str, Any]] = {
     "multi": {"params": ["steps"], "desc": "Execute multiple actions sequentially"},
+    "batch": {"params": ["method", "count?", "from_message_id?", "message_ids?", "user_ids?", "include_bot?", "include_sender?", "exclude_current?", "filter_user_id?", "params?"], "desc": "Run any Telegram Bot API method across N recent messages or a list of message_ids/user_ids"},
     "remind": {"params": ["text", "ephemeral_user_id?"], "desc": "Send a reminder message"},
     "schedule_job": {"params": ["title", "delay_seconds?", "run_at?", "interval_seconds?", "task"], "desc": "Schedule a one-off or recurring job"},
     "list_jobs": {"params": [], "desc": "List active scheduled jobs"},
@@ -522,6 +523,185 @@ class Layer2Executor:
 
     def execute(self, decision: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         action = decision.get("action", "chat")
+
+        if action == "batch":
+            method = str(decision.get("method") or "").strip()
+            if not method:
+                return {"ok": False, "action": action, "error": "Missing Bot API method name for batch action."}
+            base_params = dict(decision.get("params")) if isinstance(decision.get("params"), dict) else {}
+            chat_id = ctx["chat_id"]
+            current_mid = ctx.get("current_message_id")
+            sender_id = ctx.get("sender_id")
+            bot_id = ctx.get("self_bot_id")
+
+            # Direct user_ids batch (e.g., ban/mute/promote multiple users)
+            raw_uids = decision.get("user_ids")
+            if isinstance(raw_uids, list) and raw_uids:
+                targets = [u for u in raw_uids[:100] if u is not None]
+                ok_count = 0
+                fail_count = 0
+                errors: list[str] = []
+                for uid in targets:
+                    p = dict(base_params)
+                    p["user_id"] = uid
+                    resolved, r_err = self._resolve_params(method, p, ctx)
+                    if r_err:
+                        fail_count += 1
+                        if len(errors) < 3:
+                            errors.append(r_err)
+                        continue
+                    r = self._call_telegram_api(method, resolved)
+                    if r.get("ok"):
+                        ok_count += 1
+                    else:
+                        fail_count += 1
+                        if len(errors) < 3:
+                            errors.append(str(r.get("error") or "failed"))
+                return {
+                    "ok": ok_count > 0,
+                    "action": action,
+                    "method": method,
+                    "requested": len(targets),
+                    "succeeded": ok_count,
+                    "failed": fail_count,
+                    "errors": errors,
+                }
+
+            # Resolve message_ids (explicit list or pulled from Neon recent_messages)
+            raw_mids = decision.get("message_ids")
+            if isinstance(raw_mids, list) and raw_mids:
+                mids = []
+                for m in raw_mids:
+                    if isinstance(m, int):
+                        mids.append(m)
+                    elif isinstance(m, str) and m.strip().lstrip("-").isdigit():
+                        mids.append(int(m.strip()))
+                mids = mids[:100]
+            else:
+                try:
+                    count = int(decision.get("count") or 0)
+                except (TypeError, ValueError):
+                    count = 0
+                count = max(1, min(count, 100))
+                include_bot = decision.get("include_bot", True)
+                include_sender = decision.get("include_sender", True)
+                exclude_current = decision.get("exclude_current", True)
+                from_mid = decision.get("from_message_id")
+                if isinstance(from_mid, str):
+                    fm_up = from_mid.strip().upper()
+                    if fm_up == "REPLY_MESSAGE" and ctx.get("reply_to_message"):
+                        from_mid = ctx["reply_to_message"].get("message_id")
+                    elif fm_up == "SELF_LAST_MESSAGE":
+                        from_mid = None
+                        for rm in reversed(self.db.get_recent_messages(chat_id, limit=50)):
+                            if rm.get("is_bot"):
+                                from_mid = rm["message_id"]
+                                break
+                    elif from_mid.strip().isdigit():
+                        from_mid = int(from_mid.strip())
+                    else:
+                        from_mid = None
+                filter_uid = decision.get("filter_user_id")
+                resolved_filter_uid: int | None = None
+                if filter_uid is not None and str(filter_uid).strip():
+                    fu_str = str(filter_uid).strip()
+                    fu_up = fu_str.upper()
+                    if fu_up == "SENDER" and isinstance(sender_id, int):
+                        resolved_filter_uid = sender_id
+                    elif fu_up == "SELF_BOT" and isinstance(bot_id, int):
+                        resolved_filter_uid = bot_id
+                    elif fu_up == "REPLY_USER" and ctx.get("reply_to_message"):
+                        resolved_filter_uid = ctx["reply_to_message"].get("user_id")
+                    elif fu_str.isdigit():
+                        resolved_filter_uid = int(fu_str)
+                    else:
+                        resolved_filter_uid = self._resolve_user_id(fu_str, chat_id)
+
+                recent = self.db.get_recent_messages(chat_id, limit=max(count * 4, 150))
+                candidates: list[int] = []
+                for rm in reversed(recent):
+                    mid = rm.get("message_id")
+                    if not isinstance(mid, int):
+                        continue
+                    if exclude_current and current_mid and mid == current_mid:
+                        continue
+                    if isinstance(from_mid, int) and mid > from_mid:
+                        continue
+                    is_b = bool(rm.get("is_bot"))
+                    uid = rm.get("user_id")
+                    if not include_bot and is_b:
+                        continue
+                    if not include_sender and isinstance(sender_id, int) and uid == sender_id:
+                        continue
+                    if resolved_filter_uid is not None and uid != resolved_filter_uid:
+                        continue
+                    candidates.append(mid)
+                    if len(candidates) >= count:
+                        break
+                mids = list(reversed(candidates))
+
+            if not mids:
+                return {"ok": False, "action": action, "method": method, "error": "No matching recent messages found to run the batch action on."}
+
+            # Fast native deleteMessages path for deleteMessage/deleteMessages, with per-message fallback
+            if method in ("deleteMessage", "deleteMessages"):
+                ok_count = 0
+                fail_count = 0
+                errors = []
+                for i in range(0, len(mids), 100):
+                    chunk = mids[i : i + 100]
+                    res = self._call_telegram_api("deleteMessages", {"chat_id": chat_id, "message_ids": chunk})
+                    if res.get("ok"):
+                        ok_count += len(chunk)
+                    else:
+                        for mid in chunk:
+                            r1 = self._call_telegram_api("deleteMessage", {"chat_id": chat_id, "message_id": mid})
+                            if r1.get("ok"):
+                                ok_count += 1
+                            else:
+                                fail_count += 1
+                                if len(errors) < 3:
+                                    errors.append(str(r1.get("error") or "delete failed"))
+                return {
+                    "ok": ok_count > 0,
+                    "action": action,
+                    "method": method,
+                    "requested": len(mids),
+                    "succeeded": ok_count,
+                    "failed": fail_count,
+                    "message_ids_range": [min(mids), max(mids)],
+                    "errors": errors,
+                }
+
+            # Generic per-message execution for any other Bot API method
+            ok_count = 0
+            fail_count = 0
+            errors = []
+            for mid in mids:
+                p = dict(base_params)
+                p["message_id"] = mid
+                resolved, r_err = self._resolve_params(method, p, ctx)
+                if r_err:
+                    fail_count += 1
+                    if len(errors) < 3:
+                        errors.append(r_err)
+                    continue
+                r = self._call_telegram_api(method, resolved)
+                if r.get("ok"):
+                    ok_count += 1
+                else:
+                    fail_count += 1
+                    if len(errors) < 3:
+                        errors.append(str(r.get("error") or "failed"))
+            return {
+                "ok": ok_count > 0,
+                "action": action,
+                "method": method,
+                "requested": len(mids),
+                "succeeded": ok_count,
+                "failed": fail_count,
+                "errors": errors,
+            }
 
         if action == "multi":
             steps = decision.get("steps")
