@@ -1070,7 +1070,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
 
 
 _RICH_TRIGGER_RE = re.compile(
-    r"(<details\b|<tg-reference\b|<tg-math\b|^\s*>>\s|^\s*>\s|^\s*\|.+\|.+\|\s*$|^\s*[-*]\s+\[[ xX]\]\s|^\s*#{1,3}\s+|^\s*[-*]\s+|^\s*\d+\.\s+)",
+    r"(<details\b|<tg-reference\b|<tg-math\b|\|\s*:?-{2,}:?\s*\||^\s*>>\s|^\s*>\s|^\s*\|.+\|.+\|\s*$|^\s*[-*]\s+\[[ xX]\]\s|^\s*#{1,3}\s+|^\s*[-*]\s+|^\s*\d+\.\s+)",
     re.MULTILINE,
 )
 
@@ -1082,9 +1082,20 @@ def _should_use_rich_message(text: str) -> bool:
     return bool(_RICH_TRIGGER_RE.search(s))
 
 
+def _normalize_inline_tables(text: str) -> str:
+    """Split single-line collapsed Markdown tables (`... | H1 | H2 | |---|---| | A | B |`) onto real rows."""
+    s = text or ""
+    if re.search(r"\|\s*:?-{2,}:?\s*\|", s):
+        # Insert newline before opening table pipe if preceded by plain intro text
+        s = re.sub(r"([^\n|])\s+(\|[^\n|]+\|[^\n]+\|\s*\|\s*:?-{2,})", r"\1\n\n\2", s)
+        # Split adjacent row boundaries `| |` onto separate lines
+        s = re.sub(r"\|\s+\|", "|\n|", s)
+    return s
+
+
 def _to_rich_markdown(text: str) -> str:
-    """Convert shorthand >> lines to native <details> collapsible blocks for sendRichMessage."""
-    lines = (text or "").splitlines()
+    """Normalize inline Markdown tables and convert >> lines to native <details> blocks for sendRichMessage."""
+    lines = _normalize_inline_tables(text).splitlines()
     out: list[str] = []
     i = 0
     while i < len(lines):
