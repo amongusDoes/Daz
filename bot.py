@@ -780,6 +780,23 @@ async def cmd_analyze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await msg.reply_text(markdown_to_telegram_html(analysis[:3900]), parse_mode=ParseMode.HTML)
 
 
+def _fmt_emoji_html(item: dict[str, Any]) -> str:
+    import html as _html
+    fb = _html.escape(str(item.get("fallback_emoji") or "✨"))
+    cid = str(item.get("custom_emoji_id") or "").strip()
+    if cid.isdigit():
+        return f'<tg-emoji emoji-id="{cid}">{fb}</tg-emoji>'
+    return fb
+
+
+def _fmt_tagged_line_html(item: dict[str, Any]) -> str:
+    import html as _html
+    desc_preview = (item.get("description") or "").replace("`", "").strip()[:60]
+    desc_html = f" <i>({_html.escape(desc_preview)})</i>" if desc_preview else ""
+    tag_html = _html.escape(str(item.get("tag") or "custom"))
+    return f"• <code>#{item['id']}</code> {_fmt_emoji_html(item)} → <b><code>{tag_html}</code></b>{desc_html}"
+
+
 async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not _is_authorized(update):
         return
@@ -843,11 +860,10 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not tagged:
             await update.message.reply_text("No emojis found to re-tag.")
             return
-        lines = [f"Re-tagged **{len(tagged)}** custom emoji(s):"]
+        lines = [f"Re-tagged <b>{len(tagged)}</b> custom emoji(s):"]
         for item in tagged[:25]:
-            desc_preview = (item.get("description") or "").replace("`", "").strip()[:60]
-            lines.append(f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**" + (f" _({desc_preview})_" if desc_preview else ""))
-        await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)), parse_mode=ParseMode.HTML)
+            lines.append(_fmt_tagged_line_html(item))
+        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
         return
 
     if sub in {"autotag", "vision", "visiontag"}:
@@ -867,13 +883,14 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not tagged:
             await update.message.reply_text("No untagged emojis left to tag.")
             return
-        lines = [f"Auto-tagged **{len(tagged)}** custom emoji(s):"]
+        lines = [f"Auto-tagged <b>{len(tagged)}</b> custom emoji(s):"]
         for item in tagged[:25]:
-            desc_preview = (item.get("description") or "").replace("`", "").strip()[:60]
-            lines.append(f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**" + (f" _({desc_preview})_" if desc_preview else ""))
+            lines.append(_fmt_tagged_line_html(item))
         if res.get("remaining", 0) > 0:
-            lines.append(f"\n{res['remaining']} untagged left. Run `/emoji autotag {pack_filter}` again for the next batch.")
-        await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)), parse_mode=ParseMode.HTML)
+            import html as _html
+            pf = _html.escape(pack_filter)
+            lines.append(f"\n{res['remaining']} untagged left. Run <code>/emoji autotag {pf}</code> again for the next batch.")
+        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
         return
 
     if sub == "tag" and len(args) >= 3:
@@ -887,9 +904,10 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not updated:
             await update.message.reply_text(f"Couldn't find custom emoji `#{ref}`.", parse_mode="Markdown")
             return
+        import html as _html
         await update.message.reply_text(
-            f"Tagged `#{updated['id']}` {updated['fallback_emoji']} as **`{updated['tag']}`**.",
-            parse_mode="Markdown",
+            f"Tagged <code>#{updated['id']}</code> {_fmt_emoji_html(updated)} as <b><code>{_html.escape(str(updated['tag']))}</code></b>.",
+            parse_mode=ParseMode.HTML,
         )
         return
 
