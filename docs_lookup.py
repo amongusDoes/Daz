@@ -19,6 +19,7 @@ DOCS_SEARCH_BASE = "https://docs-bot-ycm4.onrender.com/api/search?format=html&li
 # Curated core methods so Layer 1 stays tiny, accurate, and deterministic
 CORE_METHODS: dict[str, dict[str, Any]] = {
     "sendMessage": {"params": ["chat_id", "text", "reply_parameters?", "ephemeral_message_parameters?"], "desc": "Send a text message (use ephemeral_message_parameters: {receiver_user_id} for invisible user-only ephemeral msg)"},
+    "sendRichMessage": {"params": ["chat_id", "rich_message", "reply_parameters?", "ephemeral_message_parameters?"], "desc": "Send a native Telegram Bot API 10.1+ RichMessage with {markdown|html|blocks} (supports tables, <details> collapsibles, checklists, headings, quotes, <tg-reference>, math, up to 32k chars)"},
     "editMessageText": {"params": ["chat_id", "message_id", "text"], "desc": "Edit a message previously sent by the bot"},
     "pinChatMessage": {"params": ["chat_id", "message_id", "disable_notification?"], "desc": "Pin a message in a group/channel"},
     "unpinChatMessage": {"params": ["chat_id", "message_id?"], "desc": "Unpin a specific or latest pinned message"},

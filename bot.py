@@ -1068,6 +1068,39 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     return {"reply": reply}
 
 
+_RICH_TRIGGER_RE = re.compile(
+    r"(<details\b|<tg-reference\b|<tg-math\b|^\s*>>\s|^\s*>\s|^\s*\|.+\|.+\|\s*$|^\s*[-*]\s+\[[ xX]\]\s|^\s*#{1,3}\s+|^\s*[-*]\s+|^\s*\d+\.\s+)",
+    re.MULTILINE,
+)
+
+
+def _should_use_rich_message(text: str) -> bool:
+    s = text or ""
+    if len(s) > 260:
+        return True
+    return bool(_RICH_TRIGGER_RE.search(s))
+
+
+def _to_rich_markdown(text: str) -> str:
+    """Convert shorthand >> lines to native <details> collapsible blocks for sendRichMessage."""
+    lines = (text or "").splitlines()
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith(">> ") or stripped == ">>":
+            block = []
+            while i < len(lines) and (lines[i].strip().startswith(">> ") or lines[i].strip() == ">>"):
+                s = lines[i].strip()
+                block.append(s[3:] if s.startswith(">> ") else "")
+                i += 1
+            out.append("<details><summary>Details</summary>\n" + "\n".join(block) + "\n</details>")
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.effective_message
     chat = update.effective_chat
@@ -1273,6 +1306,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                         first_sent = sent
             if first_sent is None:
                 return
+        if _should_use_rich_message(reply) and len(reply) <= 32000:
+            rich_md = _to_rich_markdown(db.resolve_custom_emojis_in_text(reply))
+            rich_res = await asyncio.to_thread(
+                executor._call_telegram_api,
+                "sendRichMessage",
+                {
+                    "chat_id": chat.id,
+                    "reply_parameters": {"message_id": target_reply_id},
+                    "rich_message": {"markdown": rich_md},
+                },
+            )
+            if rich_res.get("ok"):
+                r_msg_id = (rich_res.get("result") or {}).get("message_id")
+                if r_msg_id:
+                    db.link_bot_reply(chat.id, target_reply_id, r_msg_id)
+                return
+            logger.info("sendRichMessage unavailable/rejected (%s), falling back to HTML sendMessage", rich_res.get("description"))
+
         for i in range(0, len(reply), TELEGRAM_MAX_LEN):
             chunk = reply[i : i + TELEGRAM_MAX_LEN]
             try:
