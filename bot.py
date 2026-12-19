@@ -289,36 +289,51 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
         "recent_messages": recent_summary,
         "pending_join_requests": pending_joins[:5],
     }
-    # Dynamically serialize the FULL Telegram reply_to_message object (zero hardcoding:
-    # exposes message_id, file_ids, custom_emoji_ids, entities, stickers, forwards, polls, etc.)
-    if reply_msg:
-        def _compact_tg_obj(obj: Any, depth: int = 0) -> Any:
-            if depth > 6:
-                return None
-            if isinstance(obj, dict):
-                out: dict[str, Any] = {}
-                for k, v in obj.items():
-                    if v is None or v == "" or v == [] or v == {}:
-                        continue
-                    if k == "photo" and isinstance(v, list) and v:
-                        # Keep only the highest-resolution photo entry (preserves file_id, file_unique_id, dims)
-                        v = [v[-1]]
-                    cleaned = _compact_tg_obj(v, depth + 1)
-                    if cleaned is not None and cleaned != "" and cleaned != [] and cleaned != {}:
-                        out[k] = cleaned
-                return out
-            if isinstance(obj, list):
-                return [_compact_tg_obj(x, depth + 1) for x in obj[:25]]
-            if isinstance(obj, str) and len(obj) > 500:
-                return obj[:500] + "..."
-            return obj
+    # Dynamically serialize the FULL Telegram reply_to_message & extra current_message fields (zero hardcoding)
+    def _compact_tg_obj(obj: Any, depth: int = 0) -> Any:
+        if depth > 6:
+            return None
+        if isinstance(obj, dict):
+            out: dict[str, Any] = {}
+            for k, v in obj.items():
+                if v is None or v == "" or v == [] or v == {}:
+                    continue
+                if k == "photo" and isinstance(v, list) and v:
+                    v = [v[-1]]
+                cleaned = _compact_tg_obj(v, depth + 1)
+                if cleaned is not None and cleaned != "" and cleaned != [] and cleaned != {}:
+                    out[k] = cleaned
+            return out
+        if isinstance(obj, list):
+            return [_compact_tg_obj(x, depth + 1) for x in obj[:25]]
+        if isinstance(obj, str) and len(obj) > 500:
+            return obj[:500] + "..."
+        return obj
 
+    if reply_msg:
         try:
             raw_reply = reply_msg.to_dict() if hasattr(reply_msg, "to_dict") else {}
             if isinstance(raw_reply, dict) and raw_reply:
                 snap["reply_to_message"] = _compact_tg_obj(raw_reply)
         except Exception as exc:
             logger.debug("Could not serialize reply_to_message dynamically: %s", exc)
+
+    if msg:
+        try:
+            raw_cur = msg.to_dict() if hasattr(msg, "to_dict") else {}
+            if isinstance(raw_cur, dict):
+                # Strip keys already represented at top level of snap so context stays lean
+                extra_cur = {
+                    k: v
+                    for k, v in raw_cur.items()
+                    if k not in ("message_id", "chat", "from", "date", "text", "reply_to_message")
+                }
+                if extra_cur:
+                    compacted_cur = _compact_tg_obj(extra_cur)
+                    if compacted_cur:
+                        snap["current_message_meta"] = compacted_cur
+        except Exception as exc:
+            logger.debug("Could not serialize current_message metadata: %s", exc)
 
     if reply_msg and chat:
         reply_reacts = db.get_message_reactions(chat.id, reply_msg.message_id)
