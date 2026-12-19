@@ -27,6 +27,7 @@ from layer1 import build_layer1_prompt, call_llm, distill_emoji_tag, format_chat
 from layer2 import Layer2Executor
 from learning import apply_draft_to_memories, distill_conversation_to_draft, format_draft_for_review
 from retrieval import filter_dynamic_items, score_text, select_relevant_memories, select_relevant_messages
+from routing_guards import repair_false_refusal_decision, strip_poisoned_refusals
 
 load_dotenv()
 
@@ -932,9 +933,11 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     sender_label = ctx_snapshot.get("sender_name") or ctx_snapshot.get("sender_username") or "User"
     user_role = f"User ({sender_label})" if ctx_snapshot.get("chat_type") in ("group", "supergroup") else "User" 
 
-    prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories, custom_emojis=custom_emojis)
+    router_history = strip_poisoned_refusals(history)
+    prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, router_history, memories=memories, custom_emojis=custom_emojis)
     raw_decision = call_llm(ROUTER_AI_BASE_URL, prompt, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
     decision = parse_json_decision(raw_decision)
+    decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
     logger.info(
         "Layer1 decision action=%s method=%s addressed=%s router=%s reason=%s",
         decision.get("action"),
@@ -952,6 +955,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             prompt2 = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories, extra_docs=docs, custom_emojis=custom_emojis)
             raw2 = call_llm(ROUTER_AI_BASE_URL, prompt2, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
             decision = parse_json_decision(raw2)
+            decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
         else:
             return {"reply": f"I couldn't find a Bot API method matching '{decision.get('query', '')}'."}
 
