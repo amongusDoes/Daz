@@ -686,7 +686,7 @@ def format_chat_reply(
         "1. Be smooth, natural, concise, and human-like. Match the user's language (English/Hinglish) and learned style rules below.\n"
         "2. Answer ONLY what was just asked. Do NOT bring back old unrelated topics or list what you can do.\n"
         "3. Never output JSON braces, quotes, or meta commentary like 'Wait—' or 'Let me check'.\n"
-        "4. Use Telegram rich formatting cleanly WHEN it helps readability (`**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, `> quote`, `` `code` ``, ```code blocks```) — keep plain casual 1-liners simple.\n"
+        "4. Use rich Telegram formatting naturally whenever a reply has structure, details, comparisons, steps, or multiple points: `>> line` (collapsible/expandable quote for extra details or long notes), `> line` (quote/callout), Markdown tables (`| Col | Col |`), checkboxes (`- [x]` / `- [ ]`), bullet/numbered lists (`- item`, `1. item`), references/links (`[Title](https://...)`, `[Name](tg://user?id=<id>)`), `**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, `` `code` ``, and ```code blocks```. Keep tiny 1-line casual replies simple.\n"
         f"{_format_custom_emojis_block(custom_emojis)}"
         f"STYLE & RULES:\n{mem_block}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
@@ -739,7 +739,7 @@ def format_execution_reply(
         "2. NEVER mention raw `message_id` numbers (e.g. 'message 1601') in your reply.\n"
         "3. If `method` was `setMessageReaction`, respond naturally to the conversation or give a brief, warm acknowledgement without announcing 'Set reaction on message <id>'.\n"
         "4. If the action was `create_trigger`, `edit_trigger`, `schedule_job`, `cancel_job`, `delete_trigger`, `remember`, `forget`, `set_chat_mode`, or another setup/action with no list to display (pin, delete, ban, save), write ONE short, casual, natural sentence confirming it (e.g. \"Got it, I'll auto-approve @user's join requests.\"). NEVER include raw `trigger_id`, `job_id`, `user_id`, `event_type`, or internal `title` strings unless the user asked for IDs or ran `list_jobs`/`list_triggers`.\n"
-        "5. Do NOT invent any details, usernames, or IDs not present in the JSON result. Use rich Telegram formatting (`**bold**`, `> quote`, `` `code` ``, `||spoiler||`) only when it makes lists/results cleaner.\n"
+        "5. Do NOT invent any details, usernames, or IDs not present in the JSON result. Use rich Telegram formatting naturally on structured/multi-item results: `>> collapsible quote` (for long details/extra info), `> quote`, Markdown tables (`| Col | Col |`), checkboxes (`- [x]` / `- [ ]`), lists (`- item`, `1. item`), clickable references (`[Name](tg://user?id=<id>)`, `[Title](https://...)`), `**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, and `` `code` ``.\n"
         f"{_format_custom_emojis_block(custom_emojis)}\n"
         f"User request: {user_text}\n"
         f"Layer 2 result: {json.dumps(compact_res, ensure_ascii=False)[:3500]}\n"
@@ -764,26 +764,84 @@ def markdown_to_telegram_html(text: str) -> str:
         return tok
     raw = re.sub(r'<tg-emoji\s+emoji-id="\d+">.*?</tg-emoji>', _stash_emoji, raw)
 
-    # Convert leading quote / expandable quote lines before escaping
+    # Convert block-level markdown (collapsible quotes, quotes, tables, checkboxes, bullets) before escaping
     lines = raw.splitlines()
     out_lines: list[str] = []
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.startswith(">> "):
+        stripped = line.strip()
+
+        # Collapsible / expandable blockquote (>> )
+        if stripped.startswith(">> ") or stripped == ">>":
             block = []
-            while i < len(lines) and lines[i].startswith(">> "):
-                block.append(html.escape(lines[i][3:], quote=False))
+            while i < len(lines) and (lines[i].strip().startswith(">> ") or lines[i].strip() == ">>"):
+                s = lines[i].strip()
+                block.append(html.escape(s[3:] if s.startswith(">> ") else "", quote=False))
                 i += 1
             out_lines.append("<blockquote expandable>" + "\n".join(block) + "</blockquote>")
             continue
-        if line.startswith("> "):
+
+        # Regular blockquote (> )
+        if stripped.startswith("> ") or stripped == ">":
             block = []
-            while i < len(lines) and lines[i].startswith("> "):
-                block.append(html.escape(lines[i][2:], quote=False))
+            while i < len(lines) and (lines[i].strip().startswith("> ") or lines[i].strip() == ">"):
+                s = lines[i].strip()
+                block.append(html.escape(s[2:] if s.startswith("> ") else "", quote=False))
                 i += 1
             out_lines.append("<blockquote>" + "\n".join(block) + "</blockquote>")
             continue
+
+        # Markdown table (| a | b |) -> crisp monospace <pre> table
+        if stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 3:
+            tbl_lines = []
+            while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().endswith("|"):
+                tbl_lines.append(lines[i].strip())
+                i += 1
+            rows: list[list[str]] = []
+            for tl in tbl_lines:
+                cells = [c.strip() for c in tl.strip("|").split("|")]
+                if cells and all(re.fullmatch(r":?-+:?", c.replace(" ", "")) for c in cells):
+                    continue
+                rows.append(cells)
+            if rows:
+                ncols = max(len(r) for r in rows)
+                for r in rows:
+                    while len(r) < ncols:
+                        r.append("")
+                widths = [max(len(r[c]) for r in rows) for c in range(ncols)]
+                rendered = []
+                for idx_r, r in enumerate(rows):
+                    rendered.append(" | ".join(r[c].ljust(widths[c]) for c in range(ncols)))
+                    if idx_r == 0 and len(rows) > 1:
+                        rendered.append("-+-".join("-" * widths[c] for c in range(ncols)))
+                out_lines.append("<pre>" + html.escape("\n".join(rendered), quote=False) + "</pre>")
+            continue
+
+        # Checkboxes (- [x] / - [ ])
+        m_chk = re.match(r"^(\s*)[-*]\s+\[([ xX])\]\s+(.*)$", line)
+        if m_chk:
+            indent, state, body = m_chk.groups()
+            box = "✅" if state.lower() == "x" else "⬜"
+            out_lines.append(f"{indent}{box} " + html.escape(body, quote=False))
+            i += 1
+            continue
+
+        # Bullet lists (- item / * item)
+        m_bul = re.match(r"^(\s*)[-*]\s+(.*)$", line)
+        if m_bul:
+            indent, body = m_bul.groups()
+            out_lines.append(f"{indent}• " + html.escape(body, quote=False))
+            i += 1
+            continue
+
+        # Markdown headings (# / ## / ###) -> bold line
+        m_hdr = re.match(r"^#{1,3}\s+(.*)$", stripped)
+        if m_hdr:
+            out_lines.append("<b>" + html.escape(m_hdr.group(1), quote=False) + "</b>")
+            i += 1
+            continue
+
         out_lines.append(html.escape(line, quote=False))
         i += 1
     escaped = "\n".join(out_lines)
@@ -801,8 +859,9 @@ def markdown_to_telegram_html(text: str) -> str:
     escaped = re.sub(r"__(.+?)__", r"<b>\1</b>", escaped, flags=re.DOTALL)
     escaped = re.sub(r"~~(.+?)~~", r"<s>\1</s>", escaped, flags=re.DOTALL)
     escaped = re.sub(r"\|\|(.+?)\|\|", r"<tg-spoiler>\1</tg-spoiler>", escaped, flags=re.DOTALL)
-    # Single-asterisk italic without matching list bullets
+    # Single-asterisk and underscore italic without matching identifiers
     escaped = re.sub(r"(?<!\w)\*([^\s*][^*\n]*?[^\s*]|[^\s*])\*(?!\w)", r"<i>\1</i>", escaped)
+    escaped = re.sub(r"(?<!\w)_([^\s_][^_\n]*?[^\s_]|[^\s_])_(?!\w)", r"<i>\1</i>", escaped)
     # Fix occasional LLM punctuation typo like tg,// or https,//
     escaped = re.sub(r"\b(tg|https?),//", r"\1://", escaped)
     escaped = re.sub(r"\[([^\]]+)\]\(((?:https?|tg)://[^)\s]+)\)", r'<a href="\2">\1</a>', escaped)
