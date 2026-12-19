@@ -50,7 +50,7 @@ REACTION_FALLBACKS: dict[str, str] = {
 
 CUSTOM_ACTIONS: dict[str, dict[str, Any]] = {
     "multi": {"params": ["steps"], "desc": "Execute multiple actions sequentially"},
-    "batch": {"params": ["method", "count?", "from_message_id?", "message_ids?", "user_ids?", "include_bot?", "include_sender?", "exclude_current?", "filter_user_id?", "params?"], "desc": "Run any Telegram Bot API method across N recent messages or a list of message_ids/user_ids"},
+    "batch": {"params": ["method", "count?", "start_message_id?", "end_message_id?", "from_message_id?", "message_ids?", "user_ids?", "include_bot?", "include_sender?", "exclude_current?", "filter_user_id?", "params?"], "desc": "Run any Telegram Bot API method across ANY range (start_message_id..end_message_id), ANY count of recent messages (up to 500 in 100-chunks), or explicit message_ids/user_ids"},
     "remind": {"params": ["text", "ephemeral_user_id?"], "desc": "Send a reminder message"},
     "schedule_job": {"params": ["title", "delay_seconds?", "run_at?", "interval_seconds?", "task"], "desc": "Schedule a one-off or recurring job"},
     "list_jobs": {"params": [], "desc": "List active scheduled jobs"},
@@ -567,78 +567,139 @@ class Layer2Executor:
                     "errors": errors,
                 }
 
-            # Resolve message_ids (explicit list or pulled from Neon recent_messages)
+            # Helper to resolve symbolic message ID references dynamically
+            def _resolve_mid_ref(val: Any) -> int | None:
+                if val is None:
+                    return None
+                if isinstance(val, int) and not isinstance(val, bool):
+                    return val
+                if isinstance(val, str):
+                    s = val.strip()
+                    if not s:
+                        return None
+                    if s.isdigit():
+                        return int(s)
+                    up = s.upper()
+                    if up == "REPLY_MESSAGE":
+                        return ctx.get("reply_message_id") or (ctx.get("reply_to_message") or {}).get("message_id")
+                    if up == "CURRENT_MESSAGE":
+                        return current_mid
+                    if up == "PREVIOUS_MESSAGE":
+                        return ctx.get("previous_message_id")
+                    if up == "MY_PREVIOUS_MESSAGE":
+                        return ctx.get("previous_user_message_id")
+                    if up == "LAST_TARGET_MESSAGE":
+                        return ctx.get("last_target_message_id")
+                    if up == "SELF_LAST_MESSAGE":
+                        for rm in reversed(self.db.get_recent_messages(chat_id, limit=80)):
+                            if rm.get("is_bot"):
+                                return rm["message_id"]
+                        return None
+                return None
+
+            # Resolve message_ids: explicit list > dynamic start..end range > recent_messages (+ sequential ID fallback for deletes)
             raw_mids = decision.get("message_ids")
+            start_mid = _resolve_mid_ref(decision.get("start_message_id"))
+            end_mid = _resolve_mid_ref(decision.get("end_message_id"))
+            from_mid = _resolve_mid_ref(decision.get("from_message_id"))
+            include_bot = decision.get("include_bot", True)
+            include_sender = decision.get("include_sender", True)
+            exclude_current = decision.get("exclude_current", True)
+
+            filter_uid = decision.get("filter_user_id")
+            resolved_filter_uid: int | None = None
+            if filter_uid is not None and str(filter_uid).strip():
+                fu_str = str(filter_uid).strip()
+                fu_up = fu_str.upper()
+                if fu_up == "SENDER" and isinstance(sender_id, int):
+                    resolved_filter_uid = sender_id
+                elif fu_up == "SELF_BOT" and isinstance(bot_id, int):
+                    resolved_filter_uid = bot_id
+                elif fu_up == "REPLY_USER":
+                    resolved_filter_uid = (
+                        ctx.get("reply_user_id")
+                        or ((ctx.get("reply_to_message") or {}).get("from") or {}).get("id")
+                    )
+                elif fu_str.isdigit():
+                    resolved_filter_uid = int(fu_str)
+                else:
+                    resolved_filter_uid = self._resolve_user_id(fu_str, chat_id)
+
             if isinstance(raw_mids, list) and raw_mids:
                 mids = []
                 for m in raw_mids:
-                    if isinstance(m, int):
+                    if isinstance(m, int) and not isinstance(m, bool):
                         mids.append(m)
                     elif isinstance(m, str) and m.strip().lstrip("-").isdigit():
                         mids.append(int(m.strip()))
-                mids = mids[:100]
+                mids = sorted(set(mids))[:500]
+            elif start_mid is not None or end_mid is not None:
+                lo_raw = start_mid if start_mid is not None else (end_mid - max(1, min(int(decision.get("count") or 10), 500)) + 1)
+                hi_raw = end_mid if end_mid is not None else (from_mid if from_mid is not None else (current_mid - 1 if exclude_current and current_mid else current_mid))
+                if hi_raw is None:
+                    hi_raw = lo_raw
+                lo, hi = min(lo_raw, hi_raw), max(lo_raw, hi_raw)
+                # Cap range width safely at 500 IDs
+                if (hi - lo + 1) > 500:
+                    lo = hi - 499
+                if include_bot and include_sender and resolved_filter_uid is None:
+                    # Pure dynamic sequential range: deletes even unrecorded/older/bot messages cleanly
+                    mids = [mid for mid in range(lo, hi + 1) if not (exclude_current and current_mid and mid == current_mid)]
+                else:
+                    recent = self.db.get_recent_messages(chat_id, limit=max((hi - lo + 1) * 2, 200))
+                    mids = []
+                    for rm in recent:
+                        mid = rm.get("message_id")
+                        if not isinstance(mid, int) or mid < lo or mid > hi:
+                            continue
+                        if exclude_current and current_mid and mid == current_mid:
+                            continue
+                        if not include_bot and bool(rm.get("is_bot")):
+                            continue
+                        if not include_sender and isinstance(sender_id, int) and rm.get("user_id") == sender_id:
+                            continue
+                        if resolved_filter_uid is not None and rm.get("user_id") != resolved_filter_uid:
+                            continue
+                        mids.append(mid)
+                    mids = sorted(set(mids))[:500]
             else:
                 try:
                     count = int(decision.get("count") or 0)
                 except (TypeError, ValueError):
                     count = 0
-                count = max(1, min(count, 100))
-                include_bot = decision.get("include_bot", True)
-                include_sender = decision.get("include_sender", True)
-                exclude_current = decision.get("exclude_current", True)
-                from_mid = decision.get("from_message_id")
-                if isinstance(from_mid, str):
-                    fm_up = from_mid.strip().upper()
-                    if fm_up == "REPLY_MESSAGE" and ctx.get("reply_to_message"):
-                        from_mid = ctx["reply_to_message"].get("message_id")
-                    elif fm_up == "SELF_LAST_MESSAGE":
-                        from_mid = None
-                        for rm in reversed(self.db.get_recent_messages(chat_id, limit=50)):
-                            if rm.get("is_bot"):
-                                from_mid = rm["message_id"]
-                                break
-                    elif from_mid.strip().isdigit():
-                        from_mid = int(from_mid.strip())
+                count = max(1, min(count, 500))
+                if include_bot and include_sender and resolved_filter_uid is None and method in ("deleteMessage", "deleteMessages"):
+                    # Direct sequential ID range for unfiltered deletes — guarantees BOTH user & bot msgs
+                    # (and any messages missing from recent_messages) are included cleanly
+                    anchor = from_mid if from_mid is not None else ((current_mid - 1) if (exclude_current and current_mid) else current_mid)
+                    if isinstance(anchor, int) and anchor >= 1:
+                        lo = max(1, anchor - count + 1)
+                        mids = [mid for mid in range(lo, anchor + 1) if not (exclude_current and current_mid and mid == current_mid)]
                     else:
-                        from_mid = None
-                filter_uid = decision.get("filter_user_id")
-                resolved_filter_uid: int | None = None
-                if filter_uid is not None and str(filter_uid).strip():
-                    fu_str = str(filter_uid).strip()
-                    fu_up = fu_str.upper()
-                    if fu_up == "SENDER" and isinstance(sender_id, int):
-                        resolved_filter_uid = sender_id
-                    elif fu_up == "SELF_BOT" and isinstance(bot_id, int):
-                        resolved_filter_uid = bot_id
-                    elif fu_up == "REPLY_USER" and ctx.get("reply_to_message"):
-                        resolved_filter_uid = ctx["reply_to_message"].get("user_id")
-                    elif fu_str.isdigit():
-                        resolved_filter_uid = int(fu_str)
-                    else:
-                        resolved_filter_uid = self._resolve_user_id(fu_str, chat_id)
-
-                recent = self.db.get_recent_messages(chat_id, limit=max(count * 4, 150))
-                candidates: list[int] = []
-                for rm in reversed(recent):
-                    mid = rm.get("message_id")
-                    if not isinstance(mid, int):
-                        continue
-                    if exclude_current and current_mid and mid == current_mid:
-                        continue
-                    if isinstance(from_mid, int) and mid > from_mid:
-                        continue
-                    is_b = bool(rm.get("is_bot"))
-                    uid = rm.get("user_id")
-                    if not include_bot and is_b:
-                        continue
-                    if not include_sender and isinstance(sender_id, int) and uid == sender_id:
-                        continue
-                    if resolved_filter_uid is not None and uid != resolved_filter_uid:
-                        continue
-                    candidates.append(mid)
-                    if len(candidates) >= count:
-                        break
-                mids = list(reversed(candidates))
+                        mids = []
+                else:
+                    recent = self.db.get_recent_messages(chat_id, limit=max(count * 4, 250))
+                    candidates: list[int] = []
+                    for rm in reversed(recent):
+                        mid = rm.get("message_id")
+                        if not isinstance(mid, int):
+                            continue
+                        if exclude_current and current_mid and mid == current_mid:
+                            continue
+                        if isinstance(from_mid, int) and mid > from_mid:
+                            continue
+                        is_b = bool(rm.get("is_bot"))
+                        uid = rm.get("user_id")
+                        if not include_bot and is_b:
+                            continue
+                        if not include_sender and isinstance(sender_id, int) and uid == sender_id:
+                            continue
+                        if resolved_filter_uid is not None and uid != resolved_filter_uid:
+                            continue
+                        candidates.append(mid)
+                        if len(candidates) >= count:
+                            break
+                    mids = list(reversed(candidates))
 
             if not mids:
                 return {"ok": False, "action": action, "method": method, "error": "No matching recent messages found to run the batch action on."}
