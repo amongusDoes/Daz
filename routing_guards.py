@@ -152,6 +152,7 @@ _ACTION_INTENT_RULES: list[tuple[re.Pattern[str], list[str]]] = [
     (re.compile(r"\binvite\s*link\b", re.I), ["createChatInviteLink"]),
     (re.compile(r"\bpoll\b", re.I), ["sendPoll"]),
     (re.compile(r"\b(?:react|reaction)\b", re.I), ["setMessageReaction", "get_reactions"]),
+    (re.compile(r"\b(?:purge|clear|clean|delete\s+\d+|mass\s+\w+|bulk\s+\w+|all\s+\d+\s+messages|last\s+\d+\s+messages)\b", re.I), ["batch"]),
     (re.compile(r"\b(?:delete\s+(?:this|that|message)|remove\s+message)\b", re.I), ["deleteMessage"]),
     (re.compile(r"\b(?:edit\s+(?:this|that|message|your\s+message))\b", re.I), ["editMessageText"]),
     (re.compile(r"\b(?:table|collapsible|details|checklist|checkbox|rich\s*message)\b", re.I), ["sendRichMessage", "chat"]),
