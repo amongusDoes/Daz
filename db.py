@@ -37,6 +37,9 @@ class Database:
         self._saved_commands_cache: list[dict[str, Any]] | None = None
         self._triggers_cache: dict[int, list[dict[str, Any]]] = {}
         self._settings_cache: dict[int, dict[str, Any]] = {}
+        self._registry_cache: dict[bool, tuple[float, list[dict[str, Any]]]] = {}
+        self._prompt_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
+        self._registry_ttl_seconds = 30.0
         self._init_schema()
 
     def _connect(self) -> Any:
@@ -813,6 +816,7 @@ class Database:
                 en_val,
             ),
         )
+        self._registry_cache.clear()
 
     def sync_actions_registry(self, actions: list[dict[str, Any]]) -> int:
         count = 0
@@ -833,6 +837,10 @@ class Database:
         return count
 
     def list_actions_registry(self, enabled_only: bool = True) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        cached = self._registry_cache.get(enabled_only)
+        if cached and (now - cached[0]) < self._registry_ttl_seconds:
+            return cached[1]
         if enabled_only:
             cond = "WHERE enabled = TRUE" if self._use_pg else "WHERE enabled = 1"
         else:
@@ -850,6 +858,7 @@ class Database:
             except Exception:
                 d["params"] = []
             out.append(d)
+        self._registry_cache[enabled_only] = (now, out)
         return out
 
     def get_action_registry_entry(self, action_name: str) -> dict[str, Any] | None:
@@ -877,6 +886,10 @@ class Database:
         ptype = (prompt_type or "").strip().lower()
         if not ptype:
             return None
+        now = time.monotonic()
+        cached = self._prompt_cache.get(ptype)
+        if cached and (now - cached[0]) < self._registry_ttl_seconds:
+            return cached[1]
         ph = self._ph()
         active_expr = "is_active = TRUE" if self._use_pg else "is_active = 1"
         row = self._execute(
@@ -884,7 +897,9 @@ class Database:
             (ptype,),
             fetch="one",
         )
-        return dict(row) if row else None
+        res = dict(row) if row else None
+        self._prompt_cache[ptype] = (now, res)
+        return res
 
     def sync_prompt_version(self, prompt_type: str, content: str) -> dict[str, Any]:
         import hashlib as _hashlib
@@ -914,13 +929,15 @@ class Database:
             """,
             (ptype, next_v, body, digest, true_val),
         )
-        return {
+        result = {
             "prompt_type": ptype,
             "version": next_v,
             "content": body,
             "content_hash": digest,
             "is_active": True,
         }
+        self._prompt_cache[ptype] = (time.monotonic(), result)
+        return result
 
     # --- Chat History ---
     def append_chat_history(self, chat_id: int, role: str, content: str) -> None:
