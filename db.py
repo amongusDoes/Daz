@@ -283,6 +283,29 @@ class Database:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS actions_registry (
+                    action_name TEXT PRIMARY KEY,
+                    category TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    params_json TEXT NOT NULL DEFAULT '[]',
+                    source TEXT NOT NULL DEFAULT 'sync',
+                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS prompt_versions (
+                    id BIGSERIAL PRIMARY KEY,
+                    prompt_type TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (prompt_type, version)
+                );
+                """,
             ]
         else:
             ddl = [
@@ -461,6 +484,29 @@ class Database:
                     content TEXT NOT NULL,
                     message_id INTEGER,
                     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS actions_registry (
+                    action_name TEXT PRIMARY KEY,
+                    category TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    params_json TEXT NOT NULL DEFAULT '[]',
+                    source TEXT NOT NULL DEFAULT 'sync',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS prompt_versions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    prompt_type TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (prompt_type, version)
                 );
                 """,
             ]
@@ -728,6 +774,153 @@ class Database:
             "SELECT method_name, summary, params_json, source_url FROM bot_methods_cache ORDER BY method_name ASC",
             fetch="all",
         )
+
+    # --- Actions Registry (Single Source of Truth) ---
+    def upsert_action(
+        self,
+        action_name: str,
+        category: str,
+        description: str = "",
+        params: list[str] | None = None,
+        source: str = "sync",
+        enabled: bool = True,
+        preserve_enabled: bool = True,
+    ) -> None:
+        name = (action_name or "").strip()
+        if not name:
+            return
+        ph = self._ph()
+        en_val = bool(enabled) if self._use_pg else (1 if enabled else 0)
+        enabled_update = "enabled = actions_registry.enabled," if preserve_enabled else "enabled = EXCLUDED.enabled,"
+        self._execute(
+            f"""
+            INSERT INTO actions_registry (action_name, category, description, params_json, source, enabled)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+            ON CONFLICT (action_name) DO UPDATE SET
+                category = EXCLUDED.category,
+                description = CASE WHEN EXCLUDED.description <> '' THEN EXCLUDED.description ELSE actions_registry.description END,
+                params_json = CASE WHEN EXCLUDED.params_json <> '[]' THEN EXCLUDED.params_json ELSE actions_registry.params_json END,
+                source = EXCLUDED.source,
+                {enabled_update}
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                name,
+                (category or "custom_action").strip(),
+                (description or "").strip(),
+                json.dumps(params or [], ensure_ascii=False),
+                (source or "sync").strip(),
+                en_val,
+            ),
+        )
+
+    def sync_actions_registry(self, actions: list[dict[str, Any]]) -> int:
+        count = 0
+        for item in actions:
+            name = str(item.get("action_name") or "").strip()
+            if not name:
+                continue
+            self.upsert_action(
+                action_name=name,
+                category=str(item.get("category") or "custom_action"),
+                description=str(item.get("description") or ""),
+                params=list(item.get("params") or []),
+                source=str(item.get("source") or "sync"),
+                enabled=bool(item.get("enabled", True)),
+                preserve_enabled=True,
+            )
+            count += 1
+        return count
+
+    def list_actions_registry(self, enabled_only: bool = True) -> list[dict[str, Any]]:
+        if enabled_only:
+            cond = "WHERE enabled = TRUE" if self._use_pg else "WHERE enabled = 1"
+        else:
+            cond = ""
+        rows = self._execute(
+            f"SELECT action_name, category, description, params_json, source, enabled, updated_at FROM actions_registry {cond} ORDER BY category ASC, action_name ASC",
+            fetch="all",
+        ) or []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["enabled"] = bool(d.get("enabled"))
+            try:
+                d["params"] = json.loads(d.get("params_json") or "[]")
+            except Exception:
+                d["params"] = []
+            out.append(d)
+        return out
+
+    def get_action_registry_entry(self, action_name: str) -> dict[str, Any] | None:
+        name = (action_name or "").strip()
+        if not name:
+            return None
+        ph = self._ph()
+        row = self._execute(
+            f"SELECT action_name, category, description, params_json, source, enabled, updated_at FROM actions_registry WHERE action_name = {ph}",
+            (name,),
+            fetch="one",
+        )
+        if not row:
+            return None
+        d = dict(row)
+        d["enabled"] = bool(d.get("enabled"))
+        try:
+            d["params"] = json.loads(d.get("params_json") or "[]")
+        except Exception:
+            d["params"] = []
+        return d
+
+    # --- Versioned System Prompts (CORE & SKILLS kept separate) ---
+    def get_active_prompt(self, prompt_type: str) -> dict[str, Any] | None:
+        ptype = (prompt_type or "").strip().lower()
+        if not ptype:
+            return None
+        ph = self._ph()
+        active_expr = "is_active = TRUE" if self._use_pg else "is_active = 1"
+        row = self._execute(
+            f"SELECT id, prompt_type, version, content, content_hash, is_active, created_at FROM prompt_versions WHERE prompt_type = {ph} AND {active_expr} ORDER BY version DESC LIMIT 1",
+            (ptype,),
+            fetch="one",
+        )
+        return dict(row) if row else None
+
+    def sync_prompt_version(self, prompt_type: str, content: str) -> dict[str, Any]:
+        import hashlib as _hashlib
+        ptype = (prompt_type or "").strip().lower()
+        body = (content or "").strip()
+        digest = _hashlib.sha256(body.encode("utf-8")).hexdigest()
+        current = self.get_active_prompt(ptype)
+        if current and current.get("content_hash") == digest:
+            return current
+        ph = self._ph()
+        max_row = self._execute(
+            f"SELECT COALESCE(MAX(version), 0) AS max_v FROM prompt_versions WHERE prompt_type = {ph}",
+            (ptype,),
+            fetch="one",
+        )
+        next_v = int((max_row or {}).get("max_v") or 0) + 1
+        false_val = "FALSE" if self._use_pg else "0"
+        true_val = True if self._use_pg else 1
+        self._execute(
+            f"UPDATE prompt_versions SET is_active = {false_val} WHERE prompt_type = {ph}",
+            (ptype,),
+        )
+        self._execute(
+            f"""
+            INSERT INTO prompt_versions (prompt_type, version, content, content_hash, is_active)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph})
+            """,
+            (ptype, next_v, body, digest, true_val),
+        )
+        return {
+            "prompt_type": ptype,
+            "version": next_v,
+            "content": body,
+            "content_hash": digest,
+            "is_active": True,
+        }
 
     # --- Chat History ---
     def append_chat_history(self, chat_id: int, role: str, content: str) -> None:
