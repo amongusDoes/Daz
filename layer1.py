@@ -540,6 +540,7 @@ def _compact_result_for_llm(exec_result: dict[str, Any]) -> dict[str, Any]:
 
 
 _FAST_CONFIRM_METHODS = {
+    "sendMessage", "sendRichMessage", "editMessageText", "editRichMessage",
     "remember",
     "forget",
     "create_trigger",
@@ -578,6 +579,8 @@ def _fast_confirm_reply(exec_result: dict[str, Any]) -> str | None:
     method = str(exec_result.get("method") or "")
     if method not in _FAST_CONFIRM_METHODS:
         return None
+    if method in {"sendMessage", "sendRichMessage", "editMessageText", "editRichMessage"}:
+        return ""
     if method == "remember":
         return f"Got it, I'll remember that."
     if method == "forget":
@@ -739,7 +742,7 @@ def format_execution_reply(
         "2. NEVER mention raw `message_id` numbers (e.g. 'message 1601') in your reply.\n"
         "3. If `method` was `setMessageReaction`, respond naturally to the conversation or give a brief, warm acknowledgement without announcing 'Set reaction on message <id>'.\n"
         "4. If the action was `create_trigger`, `edit_trigger`, `schedule_job`, `cancel_job`, `delete_trigger`, `remember`, `forget`, `set_chat_mode`, or another setup/action with no list to display (pin, delete, ban, save), write ONE short, casual, natural sentence confirming it (e.g. \"Got it, I'll auto-approve @user's join requests.\"). NEVER include raw `trigger_id`, `job_id`, `user_id`, `event_type`, or internal `title` strings unless the user asked for IDs or ran `list_jobs`/`list_triggers`.\n"
-        "5. Do NOT invent any details, usernames, or IDs not present in the JSON result. Use rich Telegram formatting naturally on structured/multi-item results: `<details><summary>Title</summary>...content...</details>` or `>> collapsible quote`, `> quote`, Markdown tables (`| Col | Col |`), checkboxes (`- [x]` / `- [ ]`), lists (`- item`, `1. item`), clickable references (`[Name](tg://user?id=<id>)`, `[Title](https://...)`), `**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, and `` `code` ``.\n"
+        "5. Do NOT invent any details, usernames, or IDs not present in the JSON result. NEVER write generic filler like 'The action completed successfully', 'no additional details were returned', or 'Result' — always show the actual requested content/data, or a short direct confirmation if it was a pure state change. Use `<details><summary>Title</summary>...content...</details>` ONLY when wrapping real multi-line content (never for a status/confirmation message). Use rich Telegram formatting naturally on structured/multi-item results: `<details><summary>Title</summary>...content...</details>`, `> quote`, Markdown tables (`| Col | Col |`), checkboxes (`- [x]` / `- [ ]`), lists (`- item`, `1. item`), clickable references (`[Name](tg://user?id=<id>)`, `[Title](https://...)`), `**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, and `` `code` ``.\n"
         f"{_format_custom_emojis_block(custom_emojis)}\n"
         f"User request: {user_text}\n"
         f"Layer 2 result: {json.dumps(compact_res, ensure_ascii=False)[:3500]}\n"
