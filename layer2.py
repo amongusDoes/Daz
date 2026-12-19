@@ -673,26 +673,36 @@ class Layer2Executor:
                     "errors": errors,
                 }
 
-            # Generic per-message execution for any other Bot API method
-            ok_count = 0
-            fail_count = 0
-            errors = []
-            for mid in mids:
+            # Generic per-message execution for any other Bot API method (parallel up to 4 workers)
+            from concurrent.futures import ThreadPoolExecutor
+
+            def _run_one_mid(mid: int) -> tuple[bool, str]:
                 p = dict(base_params)
                 p["message_id"] = mid
                 resolved, r_err = self._resolve_params(method, p, ctx)
                 if r_err:
-                    fail_count += 1
-                    if len(errors) < 3:
-                        errors.append(r_err)
-                    continue
+                    return False, r_err
                 r = self._call_telegram_api(method, resolved)
                 if r.get("ok"):
+                    return True, ""
+                return False, str(r.get("error") or "failed")
+
+            ok_count = 0
+            fail_count = 0
+            errors = []
+            workers = min(4, max(1, len(mids)))
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    results = list(pool.map(_run_one_mid, mids))
+            else:
+                results = [_run_one_mid(mids[0])]
+            for ok, err_msg in results:
+                if ok:
                     ok_count += 1
                 else:
                     fail_count += 1
-                    if len(errors) < 3:
-                        errors.append(str(r.get("error") or "failed"))
+                    if len(errors) < 3 and err_msg:
+                        errors.append(err_msg)
             return {
                 "ok": ok_count > 0,
                 "action": action,
