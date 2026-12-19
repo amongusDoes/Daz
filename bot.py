@@ -24,11 +24,27 @@ from telegram.ext import (
 
 from db import Database
 from docs_lookup import build_methods_export_text
-from layer1 import build_layer1_prompt, call_llm, distill_emoji_tag, format_chat_reply, format_execution_reply, markdown_to_telegram_html, parse_json_decision, vision_tag_emoji
-from layer2 import Layer2Executor
+from layer1 import (
+    DEFAULT_CORE_PROMPT,
+    DEFAULT_SKILLS_PROMPT,
+    build_layer1_prompt,
+    call_llm,
+    distill_emoji_tag,
+    format_chat_reply,
+    format_execution_reply,
+    markdown_to_telegram_html,
+    parse_json_decision,
+    vision_tag_emoji,
+)
+from layer2 import Layer2Executor, build_actions_registry_seed
 from learning import apply_draft_to_memories, distill_conversation_to_draft, format_draft_for_review
 from retrieval import filter_dynamic_items, score_text, select_relevant_memories, select_relevant_messages
-from routing_guards import repair_false_refusal_decision, strip_poisoned_refusals
+from routing_guards import (
+    find_registry_action_for_refusal,
+    is_refusal_text,
+    repair_false_refusal_decision,
+    strip_poisoned_refusals,
+)
 
 load_dotenv()
 
@@ -952,31 +968,89 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     sender_label = ctx_snapshot.get("sender_name") or ctx_snapshot.get("sender_username") or "User"
     user_role = f"User ({sender_label})" if ctx_snapshot.get("chat_type") in ("group", "supergroup") else "User" 
 
+    # Single source of truth: load enabled actions + versioned CORE/SKILLS prompts from Neon before EVERY LLM call
+    registry_rows = db.list_actions_registry(enabled_only=True)
+    allowed_actions = [r["action_name"] for r in registry_rows]
+    core_prompt_row = db.get_active_prompt("core")
+    skills_prompt_row = db.get_active_prompt("skills")
+    core_prompt_text = (core_prompt_row or {}).get("content") or DEFAULT_CORE_PROMPT
+    skills_prompt_text = (skills_prompt_row or {}).get("content") or DEFAULT_SKILLS_PROMPT
+
     router_history = strip_poisoned_refusals(history)
-    prompt = build_layer1_prompt(user_text, ctx_snapshot, saved, router_history, memories=memories, custom_emojis=custom_emojis)
+    prompt = build_layer1_prompt(
+        user_text,
+        ctx_snapshot,
+        saved,
+        router_history,
+        memories=memories,
+        custom_emojis=custom_emojis,
+        allowed_actions=allowed_actions,
+        core_prompt=core_prompt_text,
+        skills_prompt=skills_prompt_text,
+    )
     raw_decision = call_llm(ROUTER_AI_BASE_URL, prompt, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
     decision = parse_json_decision(raw_decision)
     decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
-    logger.info(
-        "Layer1 decision action=%s method=%s addressed=%s router=%s reason=%s",
-        decision.get("action"),
-        decision.get("method"),
-        ctx_snapshot.get("directly_addressed"),
-        "dedicated" if ROUTER_AI_BASE_URL != AI_BASE_URL else "shared",
-        str(decision.get("reason") or "")[:80],
-    )
 
-    # Optional 1-step docs lookup if Layer 1 needs a method spec
+    # Python-side transparent lookup if router ever emits lookup_method directly
     if decision.get("action") == "lookup_method":
         lookup_res = executor.execute(decision, ctx_snapshot)
         docs = lookup_res.get("docs") or []
         if docs:
-            prompt2 = build_layer1_prompt(user_text, ctx_snapshot, saved, history, memories=memories, extra_docs=docs, custom_emojis=custom_emojis)
+            registry_rows = db.list_actions_registry(enabled_only=True)
+            allowed_actions = [r["action_name"] for r in registry_rows]
+            prompt2 = build_layer1_prompt(
+                user_text,
+                ctx_snapshot,
+                saved,
+                router_history,
+                memories=memories,
+                extra_docs=docs,
+                custom_emojis=custom_emojis,
+                allowed_actions=allowed_actions,
+                core_prompt=core_prompt_text,
+                skills_prompt=skills_prompt_text,
+            )
             raw2 = call_llm(ROUTER_AI_BASE_URL, prompt2, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
             decision = parse_json_decision(raw2)
             decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
         else:
             return {"reply": f"I couldn't find a Bot API method matching '{decision.get('query', '')}'."}
+
+    # Refusal guard: if router says can't/cannot/not able while the requested action is enabled in actions_registry, retry with SYSTEM OVERRIDE
+    if decision.get("action") in ("chat", "ignore") and is_refusal_text(str(decision.get("reply") or "")):
+        guard_action = find_registry_action_for_refusal(user_text, allowed_actions, ctx_snapshot)
+        if guard_action:
+            logger.warning("Refusal guard triggered for enabled action=%s; retrying with system override", guard_action)
+            override_msg = (
+                f"Your previous draft refused this request, but `{guard_action}` IS enabled in actions_registry. "
+                f"Do NOT refuse or say you can't/cannot/are not able. Output the JSON to execute `{guard_action}` now."
+            )
+            retry_prompt = build_layer1_prompt(
+                user_text,
+                ctx_snapshot,
+                saved,
+                router_history,
+                memories=memories,
+                custom_emojis=custom_emojis,
+                allowed_actions=allowed_actions,
+                core_prompt=core_prompt_text,
+                skills_prompt=skills_prompt_text,
+                system_override=override_msg,
+            )
+            raw_retry = call_llm(ROUTER_AI_BASE_URL, retry_prompt, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
+            decision = parse_json_decision(raw_retry)
+            decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
+
+    logger.info(
+        "Layer1 decision action=%s method=%s addressed=%s router=%s allowed=%d reason=%s",
+        decision.get("action"),
+        decision.get("method"),
+        ctx_snapshot.get("directly_addressed"),
+        "dedicated" if ROUTER_AI_BASE_URL != AI_BASE_URL else "shared",
+        len(allowed_actions),
+        str(decision.get("reason") or "")[:80],
+    )
 
     if decision.get("action") == "ignore":
         return {"ignore": True}
@@ -1005,6 +1079,27 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             )
         else:
             reply = str(decision.get("reply") or "").strip()
+        if reply and is_refusal_text(reply):
+            guard_action = find_registry_action_for_refusal(user_text, allowed_actions, ctx_snapshot)
+            if guard_action and guard_action not in ("chat", "ignore"):
+                logger.warning("Chat refusal guard caught refusal for enabled action=%s; retrying writer", guard_action)
+                retry_decision = {
+                    **decision,
+                    "intent": f"SYSTEM OVERRIDE: `{guard_action}` IS enabled in actions_registry. Do NOT say you can't/cannot/are not able. Fulfill the request directly.",
+                    "reply": "",
+                }
+                retried = format_chat_reply(
+                    AI_BASE_URL,
+                    user_text,
+                    retry_decision,
+                    history=router_history,
+                    memories=memories,
+                    api_key=AI_API_KEY,
+                    model=AI_MODEL,
+                    custom_emojis=custom_emojis,
+                )
+                if retried and not is_refusal_text(retried):
+                    reply = retried
         if not reply:
             logger.warning("Layer1 chat decision yielded empty reply (raw_len=%d)", len(raw_decision))
             return {"ignore": True}
@@ -1559,6 +1654,16 @@ def main() -> None:
 
     _start_health_server()
     db = Database(database_url=DATABASE_URL)
+    seed_actions = build_actions_registry_seed()
+    synced_count = db.sync_actions_registry(seed_actions)
+    core_ver = db.sync_prompt_version("core", DEFAULT_CORE_PROMPT)
+    skills_ver = db.sync_prompt_version("skills", DEFAULT_SKILLS_PROMPT)
+    logger.info(
+        "Boot sync complete: actions_registry=%d core_prompt=v%s skills_prompt=v%s",
+        synced_count,
+        core_ver.get("version"),
+        skills_ver.get("version"),
+    )
     executor = Layer2Executor(TELEGRAM_BOT_TOKEN, db, trainer_url=DAZ_TRAINER_URL)
 
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).post_init(_post_init).build()
