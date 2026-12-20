@@ -1112,7 +1112,8 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 },
                 ctx_snapshot,
             )
-        if ROUTER_AI_BASE_URL != AI_BASE_URL or (not str(decision.get("reply") or "").strip() and decision.get("intent")):
+        _draft_reply = str(decision.get("reply") or "").strip()
+        if not _draft_reply:
             reply = format_chat_reply(
                 AI_BASE_URL,
                 user_text,
@@ -1184,29 +1185,14 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
 
     if decision.get('action') == 'tag_emoji' and decision.get('meaning') and not decision.get('tag'):
         decision['tag'] = distill_emoji_tag(AI_BASE_URL, str(decision.get('meaning')), '', AI_API_KEY, AI_MODEL)
-    if on_ack and ctx_snapshot.get("directly_addressed", True):
-        _act = str(decision.get("action") or "").strip()
-        _meth = str(decision.get("method") or "").strip()
-        _ack_text = ""
-        if _act == "batch":
-            _ack_text = "on it — clearing those now." if _meth in ("deleteMessage", "deleteMessages") else "on it — running through those now."
-        elif _act in ("analyze_image", "analyze_profile_photo"):
-            _ack_text = "checking it."
-        elif _act == "add_emoji_pack":
-            _ack_text = "importing the pack, give me a sec."
-        elif _act == "review_learning":
-            _ack_text = "going through the messages, give me a moment."
-        elif _act == "multi":
-            _ack_text = "on it, doing those now."
-        elif _act in ("send_file", "export_methods"):
-            _ack_text = "putting that together."
-        elif _act == "search_archive":
-            _ack_text = "checking the archive."
-        if _ack_text:
-            try:
-                on_ack(_ack_text)
-            except Exception as _ack_exc:
-                logger.debug("on_ack skipped: %s", _ack_exc)
+    # Send a quick first message ONLY when executing a real multi-step/heavy task AND the LLM provided a natural `ack`
+    _HEAVY_ACTIONS = {"batch", "multi", "analyze_image", "analyze_profile_photo", "add_emoji_pack", "review_learning", "send_file", "export_methods", "search_archive"}
+    _llm_ack = str(decision.get("ack") or "").strip()
+    if on_ack and ctx_snapshot.get("directly_addressed", True) and str(decision.get("action") or "").strip() in _HEAVY_ACTIONS and _llm_ack:
+        try:
+            on_ack(_llm_ack)
+        except Exception as _ack_exc:
+            logger.debug("on_ack skipped: %s", _ack_exc)
     exec_res = executor.execute(decision, ctx_snapshot)
     if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
         return {
@@ -1461,23 +1447,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 _ack_sent["done"] = True
                 asyncio.run_coroutine_threadsafe(_send_ack(text), _loop)
 
-            _slow_ack_task = None
-            if any_addressed:
-                async def _slow_llm_ack() -> None:
-                    try:
-                        await asyncio.sleep(2.5)
-                        if not _ack_sent["done"]:
-                            _ack_sent["done"] = True
-                            await _send_ack("on it, give me a sec.")
-                    except asyncio.CancelledError:
-                        return
-                _slow_ack_task = asyncio.create_task(_slow_llm_ack())
-
-            try:
-                result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor, _on_ack)
-            finally:
-                if _slow_ack_task and not _slow_ack_task.done():
-                    _slow_ack_task.cancel()
+            result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor, _on_ack)
         except Exception as exc:
             logger.exception("Turn failed")
             result = {"reply": f"Error: {exc}"} if any_addressed else {"ignore": True}
