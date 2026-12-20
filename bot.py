@@ -76,6 +76,9 @@ TELEGRAM_MAX_LEN = 4000
 BURST_DEBOUNCE_SECONDS = 0.4
 _PENDING_BURSTS: dict[tuple[int, int], list[dict[str, Any]]] = {}
 _BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
+from collections import deque as _deque
+# Temporary RAM-only rolling chat window (NOT saved to Neon) so Daz understands current chat flow
+_LIVE_CHAT_BUFFER: dict[int, _deque] = {}
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
@@ -1099,7 +1102,11 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     )
 
     if decision.get("action") == "ignore":
-        return {"ignore": True}
+        if ctx_snapshot.get("directly_addressed"):
+            logger.info("Overriding router ignore on directly_addressed message -> chat")
+            decision = {"action": "chat", "intent": user_text, "reply": ""}
+        else:
+            return {"ignore": True}
 
     if decision.get("action") == "chat":
         react_emoji = str(decision.get("react_emoji") or "").strip()
@@ -1124,6 +1131,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 api_key=AI_API_KEY,
                 model=AI_MODEL,
                 custom_emojis=custom_emojis,
+                live_chat_window=ctx_snapshot.get("live_chat_window"),
             )
         else:
             reply = str(decision.get("reply") or "").strip()
@@ -1229,6 +1237,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 api_key=AI_API_KEY,
                 model=AI_MODEL,
                 custom_emojis=custom_emojis,
+                live_chat_window=ctx_snapshot.get("live_chat_window"),
             )
         if not reply:
             logger.warning("Layer2 fallback chat yielded empty reply (original action=%r)", decision.get("action"))
@@ -1322,6 +1331,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not text:
         return
 
+    # Temporary RAM-only context buffer (never persisted to Neon) — Daz sees every message for smart replies
+    _buf = _LIVE_CHAT_BUFFER.setdefault(chat.id, _deque(maxlen=25))
+    _buf.append({
+        "message_id": msg.message_id,
+        "user": user.full_name or user.username or "User",
+        "text": text[:300],
+        "is_bot": bool(getattr(user, "is_bot", False)),
+        "reply_to_id": msg.reply_to_message.message_id if msg.reply_to_message else None,
+    })
+
     is_owner = _is_authorized(update)
     is_private = chat.type == ChatType.PRIVATE
     replied_to_me = bool(
@@ -1353,8 +1372,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not is_owner:
         if not allow_everyone:
             return
-        # Non-owners can talk naturally when they directly address Daz.
-        if not directly_addressed:
+        # In public mode with watch_all_messages on, let AI smart-reply decide whether to chime in or stay silent.
+        if not directly_addressed and (not settings.get("watch_all_messages", True) or settings.get("response_mode") == "mention_only"):
             return
 
     is_mode_control = is_owner and directly_addressed and any(
@@ -1416,6 +1435,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 valid_reply_ids.add(_mid)
         if isinstance((ctx_snapshot.get("reply_to_message") or {}).get("message_id"), int):
             valid_reply_ids.add(ctx_snapshot["reply_to_message"]["message_id"])
+        _live_buf = list(_LIVE_CHAT_BUFFER.get(chat.id, ()))
+        if _live_buf:
+            ctx_snapshot["live_chat_window"] = _live_buf[-18:]
         if len(items) > 1:
             ctx_snapshot["burst_messages"] = [
                 {"message_id": it["msg"].message_id, "text": it["text"][:300]} for it in items
