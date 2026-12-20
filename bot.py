@@ -1351,6 +1351,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "text": text[:300],
         "is_bot": bool(getattr(user, "is_bot", False)),
         "reply_to_id": msg.reply_to_message.message_id if msg.reply_to_message else None,
+        "reply_to_user": (
+            (msg.reply_to_message.from_user.full_name or msg.reply_to_message.from_user.username or "User")
+            if (msg.reply_to_message and msg.reply_to_message.from_user) else None
+        ),
     })
 
     is_owner = _is_authorized(update)
