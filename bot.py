@@ -1753,6 +1753,9 @@ def main() -> None:
     db = Database(database_url=DATABASE_URL)
     seed_actions = build_actions_registry_seed()
     synced_count = db.sync_actions_registry(seed_actions)
+    migrated = db.migrate_chat_settings_to_smart_v1()
+    if migrated:
+        logger.info("One-time cleanup: reset stale chat_settings to public smart mode (watch_all=True, mode=smart, allowed_user_id=-1)")
     core_ver = db.sync_prompt_version("core", DEFAULT_CORE_PROMPT)
     skills_ver = db.sync_prompt_version("skills", DEFAULT_SKILLS_PROMPT)
     logger.info(
