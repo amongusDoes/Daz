@@ -79,6 +79,36 @@ _BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 from collections import deque as _deque
 # Temporary RAM-only rolling chat window (NOT saved to Neon) so Daz understands current chat flow
 _LIVE_CHAT_BUFFER: dict[int, _deque] = {}
+_AUTO_LEARN_COUNTS: dict[int, int] = {}
+_AUTO_LEARN_INFLIGHT: set[int] = set()
+AUTO_LEARN_EVERY_N = 25
+
+
+def _run_gradual_auto_learn(db: Database, chat_id: int, chat_title: str, messages: list[dict[str, Any]]) -> None:
+    try:
+        if len(messages) < 8:
+            return
+        draft_data = distill_conversation_to_draft(
+            AI_BASE_URL,
+            messages,
+            f"auto:{chat_title}",
+            api_key=AI_API_KEY,
+            model=AI_MODEL,
+        )
+        when_rules = draft_data.get("when_to_reply") or []
+        how_rules = draft_data.get("how_to_reply") or []
+        style_notes = draft_data.get("conversation_style") or []
+        if when_rules:
+            db.save_memory(chat_id, "rule_when_to_reply_auto", " | ".join(when_rules[:4])[:600], ttl_seconds=None)
+        if how_rules:
+            db.save_memory(chat_id, "rule_how_to_reply_auto", " | ".join(how_rules[:3])[:600], ttl_seconds=None)
+        if style_notes:
+            db.save_memory(chat_id, "style_human_behavior_auto", " | ".join(style_notes[:4])[:600], ttl_seconds=None)
+        logger.info("Gradual auto-learn updated chat_id=%s (%d msgs)", chat_id, len(messages))
+    except Exception:
+        logger.exception("Gradual auto-learn failed for chat_id=%s", chat_id)
+    finally:
+        _AUTO_LEARN_INFLIGHT.discard(chat_id)
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
@@ -105,26 +135,6 @@ def _start_health_server() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     logger.info("Health server listening on port %s", port)
 
-
-
-
-def _get_owner_profiles(known_users: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    by_id: dict[int, dict[str, Any]] = {}
-    for u in known_users or []:
-        try:
-            uid = int(u.get("user_id"))
-        except (TypeError, ValueError):
-            continue
-        by_id[uid] = u
-    out: list[dict[str, Any]] = []
-    for oid in sorted(OWNER_IDS):
-        u = by_id.get(oid) or {}
-        out.append({
-            "user_id": oid,
-            "name": u.get("full_name") or u.get("name") or u.get("username") or "Owner",
-            "username": f"@{str(u.get('username')).lstrip('@')}" if u.get("username") else "",
-        })
-    return out
 
 
 def _is_authorized(update: Update) -> bool:
@@ -1156,10 +1166,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                     "name": ctx_snapshot.get("sender_name") or "",
                     "username": ctx_snapshot.get("sender_username") or "",
                     "user_id": ctx_snapshot.get("sender_id"),
-                    "is_owner": bool(ctx_snapshot.get("sender_id") in OWNER_IDS),
                 },
-                owner_profiles=_get_owner_profiles(ctx_snapshot.get("known_users")),
-                known_users=ctx_snapshot.get("known_users"),
             )
         else:
             reply = str(decision.get("reply") or "").strip()
@@ -1270,10 +1277,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                     "name": ctx_snapshot.get("sender_name") or "",
                     "username": ctx_snapshot.get("sender_username") or "",
                     "user_id": ctx_snapshot.get("sender_id"),
-                    "is_owner": bool(ctx_snapshot.get("sender_id") in OWNER_IDS),
                 },
-                owner_profiles=_get_owner_profiles(ctx_snapshot.get("known_users")),
-                known_users=ctx_snapshot.get("known_users"),
             )
         if not reply:
             logger.warning("Layer2 fallback chat yielded empty reply (original action=%r)", decision.get("action"))
@@ -1393,6 +1397,27 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     bot_username = (context.bot.username or "").lower()
     mentioned = bool(bot_username and f"@{bot_username}" in text.lower())
     called_daz = "daz" in text.lower()
+
+    # Gradually learn conversation style & social norms in the background (non-blocking, rolling memory keys)
+    if not is_private and not getattr(user, "is_bot", False):
+        _cnt = _AUTO_LEARN_COUNTS.get(chat.id, 0) + 1
+        _AUTO_LEARN_COUNTS[chat.id] = _cnt
+        if _cnt >= AUTO_LEARN_EVERY_N and chat.id not in _AUTO_LEARN_INFLIGHT:
+            _AUTO_LEARN_COUNTS[chat.id] = 0
+            _AUTO_LEARN_INFLIGHT.add(chat.id)
+            _snap_msgs = [
+                {
+                    "author": m.get("user") or "User",
+                    "username": (m.get("username") or "").lstrip("@"),
+                    "is_bot": bool(m.get("is_bot")),
+                    "reply_to": m.get("reply_to_user") or "",
+                    "text": m.get("text") or "",
+                }
+                for m in list(_buf)
+            ]
+            asyncio.create_task(
+                asyncio.to_thread(_run_gradual_auto_learn, db, chat.id, chat.title or str(chat.id), _snap_msgs)
+            )
 
     settings = db.get_chat_settings(chat.id, is_private=is_private)
     directly_addressed = is_private or replied_to_me or mentioned or called_daz
