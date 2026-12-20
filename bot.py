@@ -1132,6 +1132,11 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 model=AI_MODEL,
                 custom_emojis=custom_emojis,
                 live_chat_window=ctx_snapshot.get("live_chat_window"),
+                speaker={
+                    "name": ctx_snapshot.get("sender_name") or "",
+                    "username": ctx_snapshot.get("sender_username") or "",
+                    "user_id": ctx_snapshot.get("sender_id"),
+                },
             )
         else:
             reply = str(decision.get("reply") or "").strip()
@@ -1238,6 +1243,11 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 model=AI_MODEL,
                 custom_emojis=custom_emojis,
                 live_chat_window=ctx_snapshot.get("live_chat_window"),
+                speaker={
+                    "name": ctx_snapshot.get("sender_name") or "",
+                    "username": ctx_snapshot.get("sender_username") or "",
+                    "user_id": ctx_snapshot.get("sender_id"),
+                },
             )
         if not reply:
             logger.warning("Layer2 fallback chat yielded empty reply (original action=%r)", decision.get("action"))
@@ -1335,6 +1345,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     _buf = _LIVE_CHAT_BUFFER.setdefault(chat.id, _deque(maxlen=25))
     _buf.append({
         "message_id": msg.message_id,
+        "user_id": user.id,
+        "username": f"@{user.username}" if user.username else "",
         "user": user.full_name or user.username or "User",
         "text": text[:300],
         "is_bot": bool(getattr(user, "is_bot", False)),
