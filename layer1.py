@@ -706,6 +706,7 @@ def format_chat_reply(
     model: str = "gpt-4o-mini",
     custom_emojis: list[dict[str, Any]] | None = None,
     live_chat_window: list[dict[str, Any]] | None = None,
+    speaker: dict[str, Any] | None = None,
 ) -> str:
     """Writer layer (Layer 3): turns the Router's chat decision/draft into a clean, natural final reply."""
     draft_reply = str(router_decision.get("reply") or "").strip()
@@ -725,12 +726,29 @@ def format_chat_reply(
     _now_utc = datetime.now(timezone.utc)
     _now_ist = _now_utc + _td(hours=5, minutes=30)
     _time_line = f"CURRENT TIME: {_now_ist.strftime('%A, %d %b %Y, %I:%M %p IST')} ({_now_utc.strftime('%H:%M UTC')}) — use this whenever asked the time or date; never say you don't have a clock!\n"
+    _sp = speaker or {}
+    _sp_name = _sp.get("name") or "User"
+    _sp_user = _sp.get("username") or ""
+    _sp_id = _sp.get("user_id")
+    _speaker_line = (
+        f"SPEAKING TO YOU NOW: {_sp_name}"
+        + (f" ({_sp_user})" if _sp_user else "")
+        + (f" [id={_sp_id}]" if _sp_id is not None else "")
+        + " — address them directly as 'you'/'tu' (never talk about them in 3rd person as if they're someone else!).\n"
+    )
     _live_block = "None"
     if live_chat_window:
-        _live_block = "\n".join(
-            f"{m.get('user', 'User')}: {str(m.get('text', ''))[:180]}"
-            for m in live_chat_window[-16:]
-        )
+        _live_lines = []
+        for m in live_chat_window[-12:]:
+            _uname = m.get("username") or ""
+            _uid = m.get("user_id")
+            _tag = f"{m.get('user', 'User')}"
+            if _uname:
+                _tag += f" ({_uname})"
+            if _uid is not None:
+                _tag += f" [id={_uid}]"
+            _live_lines.append(f"{_tag}: {str(m.get('text', ''))[:160]}")
+        _live_block = "\n".join(_live_lines)
     prompt = (
         "You are Daz. Write the FINAL message to send in Telegram — plain text/minimal Markdown only, NO JSON, NO thinking prose.\n"
         f"{_time_line}"
@@ -742,7 +760,8 @@ def format_chat_reply(
         "4. Use rich Telegram formatting naturally whenever a reply has structure, details, comparisons, steps, or multiple points: `<details><summary>Title</summary>...content...</details>` or `>> line` (native collapsible block), `> line` (quote/callout), real multi-line Markdown tables (ALWAYS put a blank line before/after and each row on its OWN line — never collapse `| |` onto one line!), checkboxes (`- [x]` / `- [ ]`), bullet/numbered lists (`- item`, `1. item`), references/links (`[Title](https://...)`, `[Name](tg://user?id=<id>)`), `**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, `` `code` ``, and ```code blocks```. Keep tiny 1-line casual replies simple.\n"
         f"{_format_custom_emojis_block(custom_emojis)}"
         f"STYLE & RULES:\n{mem_block}\n\n"
-        f"LIVE CONVERSATION (temporary context, not saved):\n{_live_block}\n\n"
+        f"{_speaker_line}"
+        f"LIVE CONVERSATION (temporary context; use [Name](tg://user?id=<id>) when asked to mention/tag someone):\n{_live_block}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_text}\n\n"
         f"ROUTER INTENT: {intent or 'chat'}\n"
