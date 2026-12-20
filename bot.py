@@ -73,7 +73,7 @@ OWNER_IDS = {
     if x.strip().lstrip("-").isdigit()
 }
 TELEGRAM_MAX_LEN = 4000
-BURST_DEBOUNCE_SECONDS = 0.75
+BURST_DEBOUNCE_SECONDS = 0.4
 _PENDING_BURSTS: dict[tuple[int, int], list[dict[str, Any]]] = {}
 _BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 
@@ -1330,7 +1330,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "event_message_id": msg.message_id,
         "event_text": text,
     }
-    await asyncio.to_thread(_run_matching_triggers, chat.id, "message", ev_ctx, db, executor)
+    asyncio.create_task(asyncio.to_thread(_run_matching_triggers, chat.id, "message", ev_ctx, db, executor))
 
     if not text:
         return
@@ -1453,15 +1453,31 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                         reply_to_message_id=last_msg.message_id,
                     )
                 except Exception as _exc:
-                    logger.debug("Fast ack send failed: %s", _exc)
+                    logger.warning("Fast ack send failed: %s", _exc)
 
             def _on_ack(text: str) -> None:
                 if _ack_sent["done"] or not text:
                     return
                 _ack_sent["done"] = True
-                _loop.call_soon_threadsafe(asyncio.create_task, _send_ack(text))
+                asyncio.run_coroutine_threadsafe(_send_ack(text), _loop)
 
-            result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor, _on_ack)
+            _slow_ack_task = None
+            if any_addressed:
+                async def _slow_llm_ack() -> None:
+                    try:
+                        await asyncio.sleep(2.5)
+                        if not _ack_sent["done"]:
+                            _ack_sent["done"] = True
+                            await _send_ack("on it, give me a sec.")
+                    except asyncio.CancelledError:
+                        return
+                _slow_ack_task = asyncio.create_task(_slow_llm_ack())
+
+            try:
+                result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor, _on_ack)
+            finally:
+                if _slow_ack_task and not _slow_ack_task.done():
+                    _slow_ack_task.cancel()
         except Exception as exc:
             logger.exception("Turn failed")
             result = {"reply": f"Error: {exc}"} if any_addressed else {"ignore": True}
