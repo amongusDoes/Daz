@@ -107,6 +107,26 @@ def _start_health_server() -> None:
 
 
 
+
+def _get_owner_profiles(known_users: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    by_id: dict[int, dict[str, Any]] = {}
+    for u in known_users or []:
+        try:
+            uid = int(u.get("user_id"))
+        except (TypeError, ValueError):
+            continue
+        by_id[uid] = u
+    out: list[dict[str, Any]] = []
+    for oid in sorted(OWNER_IDS):
+        u = by_id.get(oid) or {}
+        out.append({
+            "user_id": oid,
+            "name": u.get("full_name") or u.get("name") or u.get("username") or "Owner",
+            "username": f"@{str(u.get('username')).lstrip('@')}" if u.get("username") else "",
+        })
+    return out
+
+
 def _is_authorized(update: Update) -> bool:
     if not OWNER_IDS:
         return True
@@ -1136,7 +1156,10 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                     "name": ctx_snapshot.get("sender_name") or "",
                     "username": ctx_snapshot.get("sender_username") or "",
                     "user_id": ctx_snapshot.get("sender_id"),
+                    "is_owner": bool(ctx_snapshot.get("sender_id") in OWNER_IDS),
                 },
+                owner_profiles=_get_owner_profiles(ctx_snapshot.get("known_users")),
+                known_users=ctx_snapshot.get("known_users"),
             )
         else:
             reply = str(decision.get("reply") or "").strip()
@@ -1247,7 +1270,10 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                     "name": ctx_snapshot.get("sender_name") or "",
                     "username": ctx_snapshot.get("sender_username") or "",
                     "user_id": ctx_snapshot.get("sender_id"),
+                    "is_owner": bool(ctx_snapshot.get("sender_id") in OWNER_IDS),
                 },
+                owner_profiles=_get_owner_profiles(ctx_snapshot.get("known_users")),
+                known_users=ctx_snapshot.get("known_users"),
             )
         if not reply:
             logger.warning("Layer2 fallback chat yielded empty reply (original action=%r)", decision.get("action"))
