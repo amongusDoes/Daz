@@ -1113,7 +1113,8 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 ctx_snapshot,
             )
         _draft_reply = str(decision.get("reply") or "").strip()
-        if not _draft_reply:
+        _identity_leak = bool(re.search(r"\b(?:muse|meta\s+(?:built|model|ai)|i\s+am\s+(?:an?\s+)?(?:ai|llm|language\s+model)|built\s+by\s+(?:meta|openai|google|anthropic))\b", _draft_reply, re.I))
+        if not _draft_reply or _identity_leak or (ROUTER_AI_BASE_URL != AI_BASE_URL):
             reply = format_chat_reply(
                 AI_BASE_URL,
                 user_text,
