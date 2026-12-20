@@ -512,6 +512,28 @@ def build_layer1_prompt(
     core_block = (core_prompt or DEFAULT_CORE_PROMPT).strip() + "\n"
     skills_block = (skills_prompt or DEFAULT_SKILLS_PROMPT).strip() + "\n\n"
     override_block = f"SYSTEM OVERRIDE: {system_override.strip()}\n\n" if system_override else ""
+    _tc_sender = context_snapshot.get("sender_name") or context_snapshot.get("sender_username") or "User"
+    _tc_reply_other = bool(context_snapshot.get("reply_is_other_user"))
+    _tc_reply_self = bool(context_snapshot.get("reply_is_self"))
+    _tc_direct = bool(context_snapshot.get("directly_addressed"))
+    _tc_reply_obj = context_snapshot.get("reply_to_message") or {}
+    _tc_reply_from = (_tc_reply_obj.get("from") or {}) if isinstance(_tc_reply_obj, dict) else {}
+    _tc_reply_name = _tc_reply_from.get("first_name") or _tc_reply_from.get("username") or "another member"
+    _tc_reply_txt = str(_tc_reply_obj.get("text") or "").replace("\n", " ")[:80]
+    if _tc_reply_other and not _tc_direct and not _tc_reply_self:
+        _quoted = f' ("{_tc_reply_txt}")' if _tc_reply_txt else ""
+        _thread_check = (
+            f"THREAD CHECK: {_tc_sender} is QUOTE-REPLYING to {_tc_reply_name}{_quoted}, NOT to Daz. "
+            f"This message is part of a human-to-human exchange (not directed at Daz). "
+            f"Output {{\"action\": \"ignore\"}} unless chiming in genuinely adds value or they need a bot action.\n"
+        )
+    elif not _tc_direct and not _tc_reply_self:
+        _thread_check = (
+            f"THREAD CHECK: {_tc_sender}'s message did NOT directly call Daz. "
+            f"Read live_chat_window to see who is talking to whom, and decide whether to stay silent ({{\"action\": \"ignore\"}}) or chime in naturally.\n"
+        )
+    else:
+        _thread_check = ""
 
     return (
         f"{override_block}"
@@ -526,6 +548,7 @@ def build_layer1_prompt(
         f"UTC: {datetime.now(timezone.utc).isoformat()}\n"
         f"LIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False)}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
+        f"{_thread_check}"
         f"USER MESSAGE:\n{user_text}\n"
     )
 
@@ -708,8 +731,6 @@ def format_chat_reply(
     custom_emojis: list[dict[str, Any]] | None = None,
     live_chat_window: list[dict[str, Any]] | None = None,
     speaker: dict[str, Any] | None = None,
-    owner_profiles: list[dict[str, Any]] | None = None,
-    known_users: list[dict[str, Any]] | None = None,
 ) -> str:
     """Writer layer (Layer 3): turns the Router's chat decision/draft into a clean, natural final reply."""
     draft_reply = str(router_decision.get("reply") or "").strip()
@@ -733,34 +754,11 @@ def format_chat_reply(
     _sp_name = _sp.get("name") or "User"
     _sp_user = _sp.get("username") or ""
     _sp_id = _sp.get("user_id")
-    _sp_owner_note = " — THIS IS YOUR OWNER" if _sp.get("is_owner") else ""
     _speaker_line = (
         f"SPEAKING TO YOU NOW: {_sp_name}"
         + (f" ({_sp_user})" if _sp_user else "")
         + (f" [id={_sp_id}]" if _sp_id is not None else "")
-        + _sp_owner_note
         + " — address them directly as 'you'/'tu' (never talk about them in 3rd person as if they're someone else!).\n"
-    )
-    _owner_lines = []
-    for _op in owner_profiles or []:
-        _ou = _op.get("username") or ""
-        _on = _op.get("name") or "Owner"
-        _oid = _op.get("user_id")
-        _owner_lines.append(f"{_on}" + (f" ({_ou})" if _ou else "") + (f" [id={_oid}]" if _oid is not None else ""))
-    _owner_block = (
-        f"YOUR OWNER (never confuse with other members!): {', '.join(_owner_lines)}\n"
-        if _owner_lines else ""
-    )
-    _member_lines = []
-    for _ku in (known_users or [])[:15]:
-        _kname = _ku.get("full_name") or _ku.get("name") or _ku.get("username") or ""
-        _kuname = f"@{str(_ku.get('username')).lstrip('@')}" if _ku.get("username") else ""
-        _kuid = _ku.get("user_id")
-        if _kname and _kuid is not None:
-            _member_lines.append(f"{_kname}" + (f" ({_kuname})" if _kuname else "") + f" [id={_kuid}]")
-    _members_block = (
-        f"KNOWN CHAT MEMBERS (match exact name to id; NEVER tag a different person's id for someone else's name!): {', '.join(_member_lines)}\n"
-        if _member_lines else ""
     )
     _live_block = "None"
     if live_chat_window:
@@ -787,9 +785,7 @@ def format_chat_reply(
         f"{_format_custom_emojis_block(custom_emojis)}"
         f"STYLE & RULES:\n{mem_block}\n\n"
         f"{_speaker_line}"
-        f"{_owner_block}"
-        f"{_members_block}"
-        f"LIVE CONVERSATION (temporary context; ONLY use [Name](tg://user?id=<id>) with the EXACT matching person's id — if a named person isn't listed with an exact id, say you don't have their ID, NEVER tag someone else!):\n{_live_block}\n\n"
+        f"LIVE CONVERSATION (temporary context; use [Name](tg://user?id=<id>) when asked to mention/tag someone):\n{_live_block}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_text}\n\n"
         f"ROUTER INTENT: {intent or 'chat'}\n"
