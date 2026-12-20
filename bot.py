@@ -73,7 +73,7 @@ OWNER_IDS = {
     if x.strip().lstrip("-").isdigit()
 }
 TELEGRAM_MAX_LEN = 4000
-BURST_DEBOUNCE_SECONDS = 2.4
+BURST_DEBOUNCE_SECONDS = 0.75
 _PENDING_BURSTS: dict[tuple[int, int], list[dict[str, Any]]] = {}
 _BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 
@@ -995,7 +995,7 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)[:TELEGRAM_MAX_LEN]), parse_mode=ParseMode.HTML)
 
 
-def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor) -> dict:
+def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor, on_ack: Any = None) -> dict:
     chat_id = ctx_snapshot["chat_id"]
     query_with_reply = f"{user_text} {ctx_snapshot.get('reply_text', '')}".strip()
     all_saved = db.list_saved_commands()
@@ -1184,6 +1184,29 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
 
     if decision.get('action') == 'tag_emoji' and decision.get('meaning') and not decision.get('tag'):
         decision['tag'] = distill_emoji_tag(AI_BASE_URL, str(decision.get('meaning')), '', AI_API_KEY, AI_MODEL)
+    if on_ack and ctx_snapshot.get("directly_addressed", True):
+        _act = str(decision.get("action") or "").strip()
+        _meth = str(decision.get("method") or "").strip()
+        _ack_text = ""
+        if _act == "batch":
+            _ack_text = "on it — clearing those now." if _meth in ("deleteMessage", "deleteMessages") else "on it — running through those now."
+        elif _act in ("analyze_image", "analyze_profile_photo"):
+            _ack_text = "checking it."
+        elif _act == "add_emoji_pack":
+            _ack_text = "importing the pack, give me a sec."
+        elif _act == "review_learning":
+            _ack_text = "going through the messages, give me a moment."
+        elif _act == "multi":
+            _ack_text = "on it, doing those now."
+        elif _act in ("send_file", "export_methods"):
+            _ack_text = "putting that together."
+        elif _act == "search_archive":
+            _ack_text = "checking the archive."
+        if _ack_text:
+            try:
+                on_ack(_ack_text)
+            except Exception as _ack_exc:
+                logger.debug("on_ack skipped: %s", _ack_exc)
     exec_res = executor.execute(decision, ctx_snapshot)
     if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
         return {
@@ -1419,7 +1442,26 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     pass
             asyncio.create_task(_send_typing())
         try:
-            result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor)
+            _loop = asyncio.get_running_loop()
+            _ack_sent = {"done": False}
+
+            async def _send_ack(text: str) -> None:
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat.id,
+                        text=text,
+                        reply_to_message_id=last_msg.message_id,
+                    )
+                except Exception as _exc:
+                    logger.debug("Fast ack send failed: %s", _exc)
+
+            def _on_ack(text: str) -> None:
+                if _ack_sent["done"] or not text:
+                    return
+                _ack_sent["done"] = True
+                _loop.call_soon_threadsafe(asyncio.create_task, _send_ack(text))
+
+            result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor, _on_ack)
         except Exception as exc:
             logger.exception("Turn failed")
             result = {"reply": f"Error: {exc}"} if any_addressed else {"ignore": True}
