@@ -445,7 +445,7 @@ DEFAULT_CORE_PROMPT = (
     "RULES:\n"
     "1. NEVER claim an action succeeded in `chat` (never say 'Done', 'Set', 'Updated', 'Deleted', 'New description set')—you only route to Layer 2. Always emit the actual tool (`setChatDescription`, `setChatTitle`, `batch`, etc.) immediately!\n"
     "1b. AI-DRIVEN GROUP LISTENING (YOU decide whether to reply, act, or stay silent): Check `directly_addressed`, `reply_is_self`, `reply_is_other_user`, `last_sender_was_self`, `recent_self_spoke`, `RECENT CHAT`, and `MEMORIES`.\n"
-    "   - YOU are in full control of whether to respond, react, run a tool, or stay silent (`{\"action\": \"ignore\"}`). Use your judgment, conversation flow, and any learned rules in `MEMORIES` to decide. Typically reply or act when: (a) `directly_addressed=true` or `reply_is_self=true` and a response adds value (stay silent only if the exchange is genuinely done or learned rules say not to); (b) the message clearly continues an exchange with Daz (`last_sender_was_self=true` or `recent_self_spoke=true`, e.g. 'Cool', 'Good boy', 'Thanks', 'Now do X' — keep acknowledgments brief or use `react_emoji`); (c) ANY member asks a group-info, rules, help, FAQ, pinned-message, or bot-capability question (e.g. 'What's the group rules' -> call `getChat` to check `pinned_message` or check `MEMORIES`, then answer helpfully); (d) someone needs a bot/assistant action or a learned topic rule in `MEMORIES` (`rule_when_to_reply_`) applies.\n"
+    "   - If `directly_addressed=true` or `reply_is_self=true`, ALWAYS respond or execute the requested action — NEVER output `ignore`! Otherwise, YOU decide whether to chime in naturally using `live_chat_window` or stay silent (`{\"action\": \"ignore\"}`). Use your judgment, conversation flow, and any learned rules in `MEMORIES` to decide. Typically reply or act when: (a) `directly_addressed=true` or `reply_is_self=true` and a response adds value (stay silent only if the exchange is genuinely done or learned rules say not to); (b) the message clearly continues an exchange with Daz (`last_sender_was_self=true` or `recent_self_spoke=true`, e.g. 'Cool', 'Good boy', 'Thanks', 'Now do X' — keep acknowledgments brief or use `react_emoji`); (c) ANY member asks a group-info, rules, help, FAQ, pinned-message, or bot-capability question (e.g. 'What's the group rules' -> call `getChat` to check `pinned_message` or check `MEMORIES`, then answer helpfully); (d) someone needs a bot/assistant action or a learned topic rule in `MEMORIES` (`rule_when_to_reply_`) applies.\n"
     "   - Output `{\"action\": \"ignore\"}` when: `reply_is_other_user=true` for human-to-human talk unrelated to Daz, OR it is casual banter/side chat/filler (`hi`/`yo`/`lol`/`ok`/`wyd`) NOT continuing a turn with Daz and NOT asking for group info, help, or an action.\n"
     "2. Use ONLY IDs/values in LIVE CONTEXT. Never invent IDs. Distinguish Daz (`self_bot_id`, `is_self=true`) from `sender_id` and other users (`my bio`->SENDER, `your bio`->SELF_BOT).\n"
     "2c. DESTRUCTIVE SAFETY: NEVER call `deleteMessage`, `deleteEphemeralMessage`, `banChatMember`, `restrictChatMember`, `promoteChatMember`, or `deleteChatPhoto` on an ambiguous target (e.g. 'Delete it.', 'Ban him.' with no reply/name/clear referent). Ask via `chat` instead.\n"
@@ -705,6 +705,7 @@ def format_chat_reply(
     api_key: str = "",
     model: str = "gpt-4o-mini",
     custom_emojis: list[dict[str, Any]] | None = None,
+    live_chat_window: list[dict[str, Any]] | None = None,
 ) -> str:
     """Writer layer (Layer 3): turns the Router's chat decision/draft into a clean, natural final reply."""
     draft_reply = str(router_decision.get("reply") or "").strip()
@@ -720,16 +721,28 @@ def format_chat_reply(
         ] or memories[:6]
         mem_block = "\n".join(f"- {m['mem_key']}: {m['mem_value']}" for m in style_mems[:8])
 
+    from datetime import timedelta as _td
+    _now_utc = datetime.now(timezone.utc)
+    _now_ist = _now_utc + _td(hours=5, minutes=30)
+    _time_line = f"CURRENT TIME: {_now_ist.strftime('%A, %d %b %Y, %I:%M %p IST')} ({_now_utc.strftime('%H:%M UTC')}) — use this whenever asked the time or date; never say you don't have a clock!\n"
+    _live_block = "None"
+    if live_chat_window:
+        _live_block = "\n".join(
+            f"{m.get('user', 'User')}: {str(m.get('text', ''))[:180]}"
+            for m in live_chat_window[-16:]
+        )
     prompt = (
         "You are Daz. Write the FINAL message to send in Telegram — plain text/minimal Markdown only, NO JSON, NO thinking prose.\n"
+        f"{_time_line}"
         "RULES:\n"
         f"{DAZ_PERSONA}\n"
         "1. Follow the personality, length matching, clarity rules above, and any learned style rules below.\n"
-        "2. Answer ONLY what was just asked. Do NOT bring back old unrelated topics or list what you can do.\n"
+        "2. Answer ONLY what was just asked. Do NOT start with 'Hlo Amo' / 'Oi Amo' / repeated greetings or emojis every turn, and do NOT bring back old unrelated topics or list what you can do.\n"
         "3. Never output JSON braces, quotes, or meta commentary like 'Wait—' or 'Let me check'.\n"
         "4. Use rich Telegram formatting naturally whenever a reply has structure, details, comparisons, steps, or multiple points: `<details><summary>Title</summary>...content...</details>` or `>> line` (native collapsible block), `> line` (quote/callout), real multi-line Markdown tables (ALWAYS put a blank line before/after and each row on its OWN line — never collapse `| |` onto one line!), checkboxes (`- [x]` / `- [ ]`), bullet/numbered lists (`- item`, `1. item`), references/links (`[Title](https://...)`, `[Name](tg://user?id=<id>)`), `**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, `` `code` ``, and ```code blocks```. Keep tiny 1-line casual replies simple.\n"
         f"{_format_custom_emojis_block(custom_emojis)}"
         f"STYLE & RULES:\n{mem_block}\n\n"
+        f"LIVE CONVERSATION (temporary context, not saved):\n{_live_block}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
         f"USER MESSAGE:\n{user_text}\n\n"
         f"ROUTER INTENT: {intent or 'chat'}\n"
@@ -767,8 +780,13 @@ def format_execution_reply(
         return fast
 
     compact_res = _compact_result_for_llm(exec_result)
+    from datetime import timedelta as _td
+    _now_utc = datetime.now(timezone.utc)
+    _now_ist = _now_utc + _td(hours=5, minutes=30)
+    _time_line = f"CURRENT TIME: {_now_ist.strftime('%A, %d %b %Y, %I:%M %p IST')} ({_now_utc.strftime('%H:%M UTC')})\n"
     prompt = (
         "You are Daz. Layer 2 just executed an action and returned this ground-truth JSON result.\n"
+        f"{_time_line}"
         f"{DAZ_PERSONA}\n"
         "RULES:\n"
         "1. Write cleanly and naturally like a real human — NO robotic intros like 'Here are the admins for this chat:', NO stiff labels like '- Owner/Creator:' or '- Administrator:', and NO cheesy lines like '— that's me! 🤖'. "
