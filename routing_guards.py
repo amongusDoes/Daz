@@ -130,9 +130,12 @@ def repair_false_refusal_decision(
 
 _EXTENDED_REFUSAL_RE = re.compile(
     r"("
-    r"can'?t\b|cannot\b|not\s+able\b|unable\s+to\b|"
-    r"don'?t\s+have\s+(?:access|the\s+ability|that\s+feature)|"
-    r"nahi\s+(?:kar|dekh|bhej|bata)\s+sakta|dekh\s+nahi\s+sakta"
+    r"can'?t\b|cannot\b|not\s+able\b|unable\s+to\b|not\s+possible\b|"
+    r"don'?t\s+have\s+(?:access|permission|the\s+ability|that\s+feature)|"
+    r"doesn'?t\s+support|bot\s*api\s*(?:doesn'?t|se\s*nahi)|"
+    r"access\s+nahi\s+hai|permission\s+nahi\s+hai|"
+    r"admin\s+panel\s+se|sirf\s+admin|main\s+bot\s+hoon|"
+    r"nahi\s+hota(?:\s+hai)?|nahi\s+(?:kar|dekh|bhej|bata|set)\s+sak(?:ta|te)|dekh\s+nahi\s+sakta"
     r")",
     re.IGNORECASE,
 )
@@ -142,6 +145,8 @@ _ACTION_INTENT_RULES: list[tuple[re.Pattern[str], list[str]]] = [
     (re.compile(r"\b(?:image|photo|pic|picture|screenshot|video|gif|animation|sticker)\b", re.I), ["analyze_image"]),
     (re.compile(r"\b(?:member\s*count|how\s*many\s*members|total\s*members)\b", re.I), ["getChatMemberCount"]),
     (re.compile(r"\b(?:owner|creator|admins?|administrators?)\b", re.I), ["getChatAdministrators"]),
+    (re.compile(r"\b(?:set|save|update|change|edit|write|put|delete|clear|remove)\b.{0,40}\b(?:desc|description|bio)\b", re.I), ["setChatDescription"]),
+    (re.compile(r"\b(?:set|change|update|rename)\b.{0,30}\b(?:group\s*)?(?:title|name)\b", re.I), ["setChatTitle"]),
     (re.compile(r"\b(?:group\s*(?:name|title|desc|description|rules|info)|pinned|bio)\b", re.I), ["getChat"]),
     (re.compile(r"\b(?:pin\s+(?:this|that|it|the)|pin\s+message)\b", re.I), ["pinChatMessage"]),
     (re.compile(r"\bunpin\b", re.I), ["unpinChatMessage"]),
