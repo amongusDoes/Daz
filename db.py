@@ -2092,22 +2092,49 @@ class Database:
     def resolve_custom_emojis_in_text(self, text: str) -> str:
         import re as _re
         s = text or ""
-        if "{{emoji:" not in s:
+        if not s:
             return s
         tagged = self.list_custom_emojis(only_tagged=True, limit=300)
         by_tag: dict[str, dict[str, Any]] = {}
+        by_fallback: dict[str, dict[str, Any]] = {}
         for item in tagged:
             t = (item.get("tag") or "").lower()
             if t and t not in by_tag:
                 by_tag[t] = item
+            fb = (item.get("fallback_emoji") or "").strip()
+            if fb and fb not in by_fallback and str(item.get("custom_emoji_id") or "").isdigit():
+                by_fallback[fb] = item
 
-        def _repl(m: _re.Match[str]) -> str:
-            t = m.group(1).strip().lower()
-            item = by_tag.get(t)
-            if not item:
-                return ""
-            fb = item.get("fallback_emoji") or "✨"
-            ceid = item["custom_emoji_id"]
-            return f'<tg-emoji emoji-id="{ceid}">{fb}</tg-emoji>'
+        has_token = "{{emoji:" in s
+        has_fb = any(fb in s for fb in by_fallback) if by_fallback else False
+        if not has_token and not has_fb:
+            return s
 
-        return _re.sub(r"\{\{emoji:([a-zA-Z0-9_-]+)\}\}", _repl, s)
+        if has_token:
+            def _repl(m: _re.Match[str]) -> str:
+                t = m.group(1).strip().lower()
+                item = by_tag.get(t)
+                if not item:
+                    return ""
+                fb = item.get("fallback_emoji") or "✨"
+                ceid = item["custom_emoji_id"]
+                return f'<tg-emoji emoji-id="{ceid}">{fb}</tg-emoji>'
+            s = _re.sub(r"\{\{emoji:([a-zA-Z0-9_-]+)\}\}", _repl, s)
+
+        if by_fallback and any(fb in s for fb in by_fallback):
+            stashed: dict[str, str] = {}
+            def _stash(m: _re.Match[str]) -> str:
+                tok = f"\x00CE_STASH_{len(stashed)}\x00"
+                stashed[tok] = m.group(0)
+                return tok
+            s = _re.sub(r'```[\s\S]*?```|`[^`\n]+`|<tg-emoji\s+emoji-id="\d+">.*?</tg-emoji>', _stash, s)
+            fb_keys = sorted(by_fallback.keys(), key=len, reverse=True)
+            fb_re = _re.compile("|".join(_re.escape(k) for k in fb_keys))
+            def _fb_repl(m: _re.Match[str]) -> str:
+                item = by_fallback[m.group(0)]
+                return f'<tg-emoji emoji-id="{item["custom_emoji_id"]}">{m.group(0)}</tg-emoji>'
+            s = fb_re.sub(_fb_repl, s)
+            for tok, orig in stashed.items():
+                s = s.replace(tok, orig)
+
+        return s
