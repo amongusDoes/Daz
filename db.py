@@ -1481,6 +1481,52 @@ class Database:
                 self._release(conn)
 
     # --- Chat Listening & Response Settings ---
+    def migrate_chat_settings_to_smart_v1(self) -> int:
+        """One-time cleanup: reset stale off/mention_only/owner-locked chat_settings rows to public smart mode."""
+        marker_key = "migration_smart_mode_v1"
+        ph = self._ph()
+        existing = self._execute(
+            f"SELECT value FROM chat_state WHERE chat_id = 0 AND key = {ph}",
+            (marker_key,),
+            fetch="one",
+        )
+        if existing:
+            return 0
+        true_val = True if self._use_pg else 1
+        self._execute(
+            f"""
+            UPDATE chat_settings
+            SET watch_all_messages = {ph},
+                response_mode = 'smart',
+                allowed_user_id = -1,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (true_val,),
+        )
+        # Also upsert global group default (chat_id = 0) so new groups default to smart public mode
+        self._execute(
+            f"""
+            INSERT INTO chat_settings (chat_id, watch_all_messages, response_mode, allowed_user_id)
+            VALUES (0, {ph}, 'smart', -1)
+            ON CONFLICT (chat_id) DO UPDATE SET
+                watch_all_messages = EXCLUDED.watch_all_messages,
+                response_mode = EXCLUDED.response_mode,
+                allowed_user_id = EXCLUDED.allowed_user_id,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (true_val,),
+        )
+        self._execute(
+            f"""
+            INSERT INTO chat_state (chat_id, key, value)
+            VALUES (0, {ph}, 'done')
+            ON CONFLICT (chat_id, key) DO UPDATE SET value = 'done'
+            """,
+            (marker_key,),
+        )
+        self._settings_cache.clear()
+        return 1
+
     def get_chat_settings(self, chat_id: int, is_private: bool = False) -> dict[str, Any]:
         if chat_id in self._settings_cache:
             return dict(self._settings_cache[chat_id])
