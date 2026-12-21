@@ -464,7 +464,7 @@ DEFAULT_SKILLS_PROMPT = (
     "5. Actions: `add_emoji_pack` (`pack`: Telegram emoji pack link or short name — imports its custom emojis); `tag_emoji` (`ref`: row `#id` or `custom_emoji_id`, `meaning`: user description to save as one-word tag); `list_emojis` (`pack`: optional); `delete_emoji` (`ref`); `send_file` (`filename,content,caption` — use whenever asked to create/write/send a `.md`, `.txt`, `.json`, `.csv`, `.py`, or other file as a document); `export_methods`; `save_command` (`trigger,method,params,description`); `run_command` (`trigger`).\n"
     "8. MULTI, BATCH & REACTIONS: Different sequential actions -> `{\"action\": \"multi\", \"steps\": [...]}`. Repeating ANY Bot API method across multiple/N recent messages or multiple users (delete/purge N messages, react to N messages, pin/unpin/forward/copy/ban/mute multiple, etc.) -> ALWAYS use `{\"action\": \"batch\", \"method\": \"<MethodName>\", \"count\": <int 1-500>, \"start_message_id\": \"REPLY_MESSAGE|SELF_LAST_MESSAGE|<int>|null\", \"end_message_id\": \"CURRENT_MESSAGE|REPLY_MESSAGE|<int>|null\", \"from_message_id\": \"REPLY_MESSAGE|<int>|null\", \"include_bot\": true|false, \"include_sender\": true|false, \"filter_user_id\": \"SENDER|SELF_BOT|REPLY_USER|@user|null\", \"params\": {...}}` (or explicit `\"message_ids\"` / `\"user_ids\"`). Python fetches the real IDs from Neon and runs the batch immediately — NEVER fake mass actions in `chat` or say 'doing it now' without emitting `batch`! Multi-emoji `setMessageReaction` -> `reaction: [\"👍\", \"🔥\"]`.\n"
     "9. SCHEDULE: `{\"action\": \"schedule_job\", \"title\": \"...\", \"delay_seconds\": int|null, \"run_at\": iso_utc|null, \"interval_seconds\": int|null, \"task\": {\"action\": \"remind\", \"text\": \"...\", \"ephemeral_user_id\": ...}|tg_api|multi}`. Also `list_jobs`, `cancel_job` (`job_id,title`).\n"
-    "10. TRIGGERS (`join`,`leave`,`join_request`,`message`,`chat_update`): `create_trigger` (`title,event_type,filter_text,filter_user_id,task`). For `message` triggers, require non-empty `filter_text` or `filter_user_id` (semantic rules use `remember`). For a specific user, set `filter_user_id` (never `null`, never `SENDER` unless 'when I...'). Inside trigger `task`, use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_MENTION}`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}`. Also `list_triggers`, `edit_trigger` (`trigger_id,match_title,title,event_type,filter_text,filter_user_id,clear_filter_user,task`), `delete_trigger` (`trigger_id,title`).\n"
+    "10. DYNAMIC TRIGGERS (`join`,`leave`,`join_request`,`message`,`chat_update`): ALWAYS emit top-level `{\"action\": \"create_trigger\", ...}` (NEVER wrap inside `tg_api`!). Supports ANY trigger type — exact/pipe keywords (`filter_text: \"hi|yo\"`), specific user (`filter_user_id`), OR semantic/AI conditions (`filter_text: \"ai:someone uses bad words, insults, or dirty/NSFW talk\"`). For multi-action triggers (e.g. delete + warn + tag owner), set `task: {\"action\": \"multi\", \"steps\": [...]}`. Inside trigger `task`, use `EVENT_USER_ID`, `EVENT_MESSAGE_ID`, `{EVENT_MENTION}`, `{EVENT_FULL_NAME}`, `{EVENT_USERNAME}`, `{EVENT_TEXT}`. NEVER run `batch deleteMessage` when asked to create a future moderation rule! If an `ACTIVE_AI_TRIGGERS` item matches the current message, immediately emit `{\"action\": \"fire_trigger\", \"trigger_id\": <id>}` (or inside `multi`). Also `list_triggers`, `edit_trigger`, `delete_trigger`.\n"
     "11. EPHEMERAL (`EphemeralMessageParameters`, visible only to target+Daz): On `tg_api` send methods pass `ephemeral_message_parameters: {\"receiver_user_id\": <target>}`; on `chat`/`remind` pass `ephemeral_user_id` (+ optional `ephemeral_seconds`).\n"
     "12. CHAT MODE: `{\"action\": \"set_chat_mode\", \"scope\": \"current|all_groups|private\", \"watch_all_messages\": bool|null, \"response_mode\": \"smart|mention_only|always|off|null\", \"allowed_user_id\": int|str|null, \"clear_allowed_user\": bool}` ('watch every message'=`smart`). Wrap dual-scope toggles in `multi`.\n"
     "15. LEARNING & RECALL: `set_learning_mode` (`enabled: bool`); `review_learning` (organize observed chat into reviewable draft covering when to stay silent, tone, human conversation style, and knowledgebase items); `approve_learning_draft` (`draft_id`); `reject_learning_draft` (`draft_id`); `get_reactions` (`message_id`: optional int or `REPLY_MESSAGE`/`SELF_LAST_MESSAGE`); `search_archive` (`query`: optional keyword, `limit`: optional int).\n"
@@ -512,6 +512,13 @@ def build_layer1_prompt(
     core_block = (core_prompt or DEFAULT_CORE_PROMPT).strip() + "\n"
     skills_block = (skills_prompt or DEFAULT_SKILLS_PROMPT).strip() + "\n\n"
     override_block = f"SYSTEM OVERRIDE: {system_override.strip()}\n\n" if system_override else ""
+    _ai_trigs = context_snapshot.get("active_ai_triggers") or []
+    _ai_trigs_block = (
+        "ACTIVE_AI_TRIGGERS (fire with `fire_trigger` if the current message matches the condition):\n"
+        + "\n".join(f"- id={t['id']} | {t.get('title','')}: {t.get('filter_text','')}" for t in _ai_trigs[:15])
+        + "\n\n"
+        if _ai_trigs else ""
+    )
     _tc_sender = context_snapshot.get("sender_name") or context_snapshot.get("sender_username") or "User"
     _tc_reply_other = bool(context_snapshot.get("reply_is_other_user"))
     _tc_reply_self = bool(context_snapshot.get("reply_is_self"))
@@ -545,6 +552,7 @@ def build_layer1_prompt(
         f"{_format_custom_emojis_block(custom_emojis)}"
         f"SAVED COMMANDS:\n{saved_block}\n\n"
         f"MEMORIES & RULES:\n{mem_block}\n\n"
+        f"{_ai_trigs_block}"
         f"UTC: {datetime.now(timezone.utc).isoformat()}\n"
         f"LIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False)}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
