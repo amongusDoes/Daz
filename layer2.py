@@ -1164,6 +1164,59 @@ class Layer2Executor:
             resolved_params, err = self._resolve_params(method, raw_params, ctx)
             if err:
                 return {"ok": False, "action": action, "method": method, "error": err}
+            # Dynamically preserve & merge live Telegram permissions (zero hardcoded field lists)
+            if method == "promoteChatMember" and resolved_params.get("chat_id") and resolved_params.get("user_id"):
+                _want_all = bool(resolved_params.pop("all_permissions", False) or resolved_params.pop("grant_all", False))
+                _merged_admin: dict[str, Any] = {
+                    "chat_id": resolved_params["chat_id"],
+                    "user_id": resolved_params["user_id"],
+                }
+                _cur_res = self._call_telegram_api(
+                    "getChatMember",
+                    {"chat_id": resolved_params["chat_id"], "user_id": resolved_params["user_id"]},
+                )
+                if _cur_res.get("ok") and isinstance(_cur_res.get("result"), dict):
+                    _cur = _cur_res["result"]
+                    if _cur.get("status") == "administrator":
+                        for _k, _v in _cur.items():
+                            if isinstance(_v, bool) and (_k.startswith("can_") or _k == "is_anonymous"):
+                                _merged_admin[_k] = _v
+                if _want_all and ctx.get("self_bot_id"):
+                    _bot_res = self._call_telegram_api(
+                        "getChatMember",
+                        {"chat_id": resolved_params["chat_id"], "user_id": ctx["self_bot_id"]},
+                    )
+                    if _bot_res.get("ok") and isinstance(_bot_res.get("result"), dict):
+                        for _k, _v in _bot_res["result"].items():
+                            if _k.startswith("can_") and isinstance(_v, bool) and _v:
+                                _merged_admin[_k] = True
+                for _k, _v in resolved_params.items():
+                    if _k not in ("chat_id", "user_id"):
+                        _merged_admin[_k] = _v
+                resolved_params = _merged_admin
+            elif method == "restrictChatMember" and resolved_params.get("chat_id") and resolved_params.get("user_id"):
+                if isinstance(resolved_params.get("permissions"), dict):
+                    _cur_res = self._call_telegram_api(
+                        "getChatMember",
+                        {"chat_id": resolved_params["chat_id"], "user_id": resolved_params["user_id"]},
+                    )
+                    if _cur_res.get("ok") and isinstance(_cur_res.get("result"), dict):
+                        _cur_perms = {
+                            _k: _v for _k, _v in _cur_res["result"].items()
+                            if _k.startswith("can_") and isinstance(_v, bool)
+                        }
+                        if _cur_perms:
+                            _cur_perms.update(resolved_params["permissions"])
+                            resolved_params["permissions"] = _cur_perms
+            elif method == "setChatPermissions" and resolved_params.get("chat_id"):
+                if isinstance(resolved_params.get("permissions"), dict):
+                    _chat_res = self._call_telegram_api("getChat", {"chat_id": resolved_params["chat_id"]})
+                    if _chat_res.get("ok") and isinstance(_chat_res.get("result"), dict):
+                        _cur_chat_perms = _chat_res["result"].get("permissions")
+                        if isinstance(_cur_chat_perms, dict):
+                            _merged_cp = {k: v for k, v in _cur_chat_perms.items() if isinstance(v, bool)}
+                            _merged_cp.update(resolved_params["permissions"])
+                            resolved_params["permissions"] = _merged_cp
             for _tf in ("text", "caption"):
                 if isinstance(resolved_params.get(_tf), str) and resolved_params[_tf]:
                     _new_t = self.db.resolve_custom_emojis_in_text(resolved_params[_tf])
