@@ -506,9 +506,15 @@ class Layer2Executor:
             if flt_uid is not None:
                 if ev_uid is None or int(ev_uid) != int(flt_uid):
                     continue
-            flt = str(trig.get("filter_text") or "").strip().lower()
-            if flt and flt not in ev_text:
+            flt = str(trig.get("filter_text") or "").strip()
+            flt_low = flt.lower()
+            # Semantic/AI message triggers (empty or prefixed with `ai:`) are evaluated by Layer 1 AI, not substring match
+            if event_type == "message" and (not flt_low or flt_low.startswith("ai:")):
                 continue
+            if flt_low:
+                parts = [p.strip() for p in flt_low.split("|") if p.strip()]
+                if parts and not any(p in ev_text for p in parts):
+                    continue
             run_ctx = dict(event_ctx)
             if ev_uid is not None:
                 run_ctx["sender_id"] = ev_uid
@@ -523,6 +529,23 @@ class Layer2Executor:
 
     def execute(self, decision: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         action = decision.get("action", "chat")
+        _INTERNAL_ACTIONS = {
+            "create_trigger", "list_triggers", "edit_trigger", "delete_trigger", "fire_trigger",
+            "remember", "list_memories", "forget", "schedule_job", "list_jobs", "cancel_job",
+            "batch", "multi", "add_emoji_pack", "tag_emoji", "list_emojis", "delete_emoji",
+            "send_file", "export_methods", "save_command", "run_command", "review_learning",
+            "analyze_image", "analyze_profile_photo", "search_archive", "get_reactions",
+        }
+        if action == "tg_api":
+            _m = str(decision.get("method") or "").strip()
+            if _m in _INTERNAL_ACTIONS:
+                _merged = dict(decision.get("params") or {}) if isinstance(decision.get("params"), dict) else {}
+                for _k, _v in decision.items():
+                    if _k not in ("action", "method", "params"):
+                        _merged.setdefault(_k, _v)
+                _merged["action"] = _m
+                decision = _merged
+                action = _m
 
         if action == "batch":
             method = str(decision.get("method") or "").strip()
@@ -911,13 +934,11 @@ class Layer2Executor:
                         resolved_fuid = int(found["user_id"])
             title = str(decision.get("title") or f"On {event_type}").strip()
             filter_text = str(decision.get("filter_text") or "").strip()
+            ai_cond = str(decision.get("condition") or decision.get("ai_condition") or "").strip()
+            if not filter_text and ai_cond:
+                filter_text = f"ai:{ai_cond}"
             if event_type == "message" and not filter_text and resolved_fuid is None:
-                return {
-                    "ok": False,
-                    "action": action,
-                    "method": "create_trigger",
-                    "error": "A message trigger needs a `filter_text` keyword or a specific `filter_user_id` so it doesn't fire on every message. For judgment-based rules, use `remember` instead.",
-                }
+                filter_text = f"ai:{title}"
             trig_id = self.db.create_event_trigger(
                 chat_id=ctx["chat_id"],
                 event_type=event_type,
@@ -939,6 +960,24 @@ class Layer2Executor:
                     "filter_user_id": resolved_fuid,
                 },
             }
+
+        if action == "fire_trigger":
+            try:
+                tid = int(decision.get("trigger_id"))
+            except (TypeError, ValueError):
+                return {"ok": False, "action": action, "method": "fire_trigger", "error": "Missing valid trigger_id."}
+            trigs = self.db.list_event_triggers(ctx["chat_id"])
+            matched = next((t for t in trigs if int(t.get("id", -1)) == tid), None)
+            if not matched:
+                return {"ok": False, "action": action, "method": "fire_trigger", "error": f"Trigger #{tid} not found."}
+            run_ctx = dict(ctx)
+            run_ctx.setdefault("event_user_id", ctx.get("sender_id"))
+            run_ctx.setdefault("event_message_id", ctx.get("current_message_id"))
+            run_ctx.setdefault("event_full_name", ctx.get("sender_name") or "")
+            run_ctx.setdefault("event_username", ctx.get("sender_username") or "")
+            run_ctx.setdefault("event_text", ctx.get("current_text") or "")
+            res = self.execute(matched["task"], run_ctx)
+            return {"ok": bool(res.get("ok")), "action": action, "method": "fire_trigger", "result": {"trigger_id": tid, "title": matched.get("title"), "execution": res}}
 
         if action == "list_triggers":
             trigs = self.db.list_event_triggers(ctx["chat_id"])
