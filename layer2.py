@@ -557,8 +557,19 @@ class Layer2Executor:
             sender_id = ctx.get("sender_id")
             bot_id = ctx.get("self_bot_id")
 
-            # Direct user_ids batch (e.g., ban/mute/promote multiple users)
+            # Never fall through to message-range search for user-targeted methods when user_ids is omitted
+            _USER_ONLY_METHODS = {
+                "promoteChatMember", "restrictChatMember", "banChatMember", "unbanChatMember",
+                "setChatAdministratorCustomTitle", "getChatMember", "getUserProfilePhotos",
+            }
             raw_uids = decision.get("user_ids")
+            if method in _USER_ONLY_METHODS and not (isinstance(raw_uids, list) and raw_uids):
+                single_p = dict(base_params)
+                if decision.get("user_id") is not None and "user_id" not in single_p:
+                    single_p["user_id"] = decision["user_id"]
+                return self.execute({"action": "tg_api", "method": method, "params": single_p}, ctx)
+
+            # Direct user_ids batch (e.g., ban/mute/promote multiple users)
             if isinstance(raw_uids, list) and raw_uids:
                 targets = [u for u in raw_uids[:100] if u is not None]
                 ok_count = 0
