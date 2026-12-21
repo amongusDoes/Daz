@@ -909,23 +909,25 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text(f"Couldn't add pack: {res.get('error')}")
             return
         r = res["result"]
-        preview = " ".join(f"`#{e['id']}`{e['fallback_emoji']}" for e in r["emojis"][:20])
+        import html as _html
+        preview = " ".join(f"<code>#{e['id']}</code>{_fmt_emoji_html(e)}" for e in r["emojis"][:20])
+        pack_esc = _html.escape(str(r["pack_name"]))
         text = (
-            f"Saved **{r['saved_count']}** custom emoji(s) from `{r['pack_name']}`.\n"
+            f"Saved <b>{r['saved_count']}</b> custom emoji(s) from <code>{pack_esc}</code>.\n"
             f"{preview}\n\n"
-            "Tag any emoji with `/emoji tag <id> <meaning>` — I'll turn it into a one-word meaning."
+            "Tag any emoji with <code>/emoji tag &lt;id&gt; &lt;meaning&gt;</code> — I'll turn it into a one-word meaning."
         )
-        await update.message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
         if len(args) >= 3 and args[2].lower() in {"autotag", "vision", "auto"}:
             vt = await asyncio.to_thread(_vision_tag_batch, db, executor, r["pack_name"], 15)
             tagged = vt.get("tagged") or []
             if tagged:
-                vlines = [f"Auto-tagged **{len(tagged)}** emoji(s):"] + [
-                    f"- `#{item['id']}` {item['fallback_emoji']} → **`{item['tag']}`**" for item in tagged[:20]
+                vlines = [f"Auto-tagged <b>{len(tagged)}</b> emoji(s):"] + [
+                    _fmt_tagged_line_html(item) for item in tagged[:20]
                 ]
                 if vt.get("remaining", 0) > 0:
-                    vlines.append(f"\n{vt['remaining']} left. Run `/emoji autotag {r['pack_name']}` for more.")
-                await update.message.reply_text(markdown_to_telegram_html("\n".join(vlines)), parse_mode=ParseMode.HTML)
+                    vlines.append(f"\n{vt['remaining']} left. Run <code>/emoji autotag {pack_esc}</code> for more.")
+                await update.message.reply_text("\n".join(vlines), parse_mode=ParseMode.HTML)
         return
 
     if sub == "reset":
@@ -1009,8 +1011,19 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if sub in {"remove", "delete", "rm"} and len(args) >= 2:
+        import html as _html
+        ref = args[1].strip().lstrip("#")
+        pool = db.list_custom_emojis(limit=300)
+        matched = next((e for e in pool if str(e["id"]) == ref or str(e.get("custom_emoji_id")) == ref), None)
         ok = db.delete_custom_emoji(args[1])
-        await update.message.reply_text("Removed custom emoji." if ok else "Custom emoji not found.")
+        if ok and matched:
+            tag_html = _html.escape(str(matched.get("tag") or "untagged"))
+            await update.message.reply_text(
+                f"Removed <code>#{matched['id']}</code> {_fmt_emoji_html(matched)} (<code>{tag_html}</code>).",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await update.message.reply_text("Removed custom emoji." if ok else "Custom emoji not found.")
         return
 
     pack_filter = args[1].strip() if sub == "list" and len(args) >= 2 else ""
@@ -1022,11 +1035,13 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode="Markdown",
         )
         return
-    lines = [f"**Saved Custom Emojis ({len(items)})**"]
+    import html as _html
+    lines = [f"<b>Saved Custom Emojis ({len(items)})</b>"]
     for e in items[:40]:
-        tag_lbl = f"`{e['tag']}`" if e.get("tag") else "_untagged_"
-        lines.append(f"• `#{e['id']}` {e['fallback_emoji']} — {tag_lbl} (`{e['pack_name']}`)")
-    await update.message.reply_text(markdown_to_telegram_html("\n".join(lines)[:TELEGRAM_MAX_LEN]), parse_mode=ParseMode.HTML)
+        tag_lbl = f"<code>{_html.escape(str(e['tag']))}</code>" if e.get("tag") else "<i>untagged</i>"
+        pack_lbl = _html.escape(str(e.get("pack_name") or ""))
+        lines.append(f"• <code>#{e['id']}</code> {_fmt_emoji_html(e)} — {tag_lbl} (<code>{pack_lbl}</code>)")
+    await update.message.reply_text("\n".join(lines)[:TELEGRAM_MAX_LEN], parse_mode=ParseMode.HTML)
 
 
 def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor, on_ack: Any = None) -> dict:
