@@ -1552,7 +1552,13 @@ class Layer2Executor:
                     fallback_emoji=fb,
                     thumb_file_id=thumb_fid,
                 )
-                saved.append({"id": row_id, "fallback_emoji": fb, "custom_emoji_id": str(ceid)})
+                _ceid_s = str(ceid).strip()
+                saved.append({
+                    "id": row_id,
+                    "fallback_emoji": fb,
+                    "custom_emoji_id": _ceid_s,
+                    "emoji_html": f'<tg-emoji emoji-id="{_ceid_s}">{fb}</tg-emoji>' if _ceid_s.isdigit() else fb,
+                })
             if not saved:
                 return {"ok": False, "action": action, "method": "add_emoji_pack", "error": f"No custom emojis found in pack '{pack_name}'."}
             return {
@@ -1578,12 +1584,24 @@ class Layer2Executor:
             updated = self.db.tag_custom_emoji(ref, tag, description=desc)
             if not updated:
                 return {"ok": False, "action": action, "method": "tag_emoji", "error": f"Could not find custom emoji '{ref}' or invalid tag."}
+            _cid = str(updated.get("custom_emoji_id") or "").strip()
+            _fb = updated.get("fallback_emoji") or "✨"
+            if _cid.isdigit():
+                updated = {**updated, "emoji_html": f'<tg-emoji emoji-id="{_cid}">{_fb}</tg-emoji>'}
             return {"ok": True, "action": action, "method": "tag_emoji", "result": updated}
 
         if action == "delete_emoji":
             ref = decision.get("ref") or decision.get("id") or decision.get("custom_emoji_id") or ""
+            _ref_clean = str(ref).strip().lstrip("#")
+            _pool = self.db.list_custom_emojis(limit=300)
+            _matched = next((e for e in _pool if str(e.get("id")) == _ref_clean or str(e.get("custom_emoji_id")) == _ref_clean), None)
             ok = self.db.delete_custom_emoji(ref)
-            return {"ok": ok, "action": action, "method": "delete_emoji", "error": "" if ok else f"Custom emoji '{ref}' not found."}
+            _res: dict[str, Any] = {}
+            if ok and _matched:
+                _cid = str(_matched.get("custom_emoji_id") or "").strip()
+                _fb = _matched.get("fallback_emoji") or "✨"
+                _res = {**_matched, "emoji_html": f'<tg-emoji emoji-id="{_cid}">{_fb}</tg-emoji>' if _cid.isdigit() else _fb}
+            return {"ok": ok, "action": action, "method": "delete_emoji", "result": _res if ok else None, "error": "" if ok else f"Custom emoji '{ref}' not found."}
 
         if action == "ignore":
             return {"ok": True, "action": "ignore"}
