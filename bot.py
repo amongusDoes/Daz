@@ -1197,7 +1197,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             return {"ignore": True}
         db.append_chat_history(chat_id, user_role, user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
-        out: dict[str, Any] = {"reply": reply}
+        out: dict[str, Any] = {"reply": reply, "is_chat": True}
         if isinstance(decision.get("reply_to_message_id"), int):
             out["reply_to_message_id"] = decision["reply_to_message_id"]
         eph = executor._extract_ephemeral_seconds(decision)
@@ -1285,7 +1285,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             return {"ignore": True}
         db.append_chat_history(chat_id, user_role, user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
-        return {"reply": reply}
+        return {"reply": reply, "is_chat": True}
 
     if not ctx_snapshot.get("directly_addressed", True) and exec_res.get("ok"):
         return {"ignore": True}
