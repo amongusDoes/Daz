@@ -81,6 +81,7 @@ from collections import deque as _deque
 _LIVE_CHAT_BUFFER: dict[int, _deque] = {}
 _AUTO_LEARN_COUNTS: dict[int, int] = {}
 _AUTO_LEARN_INFLIGHT: set[int] = set()
+_LATEST_USER_MSG_ID: dict[tuple[int, int], int] = {}
 AUTO_LEARN_EVERY_N = 25
 
 
@@ -1456,6 +1457,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             return
 
     burst_key = (chat.id, user.id)
+    _LATEST_USER_MSG_ID[burst_key] = max(_LATEST_USER_MSG_ID.get(burst_key, 0), msg.message_id)
     _PENDING_BURSTS.setdefault(burst_key, []).append(
         {
             "update": update,
@@ -1505,6 +1507,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         _live_buf = list(_LIVE_CHAT_BUFFER.get(chat.id, ()))
         if _live_buf:
             ctx_snapshot["live_chat_window"] = _live_buf[-18:]
+        ctx_snapshot["current_text"] = combined_text
+        try:
+            _msg_trigs = db.list_event_triggers(chat.id, event_type="message")
+            _ai_trigs = [
+                {"id": t["id"], "title": t.get("title", ""), "filter_text": t.get("filter_text", "")}
+                for t in _msg_trigs
+                if (not str(t.get("filter_text") or "").strip()) or str(t.get("filter_text") or "").strip().lower().startswith("ai:")
+            ]
+            if _ai_trigs:
+                ctx_snapshot["active_ai_triggers"] = _ai_trigs
+        except Exception:
+            pass
         if len(items) > 1:
             ctx_snapshot["burst_messages"] = [
                 {"message_id": it["msg"].message_id, "text": it["text"][:300]} for it in items
@@ -1543,6 +1557,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             result = {"reply": f"Error: {exc}"} if any_addressed else {"ignore": True}
 
         if result.get("ignore"):
+            return
+        # Zero-delay stale-reply cancellation: if the same user sent a newer message while Daz was thinking, drop the outdated chat reply
+        if result.get("is_chat") and _LATEST_USER_MSG_ID.get(burst_key, 0) > last_msg.message_id:
+            logger.info("Skipping stale chat reply to msg_id=%s (newer msg_id=%s arrived)", last_msg.message_id, _LATEST_USER_MSG_ID[burst_key])
             return
 
         target_reply_id = result.get("reply_to_message_id")
