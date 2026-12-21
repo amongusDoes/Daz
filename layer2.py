@@ -1153,6 +1153,13 @@ class Layer2Executor:
             resolved_params, err = self._resolve_params(method, raw_params, ctx)
             if err:
                 return {"ok": False, "action": action, "method": method, "error": err}
+            for _tf in ("text", "caption"):
+                if isinstance(resolved_params.get(_tf), str) and resolved_params[_tf]:
+                    _new_t = self.db.resolve_custom_emojis_in_text(resolved_params[_tf])
+                    if _new_t != resolved_params[_tf]:
+                        resolved_params[_tf] = _new_t
+                        if "<tg-emoji" in _new_t and not resolved_params.get("parse_mode"):
+                            resolved_params["parse_mode"] = "HTML"
             res = self._call_telegram_api(method, resolved_params)
             if (
                 not res.get("ok")
