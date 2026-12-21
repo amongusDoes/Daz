@@ -1041,7 +1041,17 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         tag_lbl = f"<code>{_html.escape(str(e['tag']))}</code>" if e.get("tag") else "<i>untagged</i>"
         pack_lbl = _html.escape(str(e.get("pack_name") or ""))
         lines.append(f"• <code>#{e['id']}</code> {_fmt_emoji_html(e)} — {tag_lbl} (<code>{pack_lbl}</code>)")
-    await update.message.reply_text("\n".join(lines)[:TELEGRAM_MAX_LEN], parse_mode=ParseMode.HTML)
+    chunk_lines: list[str] = []
+    chunk_len = 0
+    for ln in lines:
+        if chunk_lines and chunk_len + len(ln) + 1 > 3800:
+            await update.message.reply_text("\n".join(chunk_lines), parse_mode=ParseMode.HTML)
+            chunk_lines = []
+            chunk_len = 0
+        chunk_lines.append(ln)
+        chunk_len += len(ln) + 1
+    if chunk_lines:
+        await update.message.reply_text("\n".join(chunk_lines), parse_mode=ParseMode.HTML)
 
 
 def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor, on_ack: Any = None) -> dict:
