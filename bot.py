@@ -445,9 +445,33 @@ def _run_matching_triggers(
 async def _scheduler_loop(app: Application) -> None:
     db: Database = app.bot_data["db"]
     executor: Layer2Executor = app.bot_data["executor"]
-    logger.info("Persistent scheduler loop started.")
+    loop = asyncio.get_running_loop()
+    wake_event = asyncio.Event()
+
+    def _wake() -> None:
+        try:
+            loop.call_soon_threadsafe(wake_event.set)
+        except Exception:
+            pass
+
+    db._sched_wake_cb = _wake
+    logger.info("Persistent scheduler loop started (event-driven, Neon scale-to-zero friendly).")
     while True:
         try:
+            wake_event.clear()
+            next_at = await asyncio.to_thread(db.get_next_wakeup_at)
+            if next_at is None:
+                # Nothing scheduled: sleep without querying Neon so compute scales to zero after 5 min idle
+                await wake_event.wait()
+                continue
+            now_dt = datetime.now(timezone.utc)
+            wait_sec = (next_at - now_dt).total_seconds()
+            if wait_sec > 0.25:
+                try:
+                    await asyncio.wait_for(wake_event.wait(), timeout=wait_sec)
+                except asyncio.TimeoutError:
+                    pass
+                continue
             due = await asyncio.to_thread(db.claim_due_jobs, 10)
             for job in due:
                 job_ctx = {
@@ -472,7 +496,7 @@ async def _scheduler_loop(app: Application) -> None:
             break
         except Exception:
             logger.exception("Scheduler loop tick error")
-        await asyncio.sleep(5)
+            await asyncio.sleep(30)
 
 
 async def _post_init(app: Application) -> None:
