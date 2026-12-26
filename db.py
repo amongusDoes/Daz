@@ -29,7 +29,7 @@ class Database:
         self._lock = threading.Lock()
         self._use_pg = bool(self.database_url and psycopg2 is not None)
         self._pg_pool = (
-            pg_pool.ThreadedConnectionPool(1, 10, self.database_url, connect_timeout=10)
+            pg_pool.ThreadedConnectionPool(0, 10, self.database_url, connect_timeout=10)
             if self._use_pg and pg_pool is not None
             else None
         )
@@ -40,7 +40,64 @@ class Database:
         self._registry_cache: dict[bool, tuple[float, list[dict[str, Any]]]] = {}
         self._prompt_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self._registry_ttl_seconds = 30.0
+        self._sched_dirty = True
+        self._next_wakeup_at: datetime | None = None
+        self._sched_wake_cb: Any = None
         self._init_schema()
+
+    def _notify_sched_change(self) -> None:
+        self._sched_dirty = True
+        cb = self._sched_wake_cb
+        if callable(cb):
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _parse_db_dt(self, val: Any) -> datetime | None:
+        if val is None:
+            return None
+        if isinstance(val, datetime):
+            return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+        s = str(val).strip()
+        if not s:
+            return None
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+
+    def get_next_wakeup_at(self) -> datetime | None:
+        """Return earliest pending scheduled job or ephemeral delete time (UTC), or None if idle.
+        Uses an in-memory cache so idle bots send ZERO queries to Neon and allow scale-to-zero."""
+        if not self._sched_dirty:
+            return self._next_wakeup_at
+        ph = self._ph()
+        nxt_job = None
+        nxt_del = None
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.cursor(cursor_factory=RealDictCursor) if self._use_pg else conn.cursor()
+                cur.execute(
+                    "SELECT MIN(next_run_at) AS ts FROM scheduled_jobs WHERE status = 'pending'"
+                )
+                r1 = cur.fetchone()
+                if r1:
+                    nxt_job = self._parse_db_dt(r1["ts"] if isinstance(r1, dict) else r1[0])
+                cur.execute("SELECT MIN(delete_at) AS ts FROM scheduled_deletes")
+                r2 = cur.fetchone()
+                if r2:
+                    nxt_del = self._parse_db_dt(r2["ts"] if isinstance(r2, dict) else r2[0])
+            finally:
+                self._release(conn)
+        candidates = [d for d in (nxt_job, nxt_del) if d is not None]
+        self._next_wakeup_at = min(candidates) if candidates else None
+        self._sched_dirty = False
+        return self._next_wakeup_at
 
     def _connect(self) -> Any:
         if self._use_pg:
@@ -1235,6 +1292,7 @@ class Database:
                     row = cur.fetchone()
                     conn.commit()
                     self._triggers_cache.pop(chat_id, None)
+                    self._notify_sched_change()
                     return int(row["id"])
                 cur.execute(
                     f"""
@@ -1245,6 +1303,7 @@ class Database:
                 )
                 job_id = int(cur.lastrowid)
                 conn.commit()
+                self._notify_sched_change()
                 return job_id
             finally:
                 self._release(conn)
@@ -1286,6 +1345,7 @@ class Database:
                 conn.commit()
                 if changed:
                     self._triggers_cache.pop(chat_id, None)
+                    self._notify_sched_change()
                 return changed
             finally:
                 self._release(conn)
@@ -1329,6 +1389,7 @@ class Database:
                         r["task"] = {}
                     claimed.append(r)
                 conn.commit()
+                self._sched_dirty = True
                 return claimed
             finally:
                 self._release(conn)
@@ -1614,6 +1675,7 @@ class Database:
             """,
             (chat_id, message_id, dt_val),
         )
+        self._notify_sched_change()
 
     def remove_scheduled_delete(self, chat_id: int, message_id: int) -> None:
         ph = self._ph()
@@ -1621,6 +1683,7 @@ class Database:
             f"DELETE FROM scheduled_deletes WHERE chat_id = {ph} AND message_id = {ph}",
             (chat_id, message_id),
         )
+        self._notify_sched_change()
 
     def claim_due_deletes(self, limit: int = 20, now_utc: datetime | None = None) -> list[dict[str, Any]]:
         ph = self._ph()
@@ -1644,6 +1707,7 @@ class Database:
                 for r in rows:
                     cur.execute(f"DELETE FROM scheduled_deletes WHERE id = {ph}", (r["id"],))
                 conn.commit()
+                self._sched_dirty = True
                 return rows
             finally:
                 self._release(conn)
