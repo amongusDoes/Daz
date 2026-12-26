@@ -60,6 +60,7 @@ AI_BASE_URL = os.getenv("AI_BASE_URL", "").strip()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini").strip()
 ROUTER_AI_BASE_URL = os.getenv("ROUTER_AI_BASE_URL", "").strip() or AI_BASE_URL
+SINGLE_MODEL_FAST = os.getenv("SINGLE_MODEL_FAST", "auto").strip().lower()
 ROUTER_AI_API_KEY = os.getenv("ROUTER_AI_API_KEY", "").strip() or AI_API_KEY
 ROUTER_AI_MODEL = os.getenv("ROUTER_AI_MODEL", "").strip() or AI_MODEL
 DAZ_TRAINER_URL = os.getenv("DAZ_TRAINER_URL", "").strip().rstrip("/")
@@ -1200,8 +1201,10 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 ctx_snapshot,
             )
         _draft_reply = str(decision.get("reply") or "").strip()
-        _identity_leak = bool(re.search(r"\b(?:muse|meta\s+(?:built|model|ai)|i\s+am\s+(?:an?\s+)?(?:ai|llm|language\s+model)|built\s+by\s+(?:meta|openai|google|anthropic))\b", _draft_reply, re.I))
-        if not _draft_reply or _identity_leak or (ROUTER_AI_BASE_URL != AI_BASE_URL):
+        _identity_leak = bool(re.search(r"\b(?:muse|nemotron|nvidia|meta\s+(?:built|model|ai)|i\s+am\s+(?:an?\s+)?(?:ai|llm|language\s+model)|built\s+by\s+(?:meta|nvidia|openai|google|anthropic))\b", _draft_reply, re.I))
+        _force_fast = SINGLE_MODEL_FAST in {"1", "true", "yes", "on"}
+        _use_writer = (not _draft_reply) or _identity_leak or ((not _force_fast) and (ROUTER_AI_BASE_URL != AI_BASE_URL))
+        if _use_writer:
             reply = format_chat_reply(
                 AI_BASE_URL,
                 user_text,
