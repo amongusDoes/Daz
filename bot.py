@@ -1079,7 +1079,7 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("\n".join(chunk_lines), parse_mode=ParseMode.HTML)
 
 
-def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor, on_ack: Any = None) -> dict:
+def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, executor: Layer2Executor, on_ack: Any = None, on_typing: Any = None) -> dict:
     chat_id = ctx_snapshot["chat_id"]
     query_with_reply = f"{user_text} {ctx_snapshot.get('reply_text', '')}".strip()
     all_saved = db.list_saved_commands()
@@ -1172,6 +1172,11 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             decision = parse_json_decision(raw_retry)
             decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
 
+    if on_typing and str(decision.get("action") or "").strip().lower() != "ignore":
+        try:
+            on_typing()
+        except Exception:
+            pass
     logger.info(
         "Layer1 decision action=%s method=%s addressed=%s router=%s allowed=%d reason=%s",
         decision.get("action"),
@@ -1597,13 +1602,35 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 except Exception as _exc:
                     logger.warning("Fast ack send failed: %s", _exc)
 
+            _typing_sent = {"done": any_addressed, "ts": 0.0}
+
+            async def _fire_typing() -> None:
+                try:
+                    await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+                except Exception:
+                    pass
+
+            def _on_typing() -> None:
+                import time as _t
+                if _typing_sent["done"]:
+                    return
+                _typing_sent["done"] = True
+                _typing_sent["ts"] = _t.monotonic()
+                asyncio.run_coroutine_threadsafe(_fire_typing(), _loop)
+
             def _on_ack(text: str) -> None:
                 if _ack_sent["done"] or not text:
                     return
                 _ack_sent["done"] = True
                 asyncio.run_coroutine_threadsafe(_send_ack(text), _loop)
 
-            result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor, _on_ack)
+            result = await asyncio.to_thread(_run_two_layer_turn, combined_text, ctx_snapshot, db, executor, _on_ack, _on_typing)
+            # If Daz decided on its own to chime in and the reply came back super fast, let "typing..." show briefly
+            if (not any_addressed) and (not result.get("ignore")) and _typing_sent["done"]:
+                import time as _t
+                _elapsed = _t.monotonic() - _typing_sent["ts"]
+                if 0 <= _elapsed < 0.7:
+                    await asyncio.sleep(0.7 - _elapsed)
         except Exception as exc:
             logger.exception("Turn failed")
             result = {"reply": f"Error: {exc}"} if any_addressed else {"ignore": True}
