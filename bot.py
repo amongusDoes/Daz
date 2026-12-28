@@ -187,6 +187,36 @@ def _extract_image_file_id(m: Any) -> str:
     return ""
 
 
+def _serialize_message_safe(msg: Any) -> dict[str, Any]:
+    if not msg:
+        return {}
+    try:
+        data = msg.to_dict()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _extract_message_attrs(msg_dict: dict[str, Any]) -> dict[str, Any]:
+    """Return compact non-text Telegram Message attributes so AI can see fields like forward_origin, via_bot, etc."""
+    _SKIP = {"message_id", "from", "sender_chat_id", "date", "chat", "text", "entities", "caption", "caption_entities", "reply_to_message"}
+    out: dict[str, Any] = {}
+    for k, v in (msg_dict or {}).items():
+        if k in _SKIP or v in (None, False, "", [], {}):
+            continue
+        if isinstance(v, (bool, int, float, str)):
+            out[k] = v[:120] if isinstance(v, str) else v
+        elif isinstance(v, dict):
+            # Keep compact summary dict
+            compact = {sk: sv for sk, sv in v.items() if isinstance(sv, (bool, int, float, str))}
+            out[k] = compact if compact else True
+        elif isinstance(v, list):
+            out[k] = f"list({len(v)})"
+        else:
+            out[k] = True
+    return out
+
+
 def _build_context_snapshot(update: Update, db: Database, bot: Any = None, directly_addressed: bool = True, chat_settings: dict[str, Any] | None = None) -> dict:
     msg = update.effective_message
     chat = update.effective_chat
@@ -290,6 +320,7 @@ def _build_context_snapshot(update: Update, db: Database, bot: Any = None, direc
         "reply_username": f"@{reply_msg.from_user.username}" if reply_msg and reply_msg.from_user and reply_msg.from_user.username else "",
         "photo_file_id": photo_file_id,
         "directly_addressed": directly_addressed,
+        "message_attrs": _extract_message_attrs(_serialize_message_safe(msg)),
         "chat_settings": chat_settings or {},
         "known_users": [
             {
@@ -426,7 +457,7 @@ def _run_matching_triggers(
     event_ctx: dict[str, Any],
     db: Database,
     executor: Layer2Executor,
-) -> None:
+) -> dict[str, Any]:
     if event_type in {"join", "leave"}:
         import time
         now = time.monotonic()
@@ -434,13 +465,13 @@ def _run_matching_triggers(
         with _RECENT_TRIGGER_LOCK:
             last = _RECENT_TRIGGER_EVENTS.get(key)
             if last is not None and (now - last) < 15.0:
-                return
+                return {"executed": 0, "suppress": False}
             _RECENT_TRIGGER_EVENTS[key] = now
             if len(_RECENT_TRIGGER_EVENTS) > 500:
                 cutoff = now - 60.0
                 for k in [k for k, ts in _RECENT_TRIGGER_EVENTS.items() if ts < cutoff]:
                     del _RECENT_TRIGGER_EVENTS[k]
-    executor.run_matching_triggers(chat_id, event_type, event_ctx)
+    return executor.run_matching_triggers(chat_id, event_type, event_ctx, return_meta=True)
 
 
 async def _scheduler_loop(app: Application) -> None:
@@ -1423,8 +1454,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "event_full_name": user.full_name or "there",
         "event_message_id": msg.message_id,
         "event_text": text,
+        "message": _serialize_message_safe(msg),
     }
-    asyncio.create_task(asyncio.to_thread(_run_matching_triggers, chat.id, "message", ev_ctx, db, executor))
+    _trig_res = await asyncio.to_thread(_run_matching_triggers, chat.id, "message", ev_ctx, db, executor)
+    if isinstance(_trig_res, dict) and _trig_res.get("suppress"):
+        return
 
     if not text:
         return
