@@ -707,7 +707,7 @@ class Layer2Executor:
             "remember", "list_memories", "forget", "schedule_job", "list_jobs", "cancel_job",
             "batch", "multi", "add_emoji_pack", "tag_emoji", "list_emojis", "delete_emoji",
             "send_file", "export_methods", "save_command", "run_command", "review_learning",
-            "analyze_image", "analyze_profile_photo", "search_archive", "get_reactions",
+            "analyze_image", "analyze_profile_photo", "search_archive", "get_reactions", "sandbox_run",
         }
         if action == "tg_api":
             _m = str(decision.get("method") or "").strip()
@@ -1795,6 +1795,73 @@ class Layer2Executor:
                 _fb = _matched.get("fallback_emoji") or "✨"
                 _res = {**_matched, "emoji_html": f'<tg-emoji emoji-id="{_cid}">{_fb}</tg-emoji>' if _cid.isdigit() else _fb}
             return {"ok": ok, "action": action, "method": "delete_emoji", "result": _res if ok else None, "error": "" if ok else f"Custom emoji '{ref}' not found."}
+
+        if action == "sandbox_run":
+            if not self.trainer_url:
+                return {"ok": False, "action": action, "error": "DAZ_TRAINER_URL is not configured on Daz."}
+            import os as _os
+            _sbx_secret = (_os.getenv("SANDBOX_SECRET", "").strip() or _os.getenv("DAZ_SECRET", "").strip())
+            if not _sbx_secret:
+                return {"ok": False, "action": action, "error": "SANDBOX_SECRET (or DAZ_SECRET) is not configured on Render/Altare yet."}
+            _cmd = str(decision.get("command") or "").strip()
+            _code = str(decision.get("code") or "")
+            if not _cmd and not _code.strip():
+                return {"ok": False, "action": action, "error": "Provide either `command` or `code` for sandbox_run."}
+            _timeout = decision.get("timeout", 30)
+            _payload = {
+                "command": _cmd,
+                "code": _code,
+                "files": decision.get("files") if isinstance(decision.get("files"), list) else [],
+                "return_files": decision.get("return_files") if isinstance(decision.get("return_files"), list) else [],
+                "timeout": _timeout,
+            }
+            try:
+                _resp = requests.post(
+                    f"{self.trainer_url.rstrip('/')}/sandbox/run",
+                    json=_payload,
+                    headers={"Authorization": f"Bearer {_sbx_secret}"},
+                    timeout=max(10, min(135, int(_timeout) + 15 if str(_timeout).isdigit() else 45)),
+                )
+                _data = _resp.json() if _resp.headers.get("content-type", "").startswith("application/json") else {"ok": False, "error": _resp.text[:300]}
+            except Exception as _exc:
+                return {"ok": False, "action": action, "error": f"Sandbox request failed: {_exc}"}
+            _ok = bool(_data.get("ok"))
+            _run_id = str(_data.get("run_id") or "")
+            _exit = _data.get("exit_code")
+            _files = [str(x.get("path")) for x in (_data.get("created_files") or []) if isinstance(x, dict)]
+            _out_prev = str(_data.get("stdout") or "").strip().replace("\n", " ")[:180]
+            _err_prev = str(_data.get("stderr") or _data.get("error") or "").strip().replace("\n", " ")[:140]
+            _label = str(decision.get("summary") or decision.get("title") or _cmd or (_code.strip().splitlines()[0] if _code.strip() else "sandbox task"))[:100]
+            _mem_val = f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}] {_label} | exit={_exit} | ok={_ok}"
+            if _files:
+                _mem_val += f" | files={','.join(_files[:8])}"
+            if _out_prev:
+                _mem_val += f" | out={_out_prev}"
+            if not _ok and _err_prev:
+                _mem_val += f" | err={_err_prev}"
+            _mem_key = f"sandbox_last_run"
+            try:
+                self.db.save_memory(ctx["chat_id"], _mem_key, _mem_val[:600])
+                if _run_id:
+                    self.db.save_memory(ctx["chat_id"], f"sandbox_run_{_run_id[:8]}", _mem_val[:600])
+            except Exception:
+                logger.exception("Could not persist sandbox summary memory")
+            return {
+                "ok": _ok,
+                "action": action,
+                "method": "sandbox_run",
+                "run_id": _run_id,
+                "ephemeral": True,
+                "exit_code": _exit,
+                "timed_out": bool(_data.get("timed_out")),
+                "duration_ms": _data.get("duration_ms"),
+                "stdout": _data.get("stdout", ""),
+                "stderr": _data.get("stderr", ""),
+                "created_files": _data.get("created_files", []),
+                "returned_files": _data.get("returned_files", []),
+                "memory_key": f"sandbox_run_{_run_id[:8]}" if _run_id else _mem_key,
+                "error": str(_data.get("error") or ""),
+            }
 
         if action == "ignore":
             return {"ok": True, "action": "ignore"}
