@@ -130,6 +130,17 @@ def _normalize_cond_expr(expr: str) -> str:
     return s
 
 
+def _looks_like_cond_expr(expr: str) -> bool:
+    s = (expr or "").strip().lower()
+    if s.startswith("ai:"):
+        s = s[3:].strip()
+    return s.startswith((
+        "cond:", "message.", "msg.", "message[", "msg[",
+        "if message.", "if msg.", "if message[", "if msg[",
+        "when message.", "when msg.", "not message.", "not msg.",
+    ))
+
+
 def _resolve_cond_value(node: ast.AST, msg_dict: dict[str, Any]) -> Any:
     if isinstance(node, ast.Constant):
         return node.value
@@ -652,9 +663,12 @@ class Layer2Executor:
                     continue
             flt = str(trig.get("filter_text") or "").strip()
             flt_low = flt.lower()
-            if flt_low.startswith("cond:"):
-                if not eval_message_condition(flt[5:].strip(), msg_dict):
+            _cond_body = flt[3:].strip() if flt_low.startswith("ai:") else (flt[5:].strip() if flt_low.startswith("cond:") else flt)
+            if flt_low.startswith("cond:") or (event_type == "message" and _looks_like_cond_expr(flt)):
+                _matched_cond = eval_message_condition(_cond_body, msg_dict)
+                if not _matched_cond:
                     continue
+                logger.info("Trigger id=%s matched cond='%s' (msg_id=%s)", trig.get("id"), _cond_body[:80], event_ctx.get("event_message_id"))
             elif event_type == "message" and (not flt_low or flt_low.startswith("ai:")):
                 # Semantic/AI message triggers (empty or prefixed with `ai:`) are evaluated by Layer 1 AI
                 continue
@@ -667,6 +681,7 @@ class Layer2Executor:
             if t_action == "ignore":
                 suppress = True
                 executed += 1
+                logger.info("Trigger id=%s suppressing reply (msg_id=%s)", trig.get("id"), event_ctx.get("event_message_id"))
                 continue
             if t_action == "multi" and isinstance(task.get("steps"), list):
                 if any(isinstance(st, dict) and str(st.get("action") or "").strip().lower() == "ignore" for st in task["steps"]):
@@ -1072,7 +1087,14 @@ class Layer2Executor:
             return {"ok": ok, "action": action, "method": "cancel_job", "error": "" if ok else "No matching pending job found."}
 
         if action == "create_trigger":
+            if isinstance(decision.get("params"), dict):
+                _p = decision["params"]
+                for _pk in ("event_type", "title", "filter_text", "condition", "ai_condition", "filter_user_id", "task"):
+                    if not decision.get(_pk) and _p.get(_pk) is not None:
+                        decision[_pk] = _p[_pk]
             event_type = str(decision.get("event_type") or "").strip().lower()
+            if not event_type and (decision.get("filter_text") or decision.get("condition") or decision.get("ai_condition") or decision.get("filter_user_id") is not None):
+                event_type = "message"
             if event_type not in {"join", "leave", "join_request", "message", "chat_update"}:
                 return {"ok": False, "action": action, "method": "create_trigger", "error": f"Unsupported event_type '{event_type}'. Use join, leave, join_request, message, or chat_update."}
             task = decision.get("task")
@@ -1105,11 +1127,14 @@ class Layer2Executor:
             filter_text = str(decision.get("filter_text") or "").strip()
             ai_cond = str(decision.get("condition") or decision.get("ai_condition") or "").strip()
             if not filter_text and ai_cond:
-                _low_c = ai_cond.lower()
-                if _low_c.startswith(("cond:", "message.", "msg.", "if message.", "if msg.", "not message.", "not msg.")):
-                    filter_text = f"cond:{_normalize_cond_expr(ai_cond)}"
+                if _looks_like_cond_expr(ai_cond):
+                    _raw_c = ai_cond[3:].strip() if ai_cond.lower().startswith("ai:") else ai_cond
+                    filter_text = f"cond:{_normalize_cond_expr(_raw_c)}"
                 else:
                     filter_text = f"ai:{ai_cond}"
+            elif event_type == "message" and _looks_like_cond_expr(filter_text) and not filter_text.lower().startswith("cond:"):
+                _raw_c = filter_text[3:].strip() if filter_text.lower().startswith("ai:") else filter_text
+                filter_text = f"cond:{_normalize_cond_expr(_raw_c)}"
             if filter_text.lower().startswith("cond:"):
                 _ok_cond, _norm_or_err = validate_message_condition(filter_text[5:])
                 if not _ok_cond:
@@ -1126,6 +1151,7 @@ class Layer2Executor:
                 filter_user_id=resolved_fuid,
                 created_by=ctx.get("sender_id"),
             )
+            logger.info("Created trigger id=%s chat=%s event=%s filter=%r task=%r", trig_id, ctx["chat_id"], event_type, filter_text, task)
             return {
                 "ok": True,
                 "action": action,
