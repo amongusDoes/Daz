@@ -1,3 +1,4 @@
+import ast
 import html
 import logging
 import threading
@@ -106,6 +107,147 @@ def build_actions_registry_seed() -> list[dict[str, Any]]:
             "enabled": True,
         })
     return seed
+
+
+
+def _normalize_cond_expr(expr: str) -> str:
+    s = (expr or "").strip()
+    if s.lower().startswith("cond:"):
+        s = s[5:].strip()
+    low = s.lower()
+    if low.startswith("if "):
+        s = s[3:].strip()
+    elif low.startswith("when "):
+        s = s[5:].strip()
+    if s.endswith(":"):
+        s = s[:-1].strip()
+    # Replace JSON-style literals outside quotes
+    s = re.sub(r"\btrue\b", "True", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bfalse\b", "False", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bnull\b", "None", s, flags=re.IGNORECASE)
+    # Allow Telegram JSON key `.from` (reserved Python keyword) and `.from_user`
+    s = re.sub(r"\.from\b", '["from"]', s)
+    return s
+
+
+def _resolve_cond_value(node: ast.AST, msg_dict: dict[str, Any]) -> Any:
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        vals = [_resolve_cond_value(el, msg_dict) for el in node.elts]
+        return tuple(vals) if isinstance(node.op if hasattr(node, "op") else node, ast.Tuple) else (set(vals) if isinstance(node, ast.Set) else vals)
+    if isinstance(node, ast.UnaryOp):
+        val = _resolve_cond_value(node.operand, msg_dict)
+        if isinstance(node.op, ast.Not):
+            return not bool(val)
+        if isinstance(node.op, ast.USub) and isinstance(val, (int, float)):
+            return -val
+        if isinstance(node.op, ast.UAdd) and isinstance(val, (int, float)):
+            return +val
+        raise ValueError("Unsupported unary operator in condition.")
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            for v in node.values:
+                if not bool(_resolve_cond_value(v, msg_dict)):
+                    return False
+            return True
+        if isinstance(node.op, ast.Or):
+            for v in node.values:
+                if bool(_resolve_cond_value(v, msg_dict)):
+                    return True
+            return False
+        raise ValueError("Unsupported boolean operator in condition.")
+    if isinstance(node, ast.Compare):
+        left = _resolve_cond_value(node.left, msg_dict)
+        for op, comp in zip(node.ops, node.comparators):
+            right = _resolve_cond_value(comp, msg_dict)
+            if isinstance(op, ast.Eq):
+                ok = (left == right)
+            elif isinstance(op, ast.NotEq):
+                ok = (left != right)
+            elif isinstance(op, ast.Is):
+                ok = (left is right)
+            elif isinstance(op, ast.IsNot):
+                ok = (left is not right)
+            elif isinstance(op, ast.In):
+                ok = (left in right) if right is not None else False
+            elif isinstance(op, ast.NotIn):
+                ok = (left not in right) if right is not None else True
+            elif isinstance(op, ast.Lt):
+                ok = left is not None and right is not None and left < right
+            elif isinstance(op, ast.LtE):
+                ok = left is not None and right is not None and left <= right
+            elif isinstance(op, ast.Gt):
+                ok = left is not None and right is not None and left > right
+            elif isinstance(op, ast.GtE):
+                ok = left is not None and right is not None and left >= right
+            else:
+                raise ValueError("Unsupported comparison operator in condition.")
+            if not ok:
+                return False
+            left = right
+        return True
+    parts: list[Any] = []
+    cur: ast.AST = node
+    while True:
+        if isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        elif isinstance(cur, ast.Subscript):
+            sl = cur.slice
+            if isinstance(sl, ast.Constant):
+                parts.append(sl.value)
+            else:
+                raise ValueError("Only constant subscripts are allowed in condition.")
+            cur = cur.value
+        elif isinstance(cur, ast.Name):
+            parts.append(cur.id)
+            break
+        else:
+            raise ValueError(f"Unsupported expression node in condition: {type(cur).__name__}")
+    parts.reverse()
+    if parts and parts[0] in ("message", "msg"):
+        parts = parts[1:]
+    val: Any = msg_dict
+    for p in parts:
+        if isinstance(val, dict):
+            if p == "from_user" and "from_user" not in val and "from" in val:
+                p = "from"
+            if p not in val:
+                return None
+            val = val[p]
+        elif isinstance(val, (list, tuple)) and isinstance(p, int):
+            if 0 <= p < len(val):
+                val = val[p]
+            else:
+                return None
+        else:
+            return None
+    return val
+
+
+def validate_message_condition(expr: str) -> tuple[bool, str]:
+    norm = _normalize_cond_expr(expr)
+    if not norm:
+        return False, "Empty condition expression."
+    try:
+        tree = ast.parse(norm, mode="eval")
+        _resolve_cond_value(tree.body, {})
+        return True, norm
+    except Exception as e:
+        return False, str(e)
+
+
+def eval_message_condition(expr: str, msg_dict: dict[str, Any] | None) -> bool:
+    norm = _normalize_cond_expr(expr)
+    if not norm:
+        return False
+    try:
+        tree = ast.parse(norm, mode="eval")
+        return bool(_resolve_cond_value(tree.body, msg_dict or {}))
+    except Exception:
+        logger.warning("Failed to evaluate message condition: %s", expr)
+        return False
 
 
 class Layer2Executor:
@@ -496,11 +638,13 @@ class Layer2Executor:
             "result": data.get("result"),
         }
 
-    def run_matching_triggers(self, chat_id: int, event_type: str, event_ctx: dict[str, Any]) -> int:
+    def run_matching_triggers(self, chat_id: int, event_type: str, event_ctx: dict[str, Any], *, return_meta: bool = False) -> Any:
         triggers = self.db.list_event_triggers(chat_id, event_type=event_type)
         ev_text = str(event_ctx.get("event_text") or "").lower()
         ev_uid = event_ctx.get("event_user_id")
+        msg_dict = event_ctx.get("message") if isinstance(event_ctx.get("message"), dict) else {}
         executed = 0
+        suppress = False
         for trig in triggers:
             flt_uid = trig.get("filter_user_id")
             if flt_uid is not None:
@@ -508,23 +652,37 @@ class Layer2Executor:
                     continue
             flt = str(trig.get("filter_text") or "").strip()
             flt_low = flt.lower()
-            # Semantic/AI message triggers (empty or prefixed with `ai:`) are evaluated by Layer 1 AI, not substring match
-            if event_type == "message" and (not flt_low or flt_low.startswith("ai:")):
+            if flt_low.startswith("cond:"):
+                if not eval_message_condition(flt[5:].strip(), msg_dict):
+                    continue
+            elif event_type == "message" and (not flt_low or flt_low.startswith("ai:")):
+                # Semantic/AI message triggers (empty or prefixed with `ai:`) are evaluated by Layer 1 AI
                 continue
-            if flt_low:
+            elif flt_low:
                 parts = [p.strip() for p in flt_low.split("|") if p.strip()]
                 if parts and not any(p in ev_text for p in parts):
                     continue
+            task = trig.get("task") if isinstance(trig.get("task"), dict) else {}
+            t_action = str(task.get("action") or "").strip().lower()
+            if t_action == "ignore":
+                suppress = True
+                executed += 1
+                continue
+            if t_action == "multi" and isinstance(task.get("steps"), list):
+                if any(isinstance(st, dict) and str(st.get("action") or "").strip().lower() == "ignore" for st in task["steps"]):
+                    suppress = True
             run_ctx = dict(event_ctx)
             if ev_uid is not None:
                 run_ctx["sender_id"] = ev_uid
             if run_ctx.get("event_message_id") is not None:
                 run_ctx["current_message_id"] = run_ctx["event_message_id"]
             try:
-                self.execute(trig["task"], run_ctx)
+                self.execute(task, run_ctx)
                 executed += 1
             except Exception:
                 logger.exception("Trigger %s (%s) execution failed", trig.get("id"), event_type)
+        if return_meta:
+            return {"executed": executed, "suppress": suppress}
         return executed
 
     def execute(self, decision: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
@@ -947,7 +1105,16 @@ class Layer2Executor:
             filter_text = str(decision.get("filter_text") or "").strip()
             ai_cond = str(decision.get("condition") or decision.get("ai_condition") or "").strip()
             if not filter_text and ai_cond:
-                filter_text = f"ai:{ai_cond}"
+                _low_c = ai_cond.lower()
+                if _low_c.startswith(("cond:", "message.", "msg.", "if message.", "if msg.", "not message.", "not msg.")):
+                    filter_text = f"cond:{_normalize_cond_expr(ai_cond)}"
+                else:
+                    filter_text = f"ai:{ai_cond}"
+            if filter_text.lower().startswith("cond:"):
+                _ok_cond, _norm_or_err = validate_message_condition(filter_text[5:])
+                if not _ok_cond:
+                    return {"ok": False, "action": action, "method": "create_trigger", "error": f"Invalid condition expression: {_norm_or_err}"}
+                filter_text = f"cond:{_norm_or_err}"
             if event_type == "message" and not filter_text and resolved_fuid is None:
                 filter_text = f"ai:{title}"
             trig_id = self.db.create_event_trigger(
