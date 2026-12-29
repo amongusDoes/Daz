@@ -67,6 +67,7 @@ CUSTOM_ACTIONS: dict[str, dict[str, Any]] = {
     "save_command": {"params": ["trigger", "method", "params?", "description?"], "desc": "Save a reusable custom command"},
     "export_methods": {"params": [], "desc": "Export all available and saved methods as a file"},
     "send_file": {"params": ["filename", "content", "caption?"], "desc": "Send a generated text/code/data file as a document"},
+    "sandbox_run": {"params": ["command?", "code?", "files?", "return_files?", "timeout?", "summary?"], "desc": "Run shell commands (curl, bash, python3, git) or Python code in an isolated ephemeral Altare sandbox and auto-save a run summary to memory"},
     "set_chat_mode": {"params": ["scope?", "watch_all_messages?", "response_mode?", "allowed_user_id?", "clear_allowed_user?"], "desc": "Update chat listening/public mode"},
     "set_learning_mode": {"params": ["enabled"], "desc": "Toggle learning observation mode"},
     "review_learning": {"params": [], "desc": "Organize observed chat into a reviewable learning draft"},
