@@ -1358,6 +1358,23 @@ class Layer2Executor:
             resolved_params, err = self._resolve_params(method, raw_params, ctx)
             if err:
                 return {"ok": False, "action": action, "method": method, "error": err}
+        # Sanitize sendRichMessage slideshows so Telegram never rejects non-visual children
+            if method == "sendRichMessage" and isinstance(resolved_params.get("rich_message"), dict):
+                _rm = resolved_params["rich_message"]
+                if isinstance(_rm.get("blocks"), list):
+                    _clean_blocks = []
+                    for _blk in _rm["blocks"]:
+                        if isinstance(_blk, dict) and _blk.get("type") == "slideshow" and isinstance(_blk.get("blocks"), list):
+                            _valid_slides = [
+                                _s for _s in _blk["blocks"]
+                                if isinstance(_s, dict) and _s.get("type") in {"photo", "video", "animation"}
+                            ]
+                            if not _valid_slides:
+                                continue
+                            _blk = dict(_blk)
+                            _blk["blocks"] = _valid_slides
+                        _clean_blocks.append(_blk)
+                    _rm["blocks"] = _clean_blocks
             # Dynamically preserve & merge live Telegram permissions (zero hardcoded field lists)
             if method == "promoteChatMember" and resolved_params.get("chat_id") and resolved_params.get("user_id"):
                 _want_all = bool(resolved_params.pop("all_permissions", False) or resolved_params.pop("grant_all", False))
