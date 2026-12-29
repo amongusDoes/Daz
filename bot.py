@@ -1412,6 +1412,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             + (f"\n```\n{_sbx_diag_note[:380]}\n```" if _sbx_diag_note else "")
         )
         _disc_msgs.append({"role": "daz", "speaker": "Daz", "text": _daz_msg})
+        _push_disc("in_progress", False)
 
         # Turn B: Repair AI analyzes & discusses the fix with Daz
         _advisor_note = ""
@@ -1445,6 +1446,12 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 _push_disc("in_progress", False)
         except Exception as _adv_exc:
             logger.warning("Repair AI advice failed: %s", _adv_exc)
+            _disc_msgs.append({
+                "role": "result",
+                "ok": False,
+                "text": f"{REPAIR_AI_NAME} (`{REPAIR_AI_MODEL}`) unavailable: `{str(_adv_exc)[:220]}`",
+            })
+            _push_disc("in_progress", False)
 
         # Turn C: Daz synthesizes the Repair AI's advice into one concrete JSON action
         _repair_prompt = (
@@ -1453,7 +1460,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             "Rules:\n"
             "- You may emit `tg_api`, `sandbox_run`, `multi`, or any action in ALLOWED_ACTIONS.\n"
             "- Do NOT repeat a previously failed payload verbatim.\n"
-            "- If you need to inspect/fetch/convert data first, emit `sandbox_run`; its output will be fed back to you.\n"
+            "- If you need to inspect/fetch/convert data first, emit `{\"action\": \"sandbox_run\", \"command\": \"<shell cmd>\"}` (ALWAYS include non-empty `command` or `code`).\n"
             "- For `sendRichMessage` media blocks use `{type: T, T: {type: T, media: '<url_or_file_id>'}}` where T is photo/video/animation/document/audio. `slideshow` only accepts photo/video/animation children.\n"
             "- Only emit `chat` if the error is genuinely unrecoverable.\n"
             f"USER REQUEST: {user_text[:400]}\n"
