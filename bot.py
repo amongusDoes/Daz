@@ -1338,6 +1338,23 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         _retry_idx += 1
         _err_txt = str(exec_res.get("error") or exec_res.get("stderr") or "Unknown error")[:800]
         _failed_json = json.dumps(decision, ensure_ascii=False)[:1200]
+        _lessons_block = ""
+        try:
+            if DAZ_TRAINER_URL:
+                _lr = requests.get(
+                    f"{DAZ_TRAINER_URL.rstrip('/')}/activity/lessons",
+                    params={"action": str(exec_res.get("method") or exec_res.get("action") or "")},
+                    timeout=3,
+                )
+                if _lr.status_code == 200:
+                    _ls = (_lr.json() or {}).get("lessons") or []
+                    if _ls:
+                        _lessons_block = "PAST VERIFIED FIXES (reuse if relevant):\n" + "\n".join(
+                            f"- {l.get('action')}: when '{l.get('error_pattern')}' -> {l.get('fix')}"
+                            for l in _ls[:5]
+                        ) + "\n"
+        except Exception:
+            pass
         _repair_prompt = (
             "You are Daz's autonomous self-repair engine. Your previous action FAILED. "
             "Fix the payload/parameters yourself and output ONLY a single valid JSON action to retry "
@@ -1347,6 +1364,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             f"USER REQUEST: {user_text[:400]}\n"
             f"FAILED ACTION ({_retry_idx}/{_MAX_RETRIES}): {_failed_json}\n"
             f"EXACT ERROR: {_err_txt}\n"
+            f"{_lessons_block}"
             "Output ONLY raw JSON:"
         )
         try:
@@ -1378,6 +1396,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                             "retry": _retry_idx,
                             "failed_action": _prev_action,
                             "next_action": str(_fixed_dec.get("method") or _fixed_dec.get("action") or "?"),
+                            "fix_summary": str(_fixed_dec.get("method") or _fixed_dec.get("action") or "") + " " + json.dumps({k: v for k, v in _fixed_dec.items() if k not in {"action", "method"}}, ensure_ascii=False)[:140],
                             "error": _err_txt[:400],
                             "user_request": str(user_text or "")[:160],
                         },
