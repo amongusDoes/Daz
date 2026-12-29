@@ -1126,7 +1126,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         max_when_relevant=15,
         max_when_idle=3,
     )
-    history = db.get_chat_history(chat_id, limit=6)
+    history = db.get_chat_history(chat_id, limit=6, max_age_minutes=30)
     all_memories = db.list_memories(chat_id)
     memories = select_relevant_memories(query_with_reply, all_memories, max_items=12)
     custom_emojis = db.list_custom_emojis(only_tagged=True, limit=30)
@@ -1439,7 +1439,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 _advise_prompt,
                 api_key=REPAIR_AI_API_KEY,
                 model=REPAIR_AI_MODEL,
-                timeout=25,
+                timeout=12,
             )
             _advisor_note = str(_raw_advice or "").strip()[:1400]
             if _advisor_note:
@@ -1619,8 +1619,9 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         return {"ignore": True}
 
     reply = format_execution_reply(AI_BASE_URL, user_text, exec_res, api_key=AI_API_KEY, model=AI_MODEL, custom_emojis=custom_emojis)
-    db.append_chat_history(chat_id, user_role, user_text)
-    db.append_chat_history(chat_id, "Assistant", reply)
+    if exec_res.get("ok"):
+        db.append_chat_history(chat_id, user_role, user_text)
+        db.append_chat_history(chat_id, "Assistant", reply)
     return {"reply": reply}
 
 
