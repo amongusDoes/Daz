@@ -1327,6 +1327,48 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         except Exception as _ack_exc:
             logger.debug("on_ack skipped: %s", _ack_exc)
     exec_res = executor.execute(decision, ctx_snapshot)
+    # Autonomous self-repair loop: if an action fails, let the router inspect the exact error and retry (or use sandbox_run) up to 2 times
+    _MAX_RETRIES = 2
+    _retry_idx = 0
+    while (
+        not exec_res.get("ok")
+        and _retry_idx < _MAX_RETRIES
+        and str(decision.get("action") or "").strip() not in {"chat", "ignore"}
+    ):
+        _retry_idx += 1
+        _err_txt = str(exec_res.get("error") or exec_res.get("stderr") or "Unknown error")[:800]
+        _failed_json = json.dumps(decision, ensure_ascii=False)[:1200]
+        _repair_prompt = (
+            "You are Daz's autonomous self-repair engine. Your previous action FAILED. "
+            "Fix the payload/parameters yourself and output ONLY a single valid JSON action to retry "
+            "(you may use `tg_api`, `sandbox_run`, `multi`, or any action in ALLOWED_ACTIONS; "
+            "for `sendRichMessage` media blocks use `{type: T, T: {type: T, media: '<url_or_file_id>'}}` where T is photo/video/animation/document/audio; "
+            "only emit `chat` if the error is genuinely unrecoverable).\n"
+            f"USER REQUEST: {user_text[:400]}\n"
+            f"FAILED ACTION ({_retry_idx}/{_MAX_RETRIES}): {_failed_json}\n"
+            f"EXACT ERROR: {_err_txt}\n"
+            "Output ONLY raw JSON:"
+        )
+        try:
+            from layer1 import call_llm as _repair_llm, parse_layer1_json as _parse_repair
+            _raw_fix = _repair_llm(
+                ROUTER_AI_BASE_URL or AI_BASE_URL,
+                _repair_prompt,
+                api_key=ROUTER_AI_API_KEY or AI_API_KEY,
+                model=ROUTER_AI_MODEL or AI_MODEL,
+                timeout=30,
+            )
+            _fixed_dec = _parse_repair(_raw_fix or "")
+            if not isinstance(_fixed_dec, dict) or not _fixed_dec.get("action"):
+                break
+            if str(_fixed_dec.get("action")).strip() in {"chat", "ignore"}:
+                break
+            logger.info("Self-repair retry %d/%d: prev=%s err=%s -> next=%s/%s", _retry_idx, _MAX_RETRIES, exec_res.get("method") or exec_res.get("action"), _err_txt[:120], _fixed_dec.get("action"), _fixed_dec.get("method"))
+            decision = _fixed_dec
+            exec_res = executor.execute(decision, ctx_snapshot)
+        except Exception as _rep_exc:
+            logger.warning("Self-repair loop aborted: %s", _rep_exc)
+            break
     if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
         return {
             "reply": "Here is the list of all available and saved methods.",
