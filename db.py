@@ -1034,13 +1034,22 @@ class Database:
                 (chat_id, chat_id),
             )
 
-    def get_chat_history(self, chat_id: int, limit: int = 8) -> list[dict[str, str]]:
+    def get_chat_history(self, chat_id: int, limit: int = 8, max_age_minutes: int | None = 30) -> list[dict[str, str]]:
         ph = self._ph()
-        rows = self._execute(
-            f"SELECT role, content FROM chat_history WHERE chat_id = {ph} ORDER BY id DESC LIMIT {ph}",
-            (chat_id, limit),
-            fetch="all",
-        )
+        if max_age_minutes and max_age_minutes > 0:
+            cutoff = datetime.now(timezone.utc) - timedelta(minutes=int(max_age_minutes))
+            cutoff_val = cutoff if self._use_pg else cutoff.strftime("%Y-%m-%d %H:%M:%S")
+            rows = self._execute(
+                f"SELECT role, content FROM chat_history WHERE chat_id = {ph} AND created_at >= {ph} ORDER BY id DESC LIMIT {ph}",
+                (chat_id, cutoff_val, limit),
+                fetch="all",
+            )
+        else:
+            rows = self._execute(
+                f"SELECT role, content FROM chat_history WHERE chat_id = {ph} ORDER BY id DESC LIMIT {ph}",
+                (chat_id, limit),
+                fetch="all",
+            )
         return list(reversed(rows))
 
     def clear_chat_history(self, chat_id: int) -> None:
