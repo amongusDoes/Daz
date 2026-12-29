@@ -1358,22 +1358,51 @@ class Layer2Executor:
             resolved_params, err = self._resolve_params(method, raw_params, ctx)
             if err:
                 return {"ok": False, "action": action, "method": method, "error": err}
-        # Sanitize sendRichMessage slideshows so Telegram never rejects non-visual children
+        # Normalize & sanitize sendRichMessage media/slideshow blocks to exact Bot API schema
             if method == "sendRichMessage" and isinstance(resolved_params.get("rich_message"), dict):
                 _rm = resolved_params["rich_message"]
+                def _norm_media_blk(_b: dict[str, Any]) -> dict[str, Any]:
+                    _bt = str(_b.get("type") or "").strip().lower()
+                    if _bt in {"photo", "video", "animation", "document", "audio"}:
+                        _inner = _b.get(_bt)
+                        if isinstance(_inner, str) and _inner.strip():
+                            _b = dict(_b)
+                            _b[_bt] = {"type": _bt, "media": _inner.strip()}
+                        elif isinstance(_inner, dict):
+                            if "media" not in _inner and _inner.get("url"):
+                                _b = dict(_b)
+                                _b[_bt] = {"type": _bt, "media": str(_inner["url"]).strip()}
+                        else:
+                            _raw_m = _b.get("media") or _b.get("url") or _b.get("file_id")
+                            if isinstance(_raw_m, str) and _raw_m.strip():
+                                _b = {"type": _bt, _bt: {"type": _bt, "media": _raw_m.strip()}}
+                    return _b
                 if isinstance(_rm.get("blocks"), list):
                     _clean_blocks = []
                     for _blk in _rm["blocks"]:
-                        if isinstance(_blk, dict) and _blk.get("type") == "slideshow" and isinstance(_blk.get("blocks"), list):
+                        if not isinstance(_blk, dict):
+                            continue
+                        if _blk.get("type") == "slideshow" and isinstance(_blk.get("blocks"), list):
                             _valid_slides = [
-                                _s for _s in _blk["blocks"]
+                                _norm_media_blk(_s)
+                                for _s in _blk["blocks"]
                                 if isinstance(_s, dict) and _s.get("type") in {"photo", "video", "animation"}
                             ]
+                            _valid_slides = [_s for _s in _valid_slides if isinstance(_s.get(_s.get("type", "")), dict)]
                             if not _valid_slides:
                                 continue
                             _blk = dict(_blk)
                             _blk["blocks"] = _valid_slides
+                        else:
+                            _blk = _norm_media_blk(_blk)
                         _clean_blocks.append(_blk)
+                    if not _clean_blocks and not _rm.get("markdown") and not _rm.get("html"):
+                        return {
+                            "ok": False,
+                            "action": action,
+                            "method": method,
+                            "error": "rich_message.blocks became empty (slideshow accepts only photo/video/animation blocks with `{type: T, T: {type: T, media: '<url_or_file_id>'}}`).",
+                        }
                     _rm["blocks"] = _clean_blocks
             # Dynamically preserve & merge live Telegram permissions (zero hardcoded field lists)
             if method == "promoteChatMember" and resolved_params.get("chat_id") and resolved_params.get("user_id"):
