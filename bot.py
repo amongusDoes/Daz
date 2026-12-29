@@ -1364,8 +1364,28 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             if str(_fixed_dec.get("action")).strip() in {"chat", "ignore"}:
                 break
             logger.info("Self-repair retry %d/%d: prev=%s err=%s -> next=%s/%s", _retry_idx, _MAX_RETRIES, exec_res.get("method") or exec_res.get("action"), _err_txt[:120], _fixed_dec.get("action"), _fixed_dec.get("method"))
+            _prev_action = str(exec_res.get("method") or exec_res.get("action") or "?")
             decision = _fixed_dec
             exec_res = executor.execute(decision, ctx_snapshot)
+            try:
+                _sbx_sec = os.getenv("SANDBOX_SECRET", "").strip() or os.getenv("DAZ_SECRET", "").strip()
+                if DAZ_TRAINER_URL and _sbx_sec:
+                    requests.post(
+                        f"{DAZ_TRAINER_URL.rstrip('/')}/activity/log",
+                        json={
+                            "kind": "repair",
+                            "ok": bool(exec_res.get("ok")),
+                            "retry": _retry_idx,
+                            "failed_action": _prev_action,
+                            "next_action": str(_fixed_dec.get("method") or _fixed_dec.get("action") or "?"),
+                            "error": _err_txt[:400],
+                            "user_request": str(user_text or "")[:160],
+                        },
+                        headers={"Authorization": f"Bearer {_sbx_sec}"},
+                        timeout=4,
+                    )
+            except Exception:
+                pass
         except Exception as _rep_exc:
             logger.warning("Self-repair loop aborted: %s", _rep_exc)
             break
