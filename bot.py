@@ -1328,8 +1328,19 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             logger.debug("on_ack skipped: %s", _ack_exc)
     exec_res = executor.execute(decision, ctx_snapshot)
     # Autonomous self-repair loop: if an action fails, let the router inspect the exact error and retry (or use sandbox_run) up to 2 times
-    _MAX_RETRIES = 2
+    _MAX_RETRIES = 3
     _retry_idx = 0
+    _orig_action = str(exec_res.get("method") or exec_res.get("action") or decision.get("action") or "?")
+    _orig_is_sandbox = str(decision.get("action") or "").strip() == "sandbox_run"
+    _orig_err = str(exec_res.get("error") or exec_res.get("stderr") or "")[:600]
+    _sbx_diag_used = False
+    _sbx_diag_note = ""
+    _attempt_trail: list[str] = []
+    _seen_payloads: set[str] = set()
+    try:
+        _seen_payloads.add(json.dumps(decision, sort_keys=True, ensure_ascii=False))
+    except Exception:
+        pass
     while (
         not exec_res.get("ok")
         and _retry_idx < _MAX_RETRIES
@@ -1337,33 +1348,45 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     ):
         _retry_idx += 1
         _err_txt = str(exec_res.get("error") or exec_res.get("stderr") or "Unknown error")[:800]
+        _cur_action = str(exec_res.get("method") or exec_res.get("action") or "?")
         _failed_json = json.dumps(decision, ensure_ascii=False)[:1200]
         _lessons_block = ""
         try:
             if DAZ_TRAINER_URL:
                 _lr = requests.get(
                     f"{DAZ_TRAINER_URL.rstrip('/')}/activity/lessons",
-                    params={"action": str(exec_res.get("method") or exec_res.get("action") or "")},
+                    params={"action": _orig_action, "error": _err_txt[:220]},
                     timeout=3,
                 )
                 if _lr.status_code == 200:
                     _ls = (_lr.json() or {}).get("lessons") or []
                     if _ls:
-                        _lessons_block = "PAST VERIFIED FIXES (reuse if relevant):\n" + "\n".join(
-                            f"- {l.get('action')}: when '{l.get('error_pattern')}' -> {l.get('fix')}"
+                        _lessons_block = "PAST VERIFIED FIXES (highest match first — reuse if relevant):\n" + "\n".join(
+                            f"- [{l.get('category','other')}] {l.get('action')} ({l.get('success_pct',100)}% ok, {l.get('hits',1)}×): when '{l.get('error_pattern')}' -> {l.get('fix')}"
                             for l in _ls[:5]
                         ) + "\n"
         except Exception:
             pass
+        _trail_block = (
+            "PRIOR ATTEMPTS THIS TURN:\n" + "\n".join(f"- {t}" for t in _attempt_trail[-4:]) + "\n"
+            if _attempt_trail else ""
+        )
+        _diag_block = f"SANDBOX DIAGNOSTIC OUTPUT:\n{_sbx_diag_note}\n" if _sbx_diag_note else ""
         _repair_prompt = (
-            "You are Daz's autonomous self-repair engine. Your previous action FAILED. "
-            "Fix the payload/parameters yourself and output ONLY a single valid JSON action to retry "
-            "(you may use `tg_api`, `sandbox_run`, `multi`, or any action in ALLOWED_ACTIONS; "
-            "for `sendRichMessage` media blocks use `{type: T, T: {type: T, media: '<url_or_file_id>'}}` where T is photo/video/animation/document/audio; "
-            "only emit `chat` if the error is genuinely unrecoverable).\n"
+            "You are Daz's autonomous self-repair engine (v3). Your action FAILED.\n"
+            "Fix the payload/parameters yourself and output ONLY a single valid JSON action to retry.\n"
+            "Rules:\n"
+            "- You may emit `tg_api`, `sandbox_run`, `multi`, or any action in ALLOWED_ACTIONS.\n"
+            "- Do NOT repeat a previously failed payload verbatim.\n"
+            "- If you need to inspect/fetch/convert data (e.g. find a working direct media URL or test a payload), you may run `sandbox_run` once; its output will be fed back to you so you can retry the original action.\n"
+            "- For `sendRichMessage` media blocks use `{type: T, T: {type: T, media: '<url_or_file_id>'}}` where T is photo/video/animation/document/audio. `slideshow` only accepts photo/video/animation children.\n"
+            "- Only emit `chat` if the error is genuinely unrecoverable.\n"
             f"USER REQUEST: {user_text[:400]}\n"
+            f"ORIGINAL ACTION: {_orig_action}" + (f" | ORIGINAL ERROR: {_orig_err}" if _retry_idx > 1 and _orig_err else "") + "\n"
             f"FAILED ACTION ({_retry_idx}/{_MAX_RETRIES}): {_failed_json}\n"
             f"EXACT ERROR: {_err_txt}\n"
+            f"{_trail_block}"
+            f"{_diag_block}"
             f"{_lessons_block}"
             "Output ONLY raw JSON:"
         )
@@ -1379,12 +1402,22 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             _fixed_dec = _parse_repair(_raw_fix or "")
             if not isinstance(_fixed_dec, dict) or not _fixed_dec.get("action"):
                 break
+            _next_act = str(_fixed_dec.get("method") or _fixed_dec.get("action") or "?").strip()
             if str(_fixed_dec.get("action")).strip() in {"chat", "ignore"}:
                 break
-            logger.info("Self-repair retry %d/%d: prev=%s err=%s -> next=%s/%s", _retry_idx, _MAX_RETRIES, exec_res.get("method") or exec_res.get("action"), _err_txt[:120], _fixed_dec.get("action"), _fixed_dec.get("method"))
-            _prev_action = str(exec_res.get("method") or exec_res.get("action") or "?")
+            # Duplicate-payload loop guard
+            _sig = json.dumps(_fixed_dec, sort_keys=True, ensure_ascii=False)
+            if _sig in _seen_payloads:
+                logger.info("Self-repair aborted: LLM repeated identical payload (%s)", _next_act)
+                _attempt_trail.append(f"#{_retry_idx} duplicate {_next_act} (aborted)")
+                break
+            _seen_payloads.add(_sig)
+            logger.info("Self-repair retry %d/%d: orig=%s cur=%s err=%s -> next=%s", _retry_idx, _MAX_RETRIES, _orig_action, _cur_action, _err_txt[:100], _next_act)
             decision = _fixed_dec
             exec_res = executor.execute(decision, ctx_snapshot)
+            _step_ok = bool(exec_res.get("ok"))
+            _attempt_trail.append(f"#{_retry_idx} {_cur_action} -> {_next_act} ({'ok' if _step_ok else 'fail'})")
+            _fix_sum = _next_act + " " + json.dumps({k: v for k, v in _fixed_dec.items() if k not in {"action", "method"}}, ensure_ascii=False)[:140]
             try:
                 _sbx_sec = os.getenv("SANDBOX_SECRET", "").strip() or os.getenv("DAZ_SECRET", "").strip()
                 if DAZ_TRAINER_URL and _sbx_sec:
@@ -1392,12 +1425,13 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                         f"{DAZ_TRAINER_URL.rstrip('/')}/activity/log",
                         json={
                             "kind": "repair",
-                            "ok": bool(exec_res.get("ok")),
+                            "ok": _step_ok,
                             "retry": _retry_idx,
-                            "failed_action": _prev_action,
-                            "next_action": str(_fixed_dec.get("method") or _fixed_dec.get("action") or "?"),
-                            "fix_summary": str(_fixed_dec.get("method") or _fixed_dec.get("action") or "") + " " + json.dumps({k: v for k, v in _fixed_dec.items() if k not in {"action", "method"}}, ensure_ascii=False)[:140],
-                            "error": _err_txt[:400],
+                            "failed_action": _orig_action,
+                            "next_action": _next_act,
+                            "fix_summary": _fix_sum,
+                            "attempt_trail": _attempt_trail[-6:],
+                            "error": (_orig_err or _err_txt)[:400],
                             "user_request": str(user_text or "")[:160],
                         },
                         headers={"Authorization": f"Bearer {_sbx_sec}"},
@@ -1405,6 +1439,20 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                     )
             except Exception:
                 pass
+            # If Daz used sandbox_run purely to diagnose/prepare a non-sandbox action, chain its output back!
+            if (
+                _step_ok
+                and not _orig_is_sandbox
+                and not _sbx_diag_used
+                and _retry_idx < _MAX_RETRIES
+                and str(_fixed_dec.get("action") or "").strip() == "sandbox_run"
+            ):
+                _sbx_diag_used = True
+                _sbx_diag_note = (
+                    f"stdout: {str(exec_res.get('stdout') or '')[:900]}\n"
+                    f"stderr: {str(exec_res.get('stderr') or '')[:300]}"
+                ).strip()
+                exec_res = {"ok": False, "action": _orig_action, "error": f"Diagnostic sandbox_run finished; now execute the fixed {_orig_action} using the diagnostic output above."}
         except Exception as _rep_exc:
             logger.warning("Self-repair loop aborted: %s", _rep_exc)
             break
