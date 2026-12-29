@@ -64,6 +64,10 @@ SINGLE_MODEL_FAST = os.getenv("SINGLE_MODEL_FAST", "auto").strip().lower()
 ROUTER_AI_API_KEY = os.getenv("ROUTER_AI_API_KEY", "").strip() or AI_API_KEY
 ROUTER_AI_MODEL = os.getenv("ROUTER_AI_MODEL", "").strip() or AI_MODEL
 DAZ_TRAINER_URL = os.getenv("DAZ_TRAINER_URL", "").strip().rstrip("/")
+REPAIR_AI_BASE_URL = os.getenv("REPAIR_AI_BASE_URL", "").strip().rstrip("/") or ROUTER_AI_BASE_URL
+REPAIR_AI_API_KEY = os.getenv("REPAIR_AI_API_KEY", "").strip() or ROUTER_AI_API_KEY
+REPAIR_AI_MODEL = os.getenv("REPAIR_AI_MODEL", "").strip() or ROUTER_AI_MODEL
+REPAIR_AI_NAME = os.getenv("REPAIR_AI_NAME", "").strip() or "Repair AI"
 VISION_BASE_URL = os.getenv("VISION_BASE_URL", "").strip().rstrip("/") or AI_BASE_URL
 VISION_API_KEY = os.getenv("VISION_API_KEY", "").strip() or AI_API_KEY
 VISION_MODEL = os.getenv("VISION_MODEL", "").strip() or AI_MODEL
@@ -1337,6 +1341,34 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     _sbx_diag_note = ""
     _attempt_trail: list[str] = []
     _seen_payloads: set[str] = set()
+    _disc_id = f"rep_{os.urandom(4).hex()}"
+    _disc_msgs: list[dict[str, Any]] = []
+    _sbx_sec = os.getenv("SANDBOX_SECRET", "").strip() or os.getenv("DAZ_SECRET", "").strip()
+
+    def _push_disc(status: str, ok_flag: bool) -> None:
+        try:
+            if DAZ_TRAINER_URL and _sbx_sec and _disc_msgs:
+                requests.post(
+                    f"{DAZ_TRAINER_URL.rstrip('/')}/activity/log",
+                    json={
+                        "kind": "discussion",
+                        "discussion_id": _disc_id,
+                        "status": status,
+                        "ok": ok_flag,
+                        "failed_action": _orig_action,
+                        "repair_ai_name": REPAIR_AI_NAME,
+                        "repair_ai_model": REPAIR_AI_MODEL,
+                        "user_request": str(user_text or "")[:220],
+                        "error": _orig_err[:400],
+                        "retries": _retry_idx,
+                        "messages": _disc_msgs[-20:],
+                    },
+                    headers={"Authorization": f"Bearer {_sbx_sec}"},
+                    timeout=4,
+                )
+        except Exception:
+            pass
+
     try:
         _seen_payloads.add(json.dumps(decision, sort_keys=True, ensure_ascii=False))
     except Exception:
@@ -1372,13 +1404,56 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             if _attempt_trail else ""
         )
         _diag_block = f"SANDBOX DIAGNOSTIC OUTPUT:\n{_sbx_diag_note}\n" if _sbx_diag_note else ""
+
+        # Turn A: Daz reports the failure in the discussion thread
+        _daz_msg = (
+            f"**Retry #{_retry_idx}** — `{_cur_action}` failed.\n"
+            f"Error: `{_err_txt[:360]}`"
+            + (f"\n```\n{_sbx_diag_note[:380]}\n```" if _sbx_diag_note else "")
+        )
+        _disc_msgs.append({"role": "daz", "speaker": "Daz", "text": _daz_msg})
+
+        # Turn B: Repair AI analyzes & discusses the fix with Daz
+        _advisor_note = ""
+        try:
+            from layer1 import call_llm as _repair_llm, parse_json_decision as _parse_repair
+            _advise_prompt = (
+                f"You are {REPAIR_AI_NAME}, Daz's autonomous debugging partner.\n"
+                "Briefly discuss this failure WITH Daz (concise Markdown, max 140 words):\n"
+                "1) Root cause\n2) Exact fix strategy (or suggest `sandbox_run` if data must be inspected/fetched)\n3) What NOT to repeat\n"
+                f"USER REQUEST: {user_text[:300]}\n"
+                f"ORIGINAL ACTION: {_orig_action}\n"
+                f"FAILED PAYLOAD: {_failed_json}\n"
+                f"EXACT ERROR: {_err_txt}\n"
+                f"{_trail_block}{_diag_block}{_lessons_block}"
+                "Reply conversationally to Daz in Markdown:"
+            )
+            _raw_advice = _repair_llm(
+                REPAIR_AI_BASE_URL,
+                _advise_prompt,
+                api_key=REPAIR_AI_API_KEY,
+                model=REPAIR_AI_MODEL,
+                timeout=25,
+            )
+            _advisor_note = str(_raw_advice or "").strip()[:1400]
+            if _advisor_note:
+                _disc_msgs.append({
+                    "role": "repair_ai",
+                    "speaker": f"{REPAIR_AI_NAME} ({REPAIR_AI_MODEL})",
+                    "text": _advisor_note,
+                })
+                _push_disc("in_progress", False)
+        except Exception as _adv_exc:
+            logger.warning("Repair AI advice failed: %s", _adv_exc)
+
+        # Turn C: Daz synthesizes the Repair AI's advice into one concrete JSON action
         _repair_prompt = (
-            "You are Daz's autonomous self-repair engine (v3). Your action FAILED.\n"
-            "Fix the payload/parameters yourself and output ONLY a single valid JSON action to retry.\n"
+            "You are Daz's autonomous self-repair engine (v4). Using your debugging partner's advice below, "
+            "output ONLY a single valid JSON action to retry.\n"
             "Rules:\n"
             "- You may emit `tg_api`, `sandbox_run`, `multi`, or any action in ALLOWED_ACTIONS.\n"
             "- Do NOT repeat a previously failed payload verbatim.\n"
-            "- If you need to inspect/fetch/convert data (e.g. find a working direct media URL or test a payload), you may run `sandbox_run` once; its output will be fed back to you so you can retry the original action.\n"
+            "- If you need to inspect/fetch/convert data first, emit `sandbox_run`; its output will be fed back to you.\n"
             "- For `sendRichMessage` media blocks use `{type: T, T: {type: T, media: '<url_or_file_id>'}}` where T is photo/video/animation/document/audio. `slideshow` only accepts photo/video/animation children.\n"
             "- Only emit `chat` if the error is genuinely unrecoverable.\n"
             f"USER REQUEST: {user_text[:400]}\n"
@@ -1388,6 +1463,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             f"{_trail_block}"
             f"{_diag_block}"
             f"{_lessons_block}"
+            + (f"PARTNER ({REPAIR_AI_NAME}) ADVICE:\n{_advisor_note}\n" if _advisor_note else "") +
             "Output ONLY raw JSON:"
         )
         try:
@@ -1401,25 +1477,43 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             )
             _fixed_dec = _parse_repair(_raw_fix or "")
             if not isinstance(_fixed_dec, dict) or not _fixed_dec.get("action"):
+                _disc_msgs.append({"role": "result", "ok": False, "text": "Stopped: could not parse a valid JSON retry action."})
+                _push_disc("unresolved", False)
                 break
             _next_act = str(_fixed_dec.get("method") or _fixed_dec.get("action") or "?").strip()
             if str(_fixed_dec.get("action")).strip() in {"chat", "ignore"}:
+                _disc_msgs.append({"role": "daz", "speaker": "Daz", "text": "This looks unrecoverable automatically — replying to the user."})
+                _push_disc("unresolved", False)
                 break
-            # Duplicate-payload loop guard
             _sig = json.dumps(_fixed_dec, sort_keys=True, ensure_ascii=False)
             if _sig in _seen_payloads:
                 logger.info("Self-repair aborted: LLM repeated identical payload (%s)", _next_act)
                 _attempt_trail.append(f"#{_retry_idx} duplicate {_next_act} (aborted)")
+                _disc_msgs.append({"role": "result", "ok": False, "text": f"Loop guard stopped duplicate `{_next_act}` payload."})
+                _push_disc("unresolved", False)
                 break
             _seen_payloads.add(_sig)
+            _disc_msgs.append({
+                "role": "daz",
+                "speaker": "Daz",
+                "text": f"Trying `{_next_act}`:\n```json\n{json.dumps(_fixed_dec, ensure_ascii=False)[:600]}\n```",
+            })
             logger.info("Self-repair retry %d/%d: orig=%s cur=%s err=%s -> next=%s", _retry_idx, _MAX_RETRIES, _orig_action, _cur_action, _err_txt[:100], _next_act)
             decision = _fixed_dec
             exec_res = executor.execute(decision, ctx_snapshot)
             _step_ok = bool(exec_res.get("ok"))
             _attempt_trail.append(f"#{_retry_idx} {_cur_action} -> {_next_act} ({'ok' if _step_ok else 'fail'})")
             _fix_sum = _next_act + " " + json.dumps({k: v for k, v in _fixed_dec.items() if k not in {"action", "method"}}, ensure_ascii=False)[:140]
+            _disc_msgs.append({
+                "role": "result",
+                "ok": _step_ok,
+                "text": (
+                    f"Attempt #{_retry_idx} (`{_next_act}`) **SUCCEEDED**"
+                    if _step_ok else
+                    f"Attempt #{_retry_idx} (`{_next_act}`) **FAILED**: `{str(exec_res.get('error') or exec_res.get('stderr') or '')[:220]}`"
+                ),
+            })
             try:
-                _sbx_sec = os.getenv("SANDBOX_SECRET", "").strip() or os.getenv("DAZ_SECRET", "").strip()
                 if DAZ_TRAINER_URL and _sbx_sec:
                     requests.post(
                         f"{DAZ_TRAINER_URL.rstrip('/')}/activity/log",
@@ -1427,6 +1521,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                             "kind": "repair",
                             "ok": _step_ok,
                             "retry": _retry_idx,
+                            "discussion_id": _disc_id,
                             "failed_action": _orig_action,
                             "next_action": _next_act,
                             "fix_summary": _fix_sum,
@@ -1439,7 +1534,6 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                     )
             except Exception:
                 pass
-            # If Daz used sandbox_run purely to diagnose/prepare a non-sandbox action, chain its output back!
             if (
                 _step_ok
                 and not _orig_is_sandbox
@@ -1452,9 +1546,14 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                     f"stdout: {str(exec_res.get('stdout') or '')[:900]}\n"
                     f"stderr: {str(exec_res.get('stderr') or '')[:300]}"
                 ).strip()
+                _push_disc("in_progress", False)
                 exec_res = {"ok": False, "action": _orig_action, "error": f"Diagnostic sandbox_run finished; now execute the fixed {_orig_action} using the diagnostic output above."}
+            else:
+                _push_disc("resolved" if _step_ok else ("in_progress" if _retry_idx < _MAX_RETRIES else "unresolved"), _step_ok)
         except Exception as _rep_exc:
             logger.warning("Self-repair loop aborted: %s", _rep_exc)
+            _disc_msgs.append({"role": "result", "ok": False, "text": f"Aborted: `{str(_rep_exc)[:200]}`"})
+            _push_disc("unresolved", False)
             break
     if exec_res.get("method") == "export_methods" and exec_res.get("ok"):
         return {
