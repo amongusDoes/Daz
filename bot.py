@@ -78,7 +78,7 @@ OWNER_IDS = {
     if x.strip().lstrip("-").isdigit()
 }
 TELEGRAM_MAX_LEN = 4000
-BURST_DEBOUNCE_SECONDS = 0.4
+BURST_DEBOUNCE_SECONDS = 0.15
 _PENDING_BURSTS: dict[tuple[int, int], list[dict[str, Any]]] = {}
 _BURST_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 from collections import deque as _deque
@@ -1232,18 +1232,22 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     if decision.get("action") == "chat":
         react_emoji = str(decision.get("react_emoji") or "").strip()
         if react_emoji and ctx_snapshot.get("current_message_id"):
-            executor.execute(
-                {
-                    "action": "tg_api",
-                    "method": "setMessageReaction",
-                    "params": {"message_id": ctx_snapshot["current_message_id"], "reaction": react_emoji},
-                },
-                ctx_snapshot,
-            )
+            threading.Thread(
+                target=executor.execute,
+                args=(
+                    {
+                        "action": "tg_api",
+                        "method": "setMessageReaction",
+                        "params": {"message_id": ctx_snapshot["current_message_id"], "reaction": react_emoji},
+                    },
+                    ctx_snapshot,
+                ),
+                daemon=True,
+            ).start()
         _draft_reply = str(decision.get("reply") or "").strip()
         _identity_leak = bool(re.search(r"\b(?:muse|nemotron|nvidia|meta\s+(?:built|model|ai)|i\s+am\s+(?:an?\s+)?(?:ai|llm|language\s+model)|built\s+by\s+(?:meta|nvidia|openai|google|anthropic))\b", _draft_reply, re.I))
         _force_fast = SINGLE_MODEL_FAST in {"1", "true", "yes", "on"}
-        _use_writer = (not _draft_reply) or _identity_leak or ((not _force_fast) and (ROUTER_AI_BASE_URL != AI_BASE_URL))
+        _use_writer = (not _draft_reply) or _identity_leak
         if _use_writer:
             reply = format_chat_reply(
                 AI_BASE_URL,
@@ -1346,28 +1350,29 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     _sbx_sec = os.getenv("SANDBOX_SECRET", "").strip() or os.getenv("DAZ_SECRET", "").strip()
 
     def _push_disc(status: str, ok_flag: bool) -> None:
-        try:
-            if DAZ_TRAINER_URL and _sbx_sec and _disc_msgs:
-                requests.post(
-                    f"{DAZ_TRAINER_URL.rstrip('/')}/activity/log",
-                    json={
-                        "kind": "discussion",
-                        "discussion_id": _disc_id,
-                        "status": status,
-                        "ok": ok_flag,
-                        "failed_action": _orig_action,
-                        "repair_ai_name": REPAIR_AI_NAME,
-                        "repair_ai_model": REPAIR_AI_MODEL,
-                        "user_request": str(user_text or "")[:220],
-                        "error": _orig_err[:400],
-                        "retries": _retry_idx,
-                        "messages": _disc_msgs[-20:],
-                    },
-                    headers={"Authorization": f"Bearer {_sbx_sec}"},
-                    timeout=4,
-                )
-        except Exception:
-            pass
+        if not (DAZ_TRAINER_URL and _sbx_sec and _disc_msgs):
+            return
+        _payload = {
+            "kind": "discussion",
+            "discussion_id": _disc_id,
+            "status": status,
+            "ok": ok_flag,
+            "failed_action": _orig_action,
+            "repair_ai_name": REPAIR_AI_NAME,
+            "repair_ai_model": REPAIR_AI_MODEL,
+            "user_request": str(user_text or "")[:220],
+            "error": _orig_err[:400],
+            "retries": _retry_idx,
+            "messages": [dict(m) for m in _disc_msgs[-20:]],
+        }
+        _url = f"{DAZ_TRAINER_URL.rstrip('/')}/activity/log"
+        _hdr = {"Authorization": f"Bearer {_sbx_sec}"}
+        def _send() -> None:
+            try:
+                requests.post(_url, json=_payload, headers=_hdr, timeout=4)
+            except Exception:
+                pass
+        threading.Thread(target=_send, daemon=True).start()
 
     try:
         _seen_payloads.add(json.dumps(decision, sort_keys=True, ensure_ascii=False))
