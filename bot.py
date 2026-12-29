@@ -1350,7 +1350,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             "Output ONLY raw JSON:"
         )
         try:
-            from layer1 import call_llm as _repair_llm, parse_layer1_json as _parse_repair
+            from layer1 import call_llm as _repair_llm, parse_json_decision as _parse_repair
             _raw_fix = _repair_llm(
                 ROUTER_AI_BASE_URL or AI_BASE_URL,
                 _repair_prompt,
