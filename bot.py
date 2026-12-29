@@ -1319,7 +1319,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     if decision.get('action') == 'tag_emoji' and decision.get('meaning') and not decision.get('tag'):
         decision['tag'] = distill_emoji_tag(AI_BASE_URL, str(decision.get('meaning')), '', AI_API_KEY, AI_MODEL)
     # Send a quick first message ONLY when executing a real multi-step/heavy task AND the LLM provided a natural `ack`
-    _HEAVY_ACTIONS = {"batch", "multi", "analyze_image", "analyze_profile_photo", "add_emoji_pack", "review_learning", "send_file", "export_methods", "search_archive"}
+    _HEAVY_ACTIONS = {"batch", "multi", "analyze_image", "analyze_profile_photo", "add_emoji_pack", "review_learning", "send_file", "export_methods", "search_archive", "sandbox_run"}
     _llm_ack = str(decision.get("ack") or "").strip()
     if on_ack and ctx_snapshot.get("directly_addressed", True) and str(decision.get("action") or "").strip() in _HEAVY_ACTIONS and _llm_ack:
         try:
