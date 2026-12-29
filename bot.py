@@ -1319,7 +1319,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     if decision.get('action') == 'tag_emoji' and decision.get('meaning') and not decision.get('tag'):
         decision['tag'] = distill_emoji_tag(AI_BASE_URL, str(decision.get('meaning')), '', AI_API_KEY, AI_MODEL)
     # Send a quick first message ONLY when executing a real multi-step/heavy task AND the LLM provided a natural `ack`
-    _HEAVY_ACTIONS = {"batch", "multi", "analyze_image", "analyze_profile_photo", "add_emoji_pack", "review_learning", "send_file", "export_methods", "search_archive", "sandbox_run"}
+    _HEAVY_ACTIONS = {"batch", "multi", "analyze_image", "analyze_profile_photo", "add_emoji_pack", "review_learning", "send_file", "export_methods", "search_archive"}
     _llm_ack = str(decision.get("ack") or "").strip()
     if on_ack and ctx_snapshot.get("directly_addressed", True) and str(decision.get("action") or "").strip() in _HEAVY_ACTIONS and _llm_ack:
         try:
@@ -1391,7 +1391,12 @@ _RICH_TRIGGER_RE = re.compile(
 
 
 def _should_use_rich_message(text: str) -> bool:
-    s = text or ""
+    s = (text or "").strip()
+    if not s:
+        return False
+    # Always prefer Telegram native sendRichMessage for clean, consistent rendering (falls back to HTML if rejected)
+    if os.getenv("SEND_RICH_ALWAYS", "true").strip().lower() not in {"0", "false", "no", "off"}:
+        return True
     if len(s) > 260:
         return True
     return bool(_RICH_TRIGGER_RE.search(s))
