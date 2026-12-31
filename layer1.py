@@ -450,7 +450,8 @@ DAZ_PERSONA = (
     "CLARITY (ASD-STE100 inspired, supplemental):\n"
     "- Read slang, informal phrasing, and typos from context; keep all important details and intent.\n"
     "- Address every part of multi-part requests. Use clear, consistent terms for technical topics.\n"
-    "- Ask one short clarification only when real ambiguity remains. Never invent facts or state guesses as confirmed.\n"
+    "- Ask one short clarification only when real ambiguity remains. Never invent facts, names, links, numbers, or action results — if you didn't just verify it in live context or tool output, say you don't know.\n"
+    "- TOPIC & FAILED-ACTION DISCIPLINE: Treat a greeting or new message as a fresh conversation. NEVER spontaneously bring up, apologize for, retry, or mention a previous failed action, error, timeout, or unfinished request unless the user explicitly asks about it right now (e.g. 'why did that fail?', 'try again'). Never drag in unrelated old topics or random details just because they appear in memory or history.\n"
     "- Keep casual chat natural — don't force stiff technical English into ordinary conversation.\n"
 )
 
@@ -759,9 +760,27 @@ def format_chat_reply(
     """Writer layer (Layer 3): turns the Router's chat decision/draft into a clean, natural final reply."""
     draft_reply = str(router_decision.get("reply") or "").strip()
     intent = str(router_decision.get("intent") or "").strip()
+    _asking_about_past = bool(re.search(
+        r"\b(?:fail|failed|error|why|earlier|before|previous|last\s+(?:time|msg|message|action|command)|again|retry|still|broken|didn't\s+work|didnt\s+work|couldn't|couldnt)\b",
+        user_text or "",
+        re.I,
+    ))
+    _stale_err_re = re.compile(
+        r"(?:^action failed:|^couldn't run\b|^done\s+[—-]\s+executed\b|timed out|returned an empty response|no recent messages or lessons to revise)",
+        re.I,
+    )
     history_block = "None"
     if history:
-        history_block = "\n".join(f"{h['role']}: {str(h['content'])[:200]}" for h in history[-4:])
+        _clean_hist = []
+        for h in history[-6:]:
+            _hc = str(h.get("content") or "").strip()
+            if not _hc:
+                continue
+            if (not _asking_about_past) and str(h.get("role") or "").lower() == "assistant" and _stale_err_re.search(_hc):
+                continue
+            _clean_hist.append(f"{h['role']}: {_hc[:200]}")
+        if _clean_hist:
+            history_block = "\n".join(_clean_hist[-4:])
     mem_block = "None"
     if memories:
         style_mems = [
@@ -795,7 +814,13 @@ def format_chat_reply(
                 _tag += f" ({_uname})"
             if _uid is not None:
                 _tag += f" [id={_uid}]"
-            _live_lines.append(f"{_tag}: {str(m.get('text', ''))[:160]}")
+            _age_tag = ""
+            _ep = m.get("ts_epoch")
+            if isinstance(_ep, (int, float)):
+                import time as _t_age
+                _mins = max(0, int((_t_age.time() - _ep) // 60))
+                _age_tag = f" [{_mins}m ago]" if _mins > 0 else " [just now]"
+            _live_lines.append(f"{_tag}{_age_tag}: {str(m.get('text', ''))[:160]}")
         _live_block = "\n".join(_live_lines)
     prompt = (
         "You are Daz. Write the FINAL message to send in Telegram — plain text/minimal Markdown only, NO JSON, NO thinking prose.\n"
@@ -803,7 +828,7 @@ def format_chat_reply(
         "RULES:\n"
         f"{DAZ_PERSONA}\n"
         "1. Follow the personality, length matching, clarity rules above, and any learned style rules below.\n"
-        "2. Answer ONLY what was just asked. Do NOT start with 'Hlo Amo' / 'Oi Amo' / repeated greetings or emojis every turn, and do NOT bring back old unrelated topics or list what you can do.\n"
+        "2. Answer ONLY what was just asked. Do NOT start with 'Hlo Amo' / 'Oi Amo' / repeated greetings or emojis every turn. NEVER bring back old unrelated topics, failed/unfinished past actions, or random details from memory/history unless the user explicitly asks about them right now. NEVER guess or hallucinate facts you don't see in live context.\n"
         "3. Never output JSON braces, quotes, or meta commentary like 'Wait—' or 'Let me check'.\n"
         "4. Output clean, consistent Telegram Rich Markdown (`sendRichMessage` is always used). Never paste bare giant URLs — always wrap URLs as clickable `[Label](https://...)` links. Use fenced code blocks (`` ```...``` ``) for raw text/code/command output, clean multi-line Markdown tables or lists for multi-item data, and `<details><summary>Details</summary>...</details>` for long outputs. Keep short 1-line replies crisp and clean. Whenever a reply has structure, details, comparisons, steps, or multiple points: `<details><summary>Title</summary>...content...</details>` or `>> line` (native collapsible block), `> line` (quote/callout), real multi-line Markdown tables (ALWAYS put a blank line before/after and each row on its OWN line — never collapse `| |` onto one line!), checkboxes (`- [x]` / `- [ ]`), bullet/numbered lists (`- item`, `1. item`), references/links (`[Title](https://...)`, `[Name](tg://user?id=<id>)`), `**bold**`, `*italic*`, `~~strike~~`, `||spoiler||`, `` `code` ``, and ```code blocks```. Keep tiny 1-line casual replies simple.\n"
         f"{_format_custom_emojis_block(custom_emojis)}"
