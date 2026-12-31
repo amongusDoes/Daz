@@ -657,7 +657,7 @@ async def _self_revision_loop(app: Application) -> None:
 
 
 async def cmd_revise(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_user or update.effective_user.id not in OWNER_IDS:
+    if not update.message or not update.effective_chat or not _is_authorized(update):
         return
     arg = (context.args[0].lower() if context.args else "daily")
     period = "weekly" if arg.startswith("w") else "daily"
@@ -1387,13 +1387,13 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         _use_writer = (not _draft_reply) or _identity_leak
         if _use_writer:
             reply = format_chat_reply(
-                AI_BASE_URL,
+                REPAIR_AI_BASE_URL or AI_BASE_URL,
                 user_text,
                 decision,
                 history=history,
                 memories=memories,
-                api_key=AI_API_KEY,
-                model=AI_MODEL,
+                api_key=REPAIR_AI_API_KEY or AI_API_KEY,
+                model=REPAIR_AI_MODEL or AI_MODEL,
                 custom_emojis=custom_emojis,
                 live_chat_window=ctx_snapshot.get("live_chat_window"),
                 speaker={
@@ -1755,7 +1755,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     if not ctx_snapshot.get("directly_addressed", True) and exec_res.get("ok"):
         return {"ignore": True}
 
-    reply = format_execution_reply(AI_BASE_URL, user_text, exec_res, api_key=AI_API_KEY, model=AI_MODEL, custom_emojis=custom_emojis)
+    reply = format_execution_reply(REPAIR_AI_BASE_URL or AI_BASE_URL, user_text, exec_res, api_key=REPAIR_AI_API_KEY or AI_API_KEY, model=REPAIR_AI_MODEL or AI_MODEL, custom_emojis=custom_emojis)
     if exec_res.get("ok"):
         db.append_chat_history(chat_id, user_role, user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
