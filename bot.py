@@ -68,6 +68,34 @@ REPAIR_AI_BASE_URL = os.getenv("REPAIR_AI_BASE_URL", "").strip().rstrip("/") or 
 REPAIR_AI_API_KEY = os.getenv("REPAIR_AI_API_KEY", "").strip() or ROUTER_AI_API_KEY
 REPAIR_AI_MODEL = os.getenv("REPAIR_AI_MODEL", "").strip() or ROUTER_AI_MODEL
 REPAIR_AI_NAME = os.getenv("REPAIR_AI_NAME", "").strip() or "Repair AI"
+_REPAIR_FALLBACK_RAW = os.getenv(
+    "REPAIR_AI_FALLBACK_MODELS",
+    "qwen/qwen4-35b-a3b,moonshotai/kimi-k3.1-pro",
+).strip()
+REPAIR_AI_MODEL_CHAIN: list[str] = []
+for _m in [REPAIR_AI_MODEL, *[x.strip() for x in _REPAIR_FALLBACK_RAW.split(",")]]:
+    if _m and _m not in REPAIR_AI_MODEL_CHAIN:
+        REPAIR_AI_MODEL_CHAIN.append(_m)
+
+
+def _call_repair_ai(prompt: str, timeout: int = 12) -> tuple[str, str]:
+    """Call Repair AI (Hina) with automatic failover across REPAIR_AI_MODEL_CHAIN. Returns (text, used_model)."""
+    base = REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL
+    key = REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY
+    last_exc: Exception | None = None
+    for idx, model_name in enumerate(REPAIR_AI_MODEL_CHAIN or [REPAIR_AI_MODEL]):
+        try:
+            out = str(call_llm(base, prompt, api_key=key, model=model_name, timeout=timeout) or "").strip()
+            if out:
+                if idx > 0:
+                    logger.info("Repair AI failover succeeded using %s", model_name)
+                return out, model_name
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("Repair AI model %s failed (%d/%d): %s", model_name, idx + 1, len(REPAIR_AI_MODEL_CHAIN), exc)
+    if last_exc:
+        raise last_exc
+    return "", REPAIR_AI_MODEL
 VISION_BASE_URL = os.getenv("VISION_BASE_URL", "").strip().rstrip("/") or AI_BASE_URL
 VISION_API_KEY = os.getenv("VISION_API_KEY", "").strip() or AI_API_KEY
 VISION_MODEL = os.getenv("VISION_MODEL", "").strip() or AI_MODEL
@@ -551,7 +579,7 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
     target_set: set[int] = set()
     if chat_id is not None:
         target_set.add(int(chat_id))
-    for tbl in ("chat_history", "chat_archive", "chat_settings"):
+    for tbl in ("recent_messages", "chat_history", "chat_archive", "chat_settings"):
         try:
             rows = db._execute(f"SELECT DISTINCT chat_id FROM {tbl} LIMIT 25", (), fetch="all")
             for r in (rows or []):
@@ -561,8 +589,26 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
             continue
     target_chats = sorted(target_set)
 
-    # Gather global recent messages across ALL groups (including silent /learn groups like Code Bracket)
+    # Gather global recent messages across ALL groups (including fresh silent Code Bracket messages in recent_messages)
     global_msgs: list[str] = []
+    seen_texts: set[str] = set()
+    bot_false = "FALSE" if getattr(db, "_use_pg", False) else "0"
+    try:
+        rrows = db._execute(
+            f"SELECT username, text FROM recent_messages WHERE created_at >= {ph} AND is_bot = {bot_false} ORDER BY id DESC LIMIT {ph}",
+            (cutoff_val, sample_limit),
+            fetch="all",
+        )
+        for r in reversed(rrows or []):
+            t = str(r.get("text") or "").strip()
+            if t and not t.startswith("/"):
+                key_t = t[:120].lower()
+                if key_t not in seen_texts:
+                    seen_texts.add(key_t)
+                    un = str(r.get("username") or "").strip().lstrip("@")
+                    global_msgs.append(f"{('@' + un) if un else 'User'}: {t[:200]}")
+    except Exception:
+        pass
     for tbl in ("chat_archive", "chat_history"):
         try:
             rows = db._execute(
@@ -573,7 +619,10 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
             for r in reversed(rows or []):
                 c = str(r.get("content") or "").strip()
                 if c:
-                    global_msgs.append(f"{r.get('role') or 'User'}: {c[:200]}")
+                    key_t = c[:120].lower()
+                    if key_t not in seen_texts:
+                        seen_texts.add(key_t)
+                        global_msgs.append(f"{r.get('role') or 'User'}: {c[:200]}")
         except Exception:
             continue
     convo = "\n".join(global_msgs[-60:])
@@ -607,13 +656,11 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
         + (f"RECENT FIX LESSONS:\n{lessons_snippet}\n" if lessons_snippet else "")
         + "Output ONLY the concise bullet note:"
     )
-    note = str(call_llm(
-        REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL,
-        prompt,
-        api_key=REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY,
-        model=REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL,
-        timeout=20,
-    ) or "").strip()
+    try:
+        note, _shadow_model = _call_repair_ai(prompt, timeout=20)
+    except Exception as _s_exc:
+        logger.warning("Shadow revision LLM failed across failover chain: %s", _s_exc)
+        note = ""
     if not note:
         return {"ok": False, "period": period, "updated": [], "messages_seen": len(global_msgs)}
 
@@ -916,7 +963,7 @@ async def cmd_learn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(f"Organizing {len(msgs)} observed message(s) into a draft for your review...")
         chat_title = getattr(update.effective_chat, "title", None) or "current chat"
         draft_data = await asyncio.to_thread(
-            distill_conversation_to_draft, AI_BASE_URL, msgs, chat_title, AI_API_KEY, AI_MODEL
+            distill_conversation_to_draft, REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL, msgs, chat_title, REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY, REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL
         )
         draft = db.create_learning_draft(
             chat_id,
@@ -1037,9 +1084,9 @@ def _vision_tag_batch(
             img_bytes if use_vision else None,
             fallback_emoji=e.get("fallback_emoji") or "",
             pack_name=e.get("pack_name") or "",
-            base_url=AI_BASE_URL,
-            api_key=AI_API_KEY,
-            model=AI_MODEL,
+            base_url=REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL,
+            api_key=REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY,
+            model=REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL,
             trainer_url=DAZ_TRAINER_URL if use_vision else "",
             vision_base_url=VISION_BASE_URL if use_vision else "",
             vision_api_key=VISION_API_KEY if use_vision else "",
@@ -1220,7 +1267,7 @@ async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         items = db.list_custom_emojis(limit=300)
         matched = next((e for e in items if str(e["id"]) == ref or e["custom_emoji_id"] == ref), None)
         fb = matched["fallback_emoji"] if matched else ""
-        one_word = await asyncio.to_thread(distill_emoji_tag, AI_BASE_URL, meaning, fb, AI_API_KEY, AI_MODEL)
+        one_word = await asyncio.to_thread(distill_emoji_tag, REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL, meaning, fb, REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY, REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL)
         updated = db.tag_custom_emoji(ref, one_word, description=meaning)
         if not updated:
             await update.message.reply_text(f"Couldn't find custom emoji `#{ref}`.", parse_mode="Markdown")
@@ -1439,13 +1486,13 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                     "reply": "",
                 }
                 retried = format_chat_reply(
-                    AI_BASE_URL,
+                    REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL,
                     user_text,
                     retry_decision,
                     history=router_history,
                     memories=memories,
-                    api_key=AI_API_KEY,
-                    model=AI_MODEL,
+                    api_key=REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY,
+                    model=REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL,
                     custom_emojis=custom_emojis,
                 )
                 if retried and not is_refusal_text(retried):
@@ -1475,7 +1522,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         msgs = db.get_messages_for_learning(chat_id, limit=100)
         if not msgs:
             return {"reply": format_execution_reply(ROUTER_AI_BASE_URL or AI_BASE_URL, user_text, {"ok": True, "action": "learn_review", "new_messages": 0, "note": "No new observed messages yet"}, api_key=ROUTER_AI_API_KEY or AI_API_KEY, model=ROUTER_AI_MODEL or AI_MODEL)}
-        draft_data = distill_conversation_to_draft(AI_BASE_URL, msgs, "current chat", AI_API_KEY, AI_MODEL)
+        draft_data = distill_conversation_to_draft(REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL, msgs, "current chat", REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY, REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL)
         draft = db.create_learning_draft(
             chat_id,
             source_label="current chat",
@@ -1487,7 +1534,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         return {"reply": format_draft_for_review(draft)}
 
     if decision.get('action') == 'tag_emoji' and decision.get('meaning') and not decision.get('tag'):
-        decision['tag'] = distill_emoji_tag(AI_BASE_URL, str(decision.get('meaning')), '', AI_API_KEY, AI_MODEL)
+        decision['tag'] = distill_emoji_tag(REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL, str(decision.get('meaning')), '', REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY, REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL)
     # Send a quick first message ONLY when executing a real multi-step/heavy task AND the LLM provided a natural `ack`
     _HEAVY_ACTIONS = {"batch", "multi", "analyze_image", "analyze_profile_photo", "add_emoji_pack", "review_learning", "send_file", "export_methods", "search_archive"}
     _llm_ack = str(decision.get("ack") or "").strip()
@@ -1596,18 +1643,12 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 f"{_trail_block}{_diag_block}{_lessons_block}"
                 "Reply conversationally to Daz in Markdown:"
             )
-            _raw_advice = _repair_llm(
-                REPAIR_AI_BASE_URL,
-                _advise_prompt,
-                api_key=REPAIR_AI_API_KEY,
-                model=REPAIR_AI_MODEL,
-                timeout=12,
-            )
+            _raw_advice, _used_repair_model = _call_repair_ai(_advise_prompt, timeout=12)
             _advisor_note = str(_raw_advice or "").strip()[:1400]
             if _advisor_note:
                 _disc_msgs.append({
                     "role": "repair_ai",
-                    "speaker": f"{REPAIR_AI_NAME} ({REPAIR_AI_MODEL})",
+                    "speaker": f"{REPAIR_AI_NAME} ({_used_repair_model})",
                     "text": _advisor_note,
                 })
                 _push_disc("in_progress", False)
@@ -1755,13 +1796,13 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 "intent": decision.get("intent") or user_text,
             }
             reply = format_chat_reply(
-                AI_BASE_URL,
+                REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL,
                 user_text,
                 fallback_decision,
                 history=history,
                 memories=memories,
-                api_key=AI_API_KEY,
-                model=AI_MODEL,
+                api_key=REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY,
+                model=REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL,
                 custom_emojis=custom_emojis,
                 live_chat_window=ctx_snapshot.get("live_chat_window"),
                 speaker={
