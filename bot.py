@@ -738,6 +738,10 @@ async def cmd_revise(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             markdown_to_telegram_html(f"**Shadow-Intent ({period}) revision saved:**\n{res['updated'][0]['note']}"),
             parse_mode=ParseMode.HTML,
         )
+    elif res.get("messages_seen", 0) > 0:
+        await update.message.reply_text(
+            f"Found {res['messages_seen']} recent message(s) for {period}, but the revision AI models timed out or returned empty — try `/revise {period}` again in a moment."
+        )
     else:
         await update.message.reply_text(f"No recent messages or lessons to revise for {period} yet.")
 
