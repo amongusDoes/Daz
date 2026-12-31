@@ -809,7 +809,10 @@ def format_chat_reply(
             return cleaned
     except Exception as exc:
         logger.warning("Writer layer fallback: %s", exc)
-    return _sanitize_chat_reply(draft_reply)
+    _cleaned_draft = _sanitize_chat_reply(draft_reply)
+    if _cleaned_draft and re.search(r"\b(?:muse|nemotron|meta\s+(?:model|ai)|built\s+by\s+meta)\b", _cleaned_draft, re.I):
+        return "I'm Daz — what's up?"
+    return _cleaned_draft
 
 
 def format_execution_reply(
