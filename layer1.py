@@ -97,13 +97,17 @@ def call_llm(base_url: str, prompt: str, api_key: str = "", model: str = "gpt-4o
         url = base_url.rstrip("/")
         if not url.endswith("/chat/completions"):
             url = f"{url}/chat/completions"
+        _body: dict[str, Any] = {
+            "model": model or "gpt-4o-mini",
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 2048,
+        }
+        # Disable hidden thinking on NVIDIA NIM hybrid reasoning models so they reply fast with real content.
+        if "nvidia.com" in url.lower():
+            _body["chat_template_kwargs"] = {"enable_thinking": False}
         resp = _HTTP.post(
             url,
-            json={
-                "model": model or "gpt-4o-mini",
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 1024,
-            },
+            json=_body,
             headers={**headers, "Content-Type": "application/json"},
             timeout=timeout,
         )
@@ -124,7 +128,16 @@ def call_llm(base_url: str, prompt: str, api_key: str = "", model: str = "gpt-4o
     except ValueError:
         text = resp.text.strip()
     if not text:
-        raise RuntimeError("AI endpoint returned an empty response.")
+        _diag = ""
+        try:
+            _j = resp.json()
+            _ch0 = ((_j.get("choices") or [{}])[0]) if isinstance(_j, dict) else {}
+            _fr = _ch0.get("finish_reason")
+            _rc = bool(((_ch0.get("message") or {}).get("reasoning_content")))
+            _diag = f" (model={model}, finish_reason={_fr}, has_reasoning={_rc})"
+        except Exception:
+            pass
+        raise RuntimeError(f"AI endpoint returned an empty response{_diag}.")
     logger.info("LLM call mode=%s status=%s prompt_len=%d reply_len=%d", req_mode, resp.status_code, len(prompt), len(text))
     return text
 
@@ -856,12 +869,27 @@ def format_execution_reply(
         f"User request: {user_text}\n"
         f"Layer 2 result: {json.dumps(compact_res, ensure_ascii=False)[:3500]}\n"
     )
-    try:
-        reply = call_llm(base_url, prompt, api_key=api_key, model=model, timeout=25)
-        if reply:
-            return _ensure_complete_reply(reply)
-    except Exception as exc:
-        logger.warning("Reply formatting fallback for %s: %s", method, exc)
+    _candidates: list[tuple[str, str, str]] = [(base_url, api_key, model)]
+    _fb_models = os.getenv("REPAIR_AI_FALLBACK_MODELS", "qwen/qwen4-35b-a3b,moonshotai/kimi-k3.1-pro").strip()
+    for _fm in [x.strip() for x in _fb_models.split(",") if x.strip()]:
+        if _fm != model:
+            _candidates.append((base_url, api_key, _fm))
+    _r_url = os.getenv("ROUTER_AI_BASE_URL", "").strip()
+    _r_key = os.getenv("ROUTER_AI_API_KEY", "").strip()
+    _r_mod = os.getenv("ROUTER_AI_MODEL", "").strip()
+    if _r_url and (_r_url, _r_mod) != (base_url, model):
+        _candidates.append((_r_url, _r_key or api_key, _r_mod or model))
+    for _idx, (_cu, _ck, _cm) in enumerate(_candidates):
+        if not _cu:
+            continue
+        try:
+            reply = call_llm(_cu, prompt, api_key=_ck, model=_cm, timeout=18)
+            if reply:
+                if _idx > 0:
+                    logger.info("Reply formatting failover succeeded for %s using %s", method, _cm)
+                return _ensure_complete_reply(reply)
+        except Exception as exc:
+            logger.warning("Reply formatting attempt %d/%d failed for %s (%s): %s", _idx + 1, len(_candidates), method, _cm, exc)
 
     return f"Done — executed `{method}`."
 
