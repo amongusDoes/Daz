@@ -825,14 +825,7 @@ def format_execution_reply(
     method = exec_result.get("method", "")
     err = exec_result.get("error", "")
 
-    if not ok:
-        # Never let the LLM turn an error into a fake success
-        return f"Couldn't run `{method}`: {err}" if method else f"Action failed: {err}"
-
-    fast = _fast_confirm_reply(exec_result)
-    if fast is not None:
-        return fast
-
+    # Always let Daz reply naturally in his own voice (no hardcoded confirmations or error templates).
     compact_res = _compact_result_for_llm(exec_result)
     from datetime import timedelta as _td
     _now_utc = datetime.now(timezone.utc)
@@ -840,6 +833,8 @@ def format_execution_reply(
     _time_line = f"CURRENT TIME: {_now_ist.strftime('%A, %d %b %Y, %I:%M %p IST')} ({_now_utc.strftime('%H:%M UTC')})\n"
     prompt = (
         "You are Daz. Layer 2 just executed an action and returned this ground-truth JSON result.\n"
+        "Reply naturally and casually in your own voice (match the user's language/vibe, 1-2 short sentences, no robotic template phrases).\n"
+        "CRITICAL: If `ok` is false, be honest and briefly explain what failed using the real error — NEVER pretend it succeeded.\n"
         f"{_time_line}"
         f"{DAZ_PERSONA}\n"
         "RULES:\n"
