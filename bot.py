@@ -535,8 +535,145 @@ async def _scheduler_loop(app: Application) -> None:
             await asyncio.sleep(30)
 
 
+
+
+def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | None = None) -> dict[str, Any]:
+    """Shadow-Intent self-revision: distill user style, tone & recurring mistakes into memory."""
+    period = "weekly" if str(period).lower().startswith("w") else "daily"
+    max_age = 7 * 24 * 60 if period == "weekly" else 24 * 60
+    sample_limit = 60 if period == "weekly" else 25
+    target_chats = [chat_id] if chat_id is not None else []
+    if not target_chats:
+        try:
+            rows = db._execute(
+                "SELECT DISTINCT chat_id FROM chat_history ORDER BY chat_id LIMIT 10",
+                (),
+                fetch="all",
+            )
+            target_chats = [int(r["chat_id"]) for r in (rows or []) if r.get("chat_id") is not None]
+        except Exception:
+            target_chats = []
+
+    lessons_snippet = ""
+    try:
+        if DAZ_TRAINER_URL:
+            _lr = requests.get(f"{DAZ_TRAINER_URL.rstrip('/')}/activity/lessons", params={"limit": 10}, timeout=4)
+            if _lr.status_code == 200:
+                _ls = (_lr.json() or {}).get("lessons") or []
+                if _ls:
+                    lessons_snippet = "\n".join(
+                        f"- {l.get('action')}: {l.get('error_pattern')} -> {l.get('fix')}"
+                        for l in _ls[:8]
+                    )
+    except Exception:
+        pass
+
+    updated = []
+    for cid in target_chats:
+        try:
+            hist = db.get_chat_history(cid, limit=sample_limit, max_age_minutes=max_age)
+            if not hist and not lessons_snippet:
+                continue
+            convo = "\n".join(f"{m.get('role','User')}: {str(m.get('content',''))[:220]}" for m in hist[-30:])
+            prompt = (
+                f"You are Daz's {period} Shadow-Intent Self-Revision engine.\n"
+                "Study the recent conversation below and any recent repair lessons. "
+                "Write a VERY compact, actionable self-improvement note (max 90 words, bullet points) covering:\n"
+                "- How people here naturally talk (language/Hinglish mix, slang, brevity, vibe)\n"
+                "- Any mistakes, robotic phrasing, or slow patterns Daz should stop doing\n"
+                "- 1-2 concrete adjustments to sound more human and helpful\n"
+                f"RECENT CHAT ({period}):\n{convo or '(none)'}\n"
+                + (f"RECENT FIX LESSONS:\n{lessons_snippet}\n" if lessons_snippet else "")
+                + "Output ONLY the concise bullet note:"
+            )
+            note = str(call_llm(
+                REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL,
+                prompt,
+                api_key=REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY,
+                model=REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL,
+                timeout=20,
+            ) or "").strip()
+            if not note:
+                continue
+            mem_key = f"shadow_intent_{period}"
+            db.save_memory(cid, mem_key, note[:800])
+            updated.append({"chat_id": cid, "key": mem_key, "note": note[:400]})
+            logger.info("Shadow-intent %s revision saved for chat=%s (%d chars)", period, cid, len(note))
+        except Exception as _re:
+            logger.warning("Shadow-intent %s revision failed for chat=%s: %s", period, cid, _re)
+
+    # Report summary to Altare Repair Console (fire-and-forget, zero Neon cost)
+    try:
+        _sec = os.getenv("SANDBOX_SECRET", "").strip() or os.getenv("DAZ_SECRET", "").strip()
+        if DAZ_TRAINER_URL and _sec and updated:
+            def _post_rev() -> None:
+                try:
+                    requests.post(
+                        f"{DAZ_TRAINER_URL.rstrip('/')}/activity/log",
+                        json={
+                            "kind": "repair",
+                            "ok": True,
+                            "retry": 0,
+                            "failed_action": f"shadow_revision_{period}",
+                            "next_action": "save_memory",
+                            "fix_summary": updated[0]["note"][:220],
+                            "error": f"{period} self-improvement review across {len(updated)} chat(s)",
+                            "user_request": f"Automatic {period} shadow-intent revision",
+                        },
+                        headers={"Authorization": f"Bearer {_sec}"},
+                        timeout=4,
+                    )
+                except Exception:
+                    pass
+            threading.Thread(target=_post_rev, daemon=True).start()
+    except Exception:
+        pass
+    return {"ok": True, "period": period, "updated": updated}
+
+
+async def _self_revision_loop(app: Application) -> None:
+    """Runs daily (24h) and weekly (7d) Shadow-Intent self-improvement revisions in the background."""
+    import time as _rt
+    await asyncio.sleep(300)  # 5-minute grace after boot
+    last_daily = 0.0
+    last_weekly = 0.0
+    while True:
+        try:
+            now = _rt.time()
+            db_obj = app.bot_data.get("db")
+            if db_obj is not None:
+                if now - last_daily >= 86400:
+                    last_daily = now
+                    await asyncio.to_thread(_run_shadow_revision, db_obj, "daily", None)
+                if now - last_weekly >= 7 * 86400:
+                    last_weekly = now
+                    await asyncio.to_thread(_run_shadow_revision, db_obj, "weekly", None)
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            logger.exception("Shadow-intent revision loop error")
+            await asyncio.sleep(3600)
+
+
+async def cmd_revise(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_user or update.effective_user.id not in OWNER_IDS:
+        return
+    arg = (context.args[0].lower() if context.args else "daily")
+    period = "weekly" if arg.startswith("w") else "daily"
+    res = await asyncio.to_thread(_run_shadow_revision, context.application.bot_data["db"], period, update.effective_chat.id)
+    if res.get("updated"):
+        await update.message.reply_text(
+            markdown_to_telegram_html(f"**Shadow-Intent ({period}) revision saved:**\n{res['updated'][0]['note']}"),
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        await update.message.reply_text(f"No recent messages or lessons to revise for {period} yet.")
+
+
 async def _post_init(app: Application) -> None:
     app.create_task(_scheduler_loop(app))
+    app.create_task(_self_revision_loop(app))
 
 
 async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1180,7 +1317,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             decision = parse_json_decision(raw2)
             decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
         else:
-            return {"reply": f"I couldn't find a Bot API method matching '{decision.get('query', '')}'."}
+            return {"reply": format_execution_reply(ROUTER_AI_BASE_URL or AI_BASE_URL, user_text, {"ok": False, "action": "lookup_bot_api", "query": decision.get("query", ""), "error": "No matching Bot API method found"}, api_key=ROUTER_AI_API_KEY or AI_API_KEY, model=ROUTER_AI_MODEL or AI_MODEL)}
 
     # Refusal guard: if router says can't/cannot/not able while the requested action is enabled in actions_registry, retry with SYSTEM OVERRIDE
     if decision.get("action") in ("chat", "ignore") and is_refusal_text(str(decision.get("reply") or "")):
@@ -1312,7 +1449,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     if decision.get("action") == "review_learning":
         msgs = db.get_messages_for_learning(chat_id, limit=100)
         if not msgs:
-            return {"reply": "No new observed messages to organize yet."}
+            return {"reply": format_execution_reply(ROUTER_AI_BASE_URL or AI_BASE_URL, user_text, {"ok": True, "action": "learn_review", "new_messages": 0, "note": "No new observed messages yet"}, api_key=ROUTER_AI_API_KEY or AI_API_KEY, model=ROUTER_AI_MODEL or AI_MODEL)}
         draft_data = distill_conversation_to_draft(AI_BASE_URL, msgs, "current chat", AI_API_KEY, AI_MODEL)
         draft = db.create_learning_draft(
             chat_id,
@@ -1767,11 +1904,27 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if is_owner and not is_private and directly_addressed:
         if any(p in low_text for p in ("respond to everyone", "reply to everyone", "allow everyone", "allow non owner", "allow non-owner", "non owners too", "non-owners too", "open for everyone", "turn off owner only", "disable owner only")):
             db.set_chat_settings(chat.id, allowed_user_id=-1)
-            await msg.reply_text("Done — everyone in this group can talk to me now.")
+            _pub_rep = await asyncio.to_thread(
+                format_execution_reply,
+                ROUTER_AI_BASE_URL or AI_BASE_URL,
+                text,
+                {"ok": True, "action": "set_public_mode", "enabled": True},
+                ROUTER_AI_API_KEY or AI_API_KEY,
+                ROUTER_AI_MODEL or AI_MODEL,
+            )
+            await msg.reply_text(_pub_rep)
             return
         if any(p in low_text for p in ("owner only", "only respond to me", "only reply to me", "enable owner only")):
             db.set_chat_settings(chat.id, clear_allowed_user=True)
-            await msg.reply_text("Done — back to owner-only mode in this group.")
+            _pub_rep = await asyncio.to_thread(
+                format_execution_reply,
+                ROUTER_AI_BASE_URL or AI_BASE_URL,
+                text,
+                {"ok": True, "action": "set_public_mode", "enabled": False},
+                ROUTER_AI_API_KEY or AI_API_KEY,
+                ROUTER_AI_MODEL or AI_MODEL,
+            )
+            await msg.reply_text(_pub_rep)
             return
 
     if not is_owner:
@@ -2229,6 +2382,7 @@ def main() -> None:
     app.add_handler(CommandHandler("emoji", cmd_emoji))
     app.add_handler(CommandHandler("analyze", cmd_analyze))
     app.add_handler(CommandHandler("public", cmd_public))
+    app.add_handler(CommandHandler("revise", cmd_revise))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, handle_message))
