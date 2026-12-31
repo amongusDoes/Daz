@@ -1917,8 +1917,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     # Temporary RAM-only context buffer (never persisted to Neon) — Daz sees every message for smart replies
     _buf = _LIVE_CHAT_BUFFER.setdefault(chat.id, _deque(maxlen=25))
+    import time as _t_buf
     _buf.append({
         "message_id": msg.message_id,
+        "ts_epoch": _t_buf.time(),
         "user_id": user.id,
         "username": f"@{user.username}" if user.username else "",
         "user": user.full_name or user.username or "User",
@@ -2063,9 +2065,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 valid_reply_ids.add(_mid)
         if isinstance((ctx_snapshot.get("reply_to_message") or {}).get("message_id"), int):
             valid_reply_ids.add(ctx_snapshot["reply_to_message"]["message_id"])
-        _live_buf = list(_LIVE_CHAT_BUFFER.get(chat.id, ()))
+        import time as _t_snap
+        _now_ep = _t_snap.time()
+        _live_buf = [
+            m for m in list(_LIVE_CHAT_BUFFER.get(chat.id, ()))
+            if (_now_ep - float(m.get("ts_epoch") or _now_ep)) <= 1200
+        ]
         if _live_buf:
-            ctx_snapshot["live_chat_window"] = _live_buf[-18:]
+            ctx_snapshot["live_chat_window"] = _live_buf[-15:]
         ctx_snapshot["current_text"] = combined_text
         try:
             _msg_trigs = db.list_event_triggers(chat.id, event_type="message")
