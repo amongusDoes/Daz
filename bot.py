@@ -538,22 +538,47 @@ async def _scheduler_loop(app: Application) -> None:
 
 
 def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | None = None) -> dict[str, Any]:
-    """Shadow-Intent self-revision: distill user style, tone & recurring mistakes into memory."""
+    """Global Shadow-Intent self-revision: learns human style from ALL groups (chat_history + chat_archive) + repair lessons."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
     period = "weekly" if str(period).lower().startswith("w") else "daily"
-    max_age = 7 * 24 * 60 if period == "weekly" else 24 * 60
-    sample_limit = 60 if period == "weekly" else 25
-    target_chats = [chat_id] if chat_id is not None else []
-    if not target_chats:
+    max_age_min = 7 * 24 * 60 if period == "weekly" else 24 * 60
+    sample_limit = 80 if period == "weekly" else 40
+    cutoff = _dt.now(_tz.utc) - _td(minutes=max_age_min)
+    cutoff_val = cutoff if getattr(db, "_use_pg", False) else cutoff.strftime("%Y-%m-%d %H:%M:%S")
+    ph = db._ph()
+
+    # Collect target chats to save the global style note into (all known chats + caller chat)
+    target_set: set[int] = set()
+    if chat_id is not None:
+        target_set.add(int(chat_id))
+    for tbl in ("chat_history", "chat_archive", "chat_settings"):
+        try:
+            rows = db._execute(f"SELECT DISTINCT chat_id FROM {tbl} LIMIT 25", (), fetch="all")
+            for r in (rows or []):
+                if r.get("chat_id") is not None:
+                    target_set.add(int(r["chat_id"]))
+        except Exception:
+            continue
+    target_chats = sorted(target_set)
+
+    # Gather global recent messages across ALL groups (including silent /learn groups like Code Bracket)
+    global_msgs: list[str] = []
+    for tbl in ("chat_archive", "chat_history"):
         try:
             rows = db._execute(
-                "SELECT DISTINCT chat_id FROM chat_history ORDER BY chat_id LIMIT 10",
-                (),
+                f"SELECT role, content FROM {tbl} WHERE created_at >= {ph} ORDER BY id DESC LIMIT {ph}",
+                (cutoff_val, sample_limit),
                 fetch="all",
             )
-            target_chats = [int(r["chat_id"]) for r in (rows or []) if r.get("chat_id") is not None]
+            for r in reversed(rows or []):
+                c = str(r.get("content") or "").strip()
+                if c:
+                    global_msgs.append(f"{r.get('role') or 'User'}: {c[:200]}")
         except Exception:
-            target_chats = []
+            continue
+    convo = "\n".join(global_msgs[-60:])
 
+    # Gather recent self-repair lessons from Altare (0 Neon CU)
     lessons_snippet = ""
     try:
         if DAZ_TRAINER_URL:
@@ -568,41 +593,41 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
     except Exception:
         pass
 
+    if not convo and not lessons_snippet:
+        return {"ok": True, "period": period, "updated": [], "messages_seen": 0}
+
+    prompt = (
+        f"You are Daz's GLOBAL {period} Shadow-Intent Self-Revision engine.\n"
+        "Study the recent real conversations from ALL groups (including silent observed groups) and any recent repair lessons. "
+        "Write a VERY compact, actionable self-improvement note (max 100 words, bullet points) covering:\n"
+        "- How people naturally talk (language/Hinglish mix, slang, brevity, humor, vibe)\n"
+        "- Any mistakes, robotic phrasing, or slow patterns Daz should stop doing\n"
+        "- 1-2 concrete adjustments to sound more human, sharp, and natural\n"
+        f"RECENT GLOBAL CHATS ({period}, {len(global_msgs)} msgs):\n{convo or '(none)'}\n"
+        + (f"RECENT FIX LESSONS:\n{lessons_snippet}\n" if lessons_snippet else "")
+        + "Output ONLY the concise bullet note:"
+    )
+    note = str(call_llm(
+        REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL,
+        prompt,
+        api_key=REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY,
+        model=REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL,
+        timeout=20,
+    ) or "").strip()
+    if not note:
+        return {"ok": False, "period": period, "updated": [], "messages_seen": len(global_msgs)}
+
+    mem_key = f"shadow_intent_{period}"
     updated = []
     for cid in target_chats:
         try:
-            hist = db.get_chat_history(cid, limit=sample_limit, max_age_minutes=max_age)
-            if not hist and not lessons_snippet:
-                continue
-            convo = "\n".join(f"{m.get('role','User')}: {str(m.get('content',''))[:220]}" for m in hist[-30:])
-            prompt = (
-                f"You are Daz's {period} Shadow-Intent Self-Revision engine.\n"
-                "Study the recent conversation below and any recent repair lessons. "
-                "Write a VERY compact, actionable self-improvement note (max 90 words, bullet points) covering:\n"
-                "- How people here naturally talk (language/Hinglish mix, slang, brevity, vibe)\n"
-                "- Any mistakes, robotic phrasing, or slow patterns Daz should stop doing\n"
-                "- 1-2 concrete adjustments to sound more human and helpful\n"
-                f"RECENT CHAT ({period}):\n{convo or '(none)'}\n"
-                + (f"RECENT FIX LESSONS:\n{lessons_snippet}\n" if lessons_snippet else "")
-                + "Output ONLY the concise bullet note:"
-            )
-            note = str(call_llm(
-                REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL,
-                prompt,
-                api_key=REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY,
-                model=REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL,
-                timeout=20,
-            ) or "").strip()
-            if not note:
-                continue
-            mem_key = f"shadow_intent_{period}"
             db.save_memory(cid, mem_key, note[:800])
             updated.append({"chat_id": cid, "key": mem_key, "note": note[:400]})
-            logger.info("Shadow-intent %s revision saved for chat=%s (%d chars)", period, cid, len(note))
-        except Exception as _re:
-            logger.warning("Shadow-intent %s revision failed for chat=%s: %s", period, cid, _re)
+        except Exception as _se:
+            logger.warning("Failed saving %s for chat=%s: %s", mem_key, cid, _se)
+    logger.info("Global Shadow-Intent %s revision saved to %d chat(s) from %d msgs", period, len(updated), len(global_msgs))
 
-    # Report summary to Altare Repair Console (fire-and-forget, zero Neon cost)
+    # Post summary card to Altare Repair Console (fire-and-forget)
     try:
         _sec = os.getenv("SANDBOX_SECRET", "").strip() or os.getenv("DAZ_SECRET", "").strip()
         if DAZ_TRAINER_URL and _sec and updated:
@@ -614,11 +639,11 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
                             "kind": "repair",
                             "ok": True,
                             "retry": 0,
-                            "failed_action": f"shadow_revision_{period}",
+                            "failed_action": f"shadow_revision_{period}_global",
                             "next_action": "save_memory",
-                            "fix_summary": updated[0]["note"][:220],
-                            "error": f"{period} self-improvement review across {len(updated)} chat(s)",
-                            "user_request": f"Automatic {period} shadow-intent revision",
+                            "fix_summary": note[:220],
+                            "error": f"Global {period} review ({len(global_msgs)} msgs across {len(target_chats)} chats)",
+                            "user_request": f"Global {period} shadow-intent revision",
                         },
                         headers={"Authorization": f"Bearer {_sec}"},
                         timeout=4,
@@ -628,7 +653,7 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
             threading.Thread(target=_post_rev, daemon=True).start()
     except Exception:
         pass
-    return {"ok": True, "period": period, "updated": updated}
+    return {"ok": True, "period": period, "updated": updated, "messages_seen": len(global_msgs)}
 
 
 async def _self_revision_loop(app: Application) -> None:
