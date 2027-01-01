@@ -1335,7 +1335,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         all_saved,
         text_fn=lambda c: f"{c.get('trigger', '')} {c.get('method', '')} {c.get('description', '')}",
         intent_keywords={"command", "commands", "saved", "run", "export", "methods"},
-        max_when_relevant=15,
+        max_when_relevant=8,
         max_when_idle=3,
     )
     history = db.get_chat_history(chat_id, limit=6, max_age_minutes=30)
@@ -1365,6 +1365,45 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         core_prompt=core_prompt_text,
         skills_prompt=skills_prompt_text,
     )
+    _norm_ping = re.sub(r"[^a-z0-9\s]+", " ", (user_text or "").lower()).strip()
+    _ping_words = _norm_ping.split()
+    _is_casual_ping = (
+        bool(ctx_snapshot.get("directly_addressed"))
+        and not ctx_snapshot.get("reply_to_message")
+        and not ctx_snapshot.get("has_photo")
+        and 1 <= len(_ping_words) <= 4
+        and "?" not in (user_text or "")
+        and not (user_text or "").strip().startswith("/")
+        and all(w in {
+            "daz", "hi", "hey", "hii", "hiii", "heyy", "yo", "sup", "hello", "bro", "bruh",
+            "gm", "gn", "morning", "night", "lol", "lmao", "fr", "real", "ok", "okay", "k",
+            "bye", "cya", "thx", "thanks", "ty", "nice", "cool", "wyd", "wsg", "hru", "alive",
+            "here", "nah", "yea", "yeah", "yep", "nope", "same", "true", "mood", "w", "l",
+        } for w in _ping_words)
+    )
+    if _is_casual_ping:
+        _fast_reply = format_chat_reply(
+            AI_BASE_URL or REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL,
+            user_text,
+            {"action": "chat", "intent": "casual greeting/banter"},
+            history=router_history,
+            memories=memories,
+            api_key=AI_API_KEY or REPAIR_AI_API_KEY or ROUTER_AI_API_KEY,
+            model=AI_MODEL or REPAIR_AI_MODEL or ROUTER_AI_MODEL,
+            custom_emojis=custom_emojis,
+            live_chat_window=ctx_snapshot.get("live_chat_window"),
+            speaker={
+                "name": ctx_snapshot.get("sender_name") or "",
+                "username": ctx_snapshot.get("sender_username") or "",
+                "user_id": ctx_snapshot.get("sender_id"),
+            },
+        )
+        if _fast_reply:
+            logger.info("Fast single-hop chat path used (reply_len=%d)", len(_fast_reply))
+            db.append_chat_history(chat_id, user_role, user_text)
+            db.append_chat_history(chat_id, "Assistant", _fast_reply)
+            return {"reply": _fast_reply, "is_chat": True}
+
     raw_decision = call_llm(ROUTER_AI_BASE_URL, prompt, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
     decision = parse_json_decision(raw_decision)
     decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
@@ -2072,7 +2111,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             if (_now_ep - float(m.get("ts_epoch") or _now_ep)) <= 1200
         ]
         if _live_buf:
-            ctx_snapshot["live_chat_window"] = _live_buf[-15:]
+            ctx_snapshot["live_chat_window"] = _live_buf[-10:]
         ctx_snapshot["current_text"] = combined_text
         try:
             _msg_trigs = db.list_event_triggers(chat.id, event_type="message")
