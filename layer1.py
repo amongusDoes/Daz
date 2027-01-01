@@ -747,6 +747,34 @@ def _fast_confirm_reply(exec_result: dict[str, Any]) -> str | None:
 
 
 
+def _build_writer_candidates(base_url: str, api_key: str, model: str) -> list[tuple[str, str, str, int]]:
+    """Fast primary (8s, e.g. prexzyapis gpt-4o-mini) -> Repair AI failover chain (12s) -> Router AI (12s)."""
+    cands: list[tuple[str, str, str, int]] = []
+    seen: set[tuple[str, str]] = set()
+    def _add(u: str, k: str, m: str, to: int) -> None:
+        u = (u or "").strip()
+        m = (m or "").strip()
+        if not u or (u, m) in seen:
+            return
+        seen.add((u, m))
+        cands.append((u, (k or "").strip(), m, to))
+    _add(base_url, api_key, model, 8 if "prexzy" in (base_url or "").lower() else 12)
+    _rep_u = os.getenv("REPAIR_AI_BASE_URL", "").strip()
+    _rep_k = os.getenv("REPAIR_AI_API_KEY", "").strip() or api_key
+    _rep_m = os.getenv("REPAIR_AI_MODEL", "").strip()
+    if _rep_u and _rep_m:
+        _add(_rep_u, _rep_k, _rep_m, 12)
+    _fb_models = os.getenv("REPAIR_AI_FALLBACK_MODELS", "qwen/qwen4-35b-a3b,moonshotai/kimi-k3.1-pro").strip()
+    for _fm in [x.strip() for x in _fb_models.split(",") if x.strip()]:
+        _add(_rep_u or base_url, _rep_k, _fm, 12)
+    _r_u = os.getenv("ROUTER_AI_BASE_URL", "").strip()
+    _r_k = os.getenv("ROUTER_AI_API_KEY", "").strip() or api_key
+    _r_m = os.getenv("ROUTER_AI_MODEL", "").strip()
+    if _r_u:
+        _add(_r_u, _r_k, _r_m, 12)
+    return cands
+
+
 def format_chat_reply(
     base_url: str,
     user_text: str,
@@ -842,16 +870,19 @@ def format_chat_reply(
         f"ROUTER INTENT: {intent or 'chat'}\n"
         f"ROUTER DRAFT: {draft_reply or '(write a natural reply)'}\n"
     )
-    try:
-        written = call_llm(base_url, prompt, api_key=api_key, model=model, timeout=25)
-        cleaned = _sanitize_chat_reply(written)
-        if cleaned:
-            return cleaned
-    except Exception as exc:
-        logger.warning("Writer layer fallback: %s", exc)
+    for _idx, (_cu, _ck, _cm, _cto) in enumerate(_build_writer_candidates(base_url, api_key, model)):
+        try:
+            written = call_llm(_cu, prompt, api_key=_ck, model=_cm, timeout=_cto)
+            cleaned = _sanitize_chat_reply(written)
+            if cleaned and not re.search(r"\b(?:muse|nemotron|meta\s+(?:model|ai)|built\s+by\s+meta)\b", cleaned, re.I):
+                if _idx > 0:
+                    logger.info("Writer layer failover succeeded using %s", _cm or _cu)
+                return cleaned
+        except Exception as exc:
+            logger.warning("Writer attempt %d failed (%s): %s", _idx + 1, _cm or _cu, exc)
     _cleaned_draft = _sanitize_chat_reply(draft_reply)
     if _cleaned_draft and re.search(r"\b(?:muse|nemotron|meta\s+(?:model|ai)|built\s+by\s+meta)\b", _cleaned_draft, re.I):
-        return "I'm Daz — what's up?"
+        return "im daz whats up"
     return _cleaned_draft
 
 
@@ -896,27 +927,16 @@ def format_execution_reply(
         f"User request: {user_text}\n"
         f"Layer 2 result: {json.dumps(compact_res, ensure_ascii=False)[:3500]}\n"
     )
-    _candidates: list[tuple[str, str, str]] = [(base_url, api_key, model)]
-    _fb_models = os.getenv("REPAIR_AI_FALLBACK_MODELS", "qwen/qwen4-35b-a3b,moonshotai/kimi-k3.1-pro").strip()
-    for _fm in [x.strip() for x in _fb_models.split(",") if x.strip()]:
-        if _fm != model:
-            _candidates.append((base_url, api_key, _fm))
-    _r_url = os.getenv("ROUTER_AI_BASE_URL", "").strip()
-    _r_key = os.getenv("ROUTER_AI_API_KEY", "").strip()
-    _r_mod = os.getenv("ROUTER_AI_MODEL", "").strip()
-    if _r_url and (_r_url, _r_mod) != (base_url, model):
-        _candidates.append((_r_url, _r_key or api_key, _r_mod or model))
-    for _idx, (_cu, _ck, _cm) in enumerate(_candidates):
-        if not _cu:
-            continue
+    _candidates = _build_writer_candidates(base_url, api_key, model)
+    for _idx, (_cu, _ck, _cm, _cto) in enumerate(_candidates):
         try:
-            reply = call_llm(_cu, prompt, api_key=_ck, model=_cm, timeout=18)
+            reply = call_llm(_cu, prompt, api_key=_ck, model=_cm, timeout=_cto)
             if reply:
                 if _idx > 0:
-                    logger.info("Reply formatting failover succeeded for %s using %s", method, _cm)
+                    logger.info("Reply formatting failover succeeded for %s using %s", method, _cm or _cu)
                 return _ensure_complete_reply(reply)
         except Exception as exc:
-            logger.warning("Reply formatting attempt %d/%d failed for %s (%s): %s", _idx + 1, len(_candidates), method, _cm, exc)
+            logger.warning("Reply formatting attempt %d/%d failed for %s (%s): %s", _idx + 1, len(_candidates), method, _cm or _cu, exc)
 
     return f"Done — executed `{method}`."
 
