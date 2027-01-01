@@ -675,7 +675,7 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
     prompt = (
         f"You are Daz's GLOBAL {period} Shadow-Intent Self-Revision engine.\n"
         "Study the recent real conversations from ALL groups (including silent observed groups) and any recent repair lessons. "
-        "Write a VERY compact, actionable self-improvement note (max 100 words, bullet points) covering:\n"
+        "Write a compact, complete, actionable self-improvement note (max 120 words, bullet points, complete sentences) covering:\n"
         "- How people naturally talk (language/Hinglish mix, slang, brevity, humor, vibe)\n"
         "- Any mistakes, robotic phrasing, or slow patterns Daz should stop doing\n"
         "- 1-2 concrete adjustments to sound more human, sharp, and natural\n"
@@ -695,8 +695,8 @@ def _run_shadow_revision(db: Database, period: str = "daily", chat_id: int | Non
     updated = []
     for cid in target_chats:
         try:
-            db.save_memory(cid, mem_key, note[:800])
-            updated.append({"chat_id": cid, "key": mem_key, "note": note[:400]})
+            db.save_memory(cid, mem_key, note[:1200])
+            updated.append({"chat_id": cid, "key": mem_key, "note": note[:1200]})
         except Exception as _se:
             logger.warning("Failed saving %s for chat=%s: %s", mem_key, cid, _se)
     logger.info("Global Shadow-Intent %s revision saved to %d chat(s) from %d msgs", period, len(updated), len(global_msgs))
