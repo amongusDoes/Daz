@@ -506,19 +506,19 @@ def build_layer1_prompt(
     saved_block = "None"
     if saved_commands:
         saved_block = "\n".join(
-            f"- {c['trigger']} -> {c['method']}({json.dumps(c.get('params', {}))}): {c.get('description', '')}"
-            for c in saved_commands[:15]
+            f"- {c['trigger']} -> {c['method']}({json.dumps(c.get('params', {}), separators=(',',':'))}): {c.get('description', '')}"
+            for c in saved_commands[:10]
         )
 
     history_block = "None"
     if history:
-        history_block = "\n".join(f"{h['role']}: {str(h['content'])[:240]}" for h in history[-5:])
+        history_block = "\n".join(f"{h['role']}: {str(h['content'])[:160]}" for h in history[-4:])
 
     mem_block = "None"
     if memories:
         mem_block = "\n".join(
-            f"- {m['mem_key']}: {m['mem_value']}" + (f" (exp {m['expires_at']})" if m.get("expires_at") else "")
-            for m in memories[:20]
+            f"- {m['mem_key']}: {str(m['mem_value'])[:220]}" + (f" (exp {m['expires_at']})" if m.get("expires_at") else "")
+            for m in memories[:14]
         )
 
     extra_block = ""
@@ -573,7 +573,7 @@ def build_layer1_prompt(
         f"MEMORIES & RULES:\n{mem_block}\n\n"
         f"{_ai_trigs_block}"
         f"UTC: {datetime.now(timezone.utc).isoformat()}\n"
-        f"LIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False)}\n\n"
+        f"LIVE CONTEXT:\n{json.dumps(context_snapshot, ensure_ascii=False, separators=(',',':'))}\n\n"
         f"RECENT CHAT:\n{history_block}\n\n"
         f"{_thread_check}"
         f"USER MESSAGE:\n{user_text}\n"
