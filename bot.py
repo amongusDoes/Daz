@@ -96,6 +96,33 @@ def _call_repair_ai(prompt: str, timeout: int = 10) -> tuple[str, str]:
     if last_exc:
         raise last_exc
     return "", REPAIR_AI_MODEL
+
+
+def _call_router_ai(prompt: str, timeout: int = 18) -> str:
+    """Call Router AI with automatic failover to Repair AI chain on 429/timeout/error."""
+    cands: list[tuple[str, str, str]] = []
+    if ROUTER_AI_BASE_URL:
+        cands.append((ROUTER_AI_BASE_URL, ROUTER_AI_API_KEY, ROUTER_AI_MODEL))
+    if REPAIR_AI_BASE_URL:
+        for _rm in (REPAIR_AI_MODEL_CHAIN or [REPAIR_AI_MODEL]):
+            if _rm and (REPAIR_AI_BASE_URL, _rm) not in [(c[0], c[2]) for c in cands]:
+                cands.append((REPAIR_AI_BASE_URL, REPAIR_AI_API_KEY, _rm))
+    last_exc: Exception | None = None
+    for idx, (u, k, m) in enumerate(cands):
+        try:
+            out = str(call_llm(u, prompt, api_key=k, model=m, timeout=timeout) or "").strip()
+            if out:
+                if idx > 0:
+                    logger.info("Router failover succeeded using %s", m)
+                return out
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("Router model %s failed (%d/%d): %s", m, idx + 1, len(cands), exc)
+    if last_exc:
+        raise last_exc
+    return ""
+
+
 VISION_BASE_URL = os.getenv("VISION_BASE_URL", "").strip().rstrip("/") or AI_BASE_URL
 VISION_API_KEY = os.getenv("VISION_API_KEY", "").strip() or AI_API_KEY
 VISION_MODEL = os.getenv("VISION_MODEL", "").strip() or AI_MODEL
@@ -1404,7 +1431,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
             db.append_chat_history(chat_id, "Assistant", _fast_reply)
             return {"reply": _fast_reply, "is_chat": True}
 
-    raw_decision = call_llm(ROUTER_AI_BASE_URL, prompt, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
+    raw_decision = _call_router_ai(prompt)
     decision = parse_json_decision(raw_decision)
     decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
 
@@ -1427,7 +1454,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 core_prompt=core_prompt_text,
                 skills_prompt=skills_prompt_text,
             )
-            raw2 = call_llm(ROUTER_AI_BASE_URL, prompt2, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
+            raw2 = _call_router_ai(prompt2)
             decision = parse_json_decision(raw2)
             decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
         else:
@@ -1454,7 +1481,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 skills_prompt=skills_prompt_text,
                 system_override=override_msg,
             )
-            raw_retry = call_llm(ROUTER_AI_BASE_URL, retry_prompt, api_key=ROUTER_AI_API_KEY, model=ROUTER_AI_MODEL)
+            raw_retry = _call_router_ai(retry_prompt)
             decision = parse_json_decision(raw_retry)
             decision = repair_false_refusal_decision(user_text, decision, ctx_snapshot)
 
@@ -2181,7 +2208,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     await asyncio.sleep(0.7 - _elapsed)
         except Exception as exc:
             logger.exception("Turn failed")
-            result = {"reply": f"Error: {exc}"} if any_addressed else {"ignore": True}
+            if any_addressed:
+                logger.warning("Suppressed raw error leak to Telegram: %s", exc)
+                _fb_err_rep = format_chat_reply(
+                    AI_BASE_URL or REPAIR_AI_BASE_URL,
+                    combined_text,
+                    {"action": "chat", "intent": "brief natural reply; ignore internal glitch"},
+                    api_key=AI_API_KEY or REPAIR_AI_API_KEY,
+                    model=AI_MODEL or REPAIR_AI_MODEL,
+                )
+                result = {"reply": _fb_err_rep, "is_chat": True} if _fb_err_rep else {"ignore": True}
+            else:
+                result = {"ignore": True}
 
         if result.get("ignore"):
             return
@@ -2336,7 +2374,8 @@ async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TY
         result = await asyncio.to_thread(_run_two_layer_turn, text, ctx_snapshot, db, executor)
     except Exception as exc:
         logger.exception("Edit turn failed")
-        result = {"reply": f"Error: {exc}"}
+        logger.warning("Suppressed raw error leak in photo/media handler: %s", exc)
+        result = {"ignore": True}
 
     reply = (result.get("reply") or "")[:TELEGRAM_MAX_LEN]
     if not reply:
