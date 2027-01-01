@@ -78,7 +78,7 @@ for _m in [REPAIR_AI_MODEL, *[x.strip() for x in _REPAIR_FALLBACK_RAW.split(",")
         REPAIR_AI_MODEL_CHAIN.append(_m)
 
 
-def _call_repair_ai(prompt: str, timeout: int = 12) -> tuple[str, str]:
+def _call_repair_ai(prompt: str, timeout: int = 10) -> tuple[str, str]:
     """Call Repair AI (Hina) with automatic failover across REPAIR_AI_MODEL_CHAIN. Returns (text, used_model)."""
     base = REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL
     key = REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY
@@ -1462,13 +1462,13 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
         _use_writer = (not _draft_reply) or _identity_leak
         if _use_writer:
             reply = format_chat_reply(
-                REPAIR_AI_BASE_URL or AI_BASE_URL,
+                AI_BASE_URL or REPAIR_AI_BASE_URL,
                 user_text,
                 decision,
                 history=history,
                 memories=memories,
-                api_key=REPAIR_AI_API_KEY or AI_API_KEY,
-                model=REPAIR_AI_MODEL or AI_MODEL,
+                api_key=AI_API_KEY or REPAIR_AI_API_KEY,
+                model=AI_MODEL or REPAIR_AI_MODEL,
                 custom_emojis=custom_emojis,
                 live_chat_window=ctx_snapshot.get("live_chat_window"),
                 speaker={
@@ -1799,13 +1799,13 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
                 "intent": decision.get("intent") or user_text,
             }
             reply = format_chat_reply(
-                REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL or AI_BASE_URL,
+                AI_BASE_URL or REPAIR_AI_BASE_URL or ROUTER_AI_BASE_URL,
                 user_text,
                 fallback_decision,
                 history=history,
                 memories=memories,
-                api_key=REPAIR_AI_API_KEY or ROUTER_AI_API_KEY or AI_API_KEY,
-                model=REPAIR_AI_MODEL or ROUTER_AI_MODEL or AI_MODEL,
+                api_key=AI_API_KEY or REPAIR_AI_API_KEY or ROUTER_AI_API_KEY,
+                model=AI_MODEL or REPAIR_AI_MODEL or ROUTER_AI_MODEL,
                 custom_emojis=custom_emojis,
                 live_chat_window=ctx_snapshot.get("live_chat_window"),
                 speaker={
@@ -1824,7 +1824,7 @@ def _run_two_layer_turn(user_text: str, ctx_snapshot: dict, db: Database, execut
     if not ctx_snapshot.get("directly_addressed", True) and exec_res.get("ok"):
         return {"ignore": True}
 
-    reply = format_execution_reply(REPAIR_AI_BASE_URL or AI_BASE_URL, user_text, exec_res, api_key=REPAIR_AI_API_KEY or AI_API_KEY, model=REPAIR_AI_MODEL or AI_MODEL, custom_emojis=custom_emojis)
+    reply = format_execution_reply(AI_BASE_URL or REPAIR_AI_BASE_URL, user_text, exec_res, api_key=AI_API_KEY or REPAIR_AI_API_KEY, model=AI_MODEL or REPAIR_AI_MODEL, custom_emojis=custom_emojis)
     if exec_res.get("ok"):
         db.append_chat_history(chat_id, user_role, user_text)
         db.append_chat_history(chat_id, "Assistant", reply)
